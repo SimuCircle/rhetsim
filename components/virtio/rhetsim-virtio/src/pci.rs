@@ -11,7 +11,7 @@ use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;
 use rhetsim_kit::rhetsim_core::irq::{IrqLine, MsiSender};
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::MutexExt;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use rhetsim_pci::{msix::MsixTable, PciConfig, PciFunction, PciHost};
 use rhetsim_virtio_api::iommu::AccessPlatformBackend;
 pub use rhetsim_virtio_api::{
@@ -784,12 +784,8 @@ impl Unit for VirtioPciUnit {
         self.kind
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        let handle = {
+        let (virtio_host, pci_host) = {
             let host_unit = ctx
                 .registry
                 .get(&UnitId::new(self.host_id.clone()))
@@ -800,14 +796,12 @@ impl Unit for VirtioPciUnit {
                     ))
                 })?;
             let guard = host_unit.lock_or_recover();
-            guard.shared_handle().ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
-                    "virtio-pci host unit '{}' does not expose a PCI host handle",
-                    self.host_id
-                ))
-            })?
+            (
+                guard.shared::<crate::VirtioPciHostHandle>(),
+                guard.shared::<Mutex<PciHost>>(),
+            )
         };
-        if let Ok(virtio_host) = handle.clone().downcast::<crate::VirtioPciHostHandle>() {
+        if let Some(virtio_host) = virtio_host {
             virtio_host.0.prepare_host_io();
             let kicker = virtio_host.0.rx_kicker();
             let backend = self.take_backend(kicker)?;
@@ -838,7 +832,7 @@ impl Unit for VirtioPciUnit {
             )?;
             return Ok(());
         }
-        if let Ok(pci_host) = handle.clone().downcast::<Mutex<PciHost>>() {
+        if let Some(pci_host) = pci_host {
             let backend = self.take_backend(Arc::new(crate::NullKicker))?;
             let line = ctx.irq_router.get_line(self.id(), "irq")?;
             let route = match self.irq_domain.as_deref() {
@@ -906,5 +900,10 @@ impl Unit for VirtioPciUnit {
             "virtio-pci host unit '{}' is neither a VirtioPciHost nor a PCI host bridge",
             self.host_id
         )))
+    }
+}
+
+unit_capabilities! {
+    VirtioPciUnit {
     }
 }

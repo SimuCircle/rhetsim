@@ -6,6 +6,7 @@
 pub mod backend;
 pub mod boot;
 pub mod bus;
+pub mod capability;
 pub mod checker;
 pub mod coherence;
 pub mod dataflow;
@@ -43,6 +44,9 @@ pub mod prelude {
     pub use crate::backend::transaction::{Completion, CompletionStatus, Request, RequestOp};
     pub use crate::boot::MachineCoreControl;
     pub use crate::bus::timing_coordinator::{SharedTimingModel, TimingAdvance, TimingCoordinator};
+    pub use crate::capability::{
+        HostPoll, SnapshotStore, UnitCapabilities, UnitExt, UnitProperties,
+    };
     pub use crate::checker::{Checker, CheckerMode, MemChecker, Violation};
     pub use crate::dataflow::{DataDesc, DataEndpoint, DataOp};
     pub use crate::digest::{sha256_hex, sha256_prefixed};
@@ -55,7 +59,7 @@ pub mod prelude {
         TranslationDomainLookup, TranslationState,
     };
     pub use crate::irq::{IrqLine, IrqLineSource, IrqSink, IrqSource, MsiSender};
-    pub use crate::mem::{MemAccess, MemAccessSize, MemAttrs, MemSpace, MemTarget, MemoryTiming};
+    pub use crate::mem::{MemAccessSize, MemAttrs, MemTarget, MemoryTiming};
     pub use crate::memory_model::{FenceKind, MemoryModel};
     pub use crate::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
     pub use crate::observability::{

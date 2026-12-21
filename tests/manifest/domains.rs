@@ -21,18 +21,20 @@ use std::sync::Arc;
 
 struct DummyUnit {
     id: UnitId,
-    caps: UnitCaps,
 }
 
 impl Unit for DummyUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "test-dummy"
     }
-    fn caps(&self) -> UnitCaps {
-        self.caps
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    DummyUnit {
     }
 }
 
@@ -43,15 +45,10 @@ fn dummy_class(
     default_execution: ExecutionBinding,
 ) -> ComponentClass {
     ComponentClass::builder(kind, ComponentCategory::Misc)
-        .caps(caps)
+        .explicit_caps(caps)
         .singleton(singleton)
         .default_execution(default_execution)
-        .unit_factory(move |ctx| {
-            Ok(Box::new(DummyUnit {
-                id: ctx.id.clone(),
-                caps,
-            }))
-        })
+        .unit_factory(move |ctx| Ok(Box::new(DummyUnit { id: ctx.id.clone() })))
         .build()
         .expect("dummy class")
 }
@@ -96,19 +93,19 @@ impl Unit for RamUnit {
     fn kind(&self) -> &'static str {
         "test-ram"
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(&self.ram)
+rhetsim_kit::unit::unit_capabilities! {
+    RamUnit {
+        mem_target: |this| {
+            Some(&this.ram)
+        },
     }
 }
 
 fn ram_class() -> ComponentClass {
     ComponentClass::builder("test-ram", ComponentCategory::Misc)
-        .caps(UnitCaps::ADDRESSABLE)
+        .explicit_caps(UnitCaps::ADDRESSABLE)
         .default_execution(ExecutionBinding::Inherit)
         .unit_factory(|ctx| {
             Ok(Box::new(RamUnit {

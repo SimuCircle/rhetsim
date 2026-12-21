@@ -19,7 +19,7 @@ use rhetsim_kit::diag::trace;
 use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -273,24 +273,6 @@ impl Unit for DwI2c {
         "rhetsim-io-i2c-dw"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
-    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-        static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
-        DESCS.get_or_init(|| {
-            vec![IrqSourceDesc {
-                name: "irq".to_string(),
-                kind: IrqKind::LevelSensitive,
-            }]
-        })
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
             self.set_irq_line(line);
@@ -303,7 +285,10 @@ impl Unit for DwI2c {
             let control = ctx
                 .registry
                 .get(&UnitId::new(link.stream_unit.clone()))
-                .and_then(|unit| unit.lock_or_recover().stream_control());
+                .and_then(|unit| {
+                    unit.lock_or_recover()
+                        .capability_owned::<rhetsim_kit::unit::StreamControlCapability>()
+                });
             match control {
                 Some(control) => {
                     let hook: StreamHook = Arc::new(move |enabled| {
@@ -332,6 +317,23 @@ impl Unit for DwI2c {
         inner.tx_abrt = false;
         inner.shadow.clear();
         Ok(())
+    }
+}
+
+unit_capabilities! {
+    DwI2c {
+        mem_target: |this| {
+            Some(this)
+        },
+        irq_source_descs: |_this| Some({
+            static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
+            DESCS.get_or_init(|| {
+                vec![IrqSourceDesc {
+                    name: "irq".to_string(),
+                    kind: IrqKind::LevelSensitive,
+                }]
+            })
+        }),
     }
 }
 
@@ -392,7 +394,7 @@ impl MemTarget for DwI2c {
 pub fn i2c_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-i2c-dw", ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .unit_caps::<DwI2c>()
         .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
         .unit_factory(|ctx| {
             let base = ctx

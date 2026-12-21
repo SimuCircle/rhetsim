@@ -182,7 +182,7 @@ pub fn build_platform(
                 let guard = unit.lock_or_recover();
                 (
                     guard.id().clone(),
-                    guard.caps().contains(UnitCaps::EXECUTABLE),
+                    UnitCaps::of(&**guard).contains(UnitCaps::EXECUTABLE),
                 )
             };
             let scope = component_scopes

@@ -8,7 +8,6 @@ use rhetsim_kit::error::OmniError;
 use rhetsim_kit::system_desc::{
     SystemDescFormat, SystemDescriptionBehavior, SystemDescriptionRequirement,
 };
-use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 
 use crate::isa::profile::ArmProfileTable;
@@ -85,7 +84,7 @@ pub fn arm_cpu_class_with_profiles(
     ComponentClass::builder("rhetsim-cpu-arm", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(arm_boot_behavior())
-        .caps(UnitCaps::EXECUTABLE | UnitCaps::DEBUGGABLE | UnitCaps::SNAPSHOTTABLE)
+        .unit_caps::<crate::ArmCpu>()
         .roles(&[
             ComponentRole::Executable,
             ComponentRole::BootProtocol,

@@ -2,7 +2,7 @@
 
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
-use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, Unit, UnitCaps, UnitId};
 use rhetsim_kit::{
     BoundaryKind as KitBoundaryKind, ComponentCatalog, ComponentCategory, ComponentClass,
     CompositeClassDesc, CompositePortDesc, ExecutionBinding, ModelDesc, ModelGuarantees,
@@ -235,15 +235,17 @@ impl Unit for WindowOwner {
     fn kind(&self) -> &'static str {
         "test-window-composite"
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::COMPOSITE
+unit_capabilities! {
+    WindowOwner {
+        composite,
     }
 }
 
 fn window_composite_class() -> ComponentClass {
     ComponentClass::builder("test-window-composite", ComponentCategory::Misc)
-        .caps(UnitCaps::COMPOSITE)
+        .explicit_caps(UnitCaps::COMPOSITE)
         .models(&[ModelDesc::new(
             "functional",
             rhetsim_kit::backend::timing::FidelityLevel::Functional,

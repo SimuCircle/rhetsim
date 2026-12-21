@@ -13,7 +13,7 @@
 use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::sync::MutexExt;
-use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -47,17 +47,17 @@ impl Unit for K230Regs {
         "rhetsim-misc-k230-regs"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
     fn reset(&mut self) -> OmniResult<()> {
         self.registers.lock_or_recover().clear();
         Ok(())
+    }
+}
+
+unit_capabilities! {
+    K230Regs {
+        mem_target: |this| {
+            Some(this)
+        },
     }
 }
 

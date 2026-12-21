@@ -27,7 +27,7 @@ use rhetsim_kit::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::RwLockExt;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use rhetsim_kit::Clock;
 use rhetsim_kit::Trace;
 use rhetsim_kpu_k230_model_api::KPU_METRICS;
@@ -548,24 +548,6 @@ impl Unit for KpuPerf {
         "rhetsim-kpu-k230"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
-    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-        static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
-        DESCS.get_or_init(|| {
-            vec![IrqSourceDesc {
-                name: "irq".to_string(),
-                kind: IrqKind::LevelSensitive,
-            }]
-        })
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         if self.bus.read_or_recover().is_none() {
             *self.bus.write_or_recover() = ctx.mem_bus.clone();
@@ -587,17 +569,31 @@ impl Unit for KpuPerf {
         }
         Ok(())
     }
+}
 
-    fn timing_model(&mut self) -> Option<&mut dyn TimingModel> {
-        Some(self)
-    }
-
-    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
-        Some(self)
-    }
-
-    fn profile_hook(&self) -> Option<&dyn ProfileHook> {
-        Some(self)
+unit_capabilities! {
+    KpuPerf {
+        mem_target: |this| {
+            Some(this)
+        },
+        irq_source_descs: |_this| Some({
+            static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
+            DESCS.get_or_init(|| {
+                vec![IrqSourceDesc {
+                    name: "irq".to_string(),
+                    kind: IrqKind::LevelSensitive,
+                }]
+            })
+        }),
+        timing_model: |this| {
+            Some(this)
+        },
+        metrics_source: |this| {
+            Some(this)
+        },
+        profile_hook: |this| {
+            Some(this)
+        },
     }
 }
 

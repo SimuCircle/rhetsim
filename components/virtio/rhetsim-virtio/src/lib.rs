@@ -56,6 +56,8 @@ static TRANSPORT_OPS: rhetsim_virtio_api::VirtioTransportOps =
         pci_function: make_pci_function,
         iommu_function: make_iommu_function,
         virtio_function: make_virtio_function,
+        mmio_unit_caps: <mmio::VirtioMmioUnit as rhetsim_kit::unit::UnitCapsSchema>::declared_caps,
+        pci_unit_caps: <pci::VirtioPciUnit as rhetsim_kit::unit::UnitCapsSchema>::declared_caps,
     };
 
 fn make_pci_function(

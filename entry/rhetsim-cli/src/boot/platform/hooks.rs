@@ -6,14 +6,14 @@ use rhetsim_core::sync::MutexExt;
 fn unit_has_metric(unit: &Arc<Mutex<Box<dyn Unit>>>, name: &str) -> bool {
     let guard = unit.lock_or_recover();
     guard
-        .metrics_source()
+        .capability::<rhetsim_kit::unit::MetricsSourceCapability>()
         .is_some_and(|source| source.metric_descs().iter().any(|desc| desc.name == name))
 }
 
 fn unit_metric(unit: &Arc<Mutex<Box<dyn Unit>>>, name: &str) -> u64 {
     let guard = unit.lock_or_recover();
     guard
-        .metrics_source()
+        .capability::<rhetsim_kit::unit::MetricsSourceCapability>()
         .and_then(|source| rhetsim_core::metrics::sample(&source.sample_metrics(), name))
         .unwrap_or(0)
 }

@@ -109,17 +109,43 @@ rhetsim_kit::regs! {
 
 ### 3.3 Unit、MemTarget 与 IRQ
 
-- `Unit::id()` / `kind()`：稳定身份与 canonical kind；
-- `Unit::caps()`：声明能力（如 `UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE`）；
-- `Unit::as_mem_target()`：返回 MMIO 目标；
-- `Unit::irq_source_descs()`：命名 IRQ 源端口（名字与类型）；
+- `Unit::id()` / `kind()` 与生命周期方法
+  （`realize`/`unrealize`/`reset`/`quiesce`/`reset_on_domain_lifecycle`/
+  `set_power`/`shutdown`）：`Unit` 本体只保留身份与生命周期；
+- 横切能力通过 `rhetsim_kit::unit::unit_capabilities!` 注册到每类型的静态
+  `CapabilityTable`，并同时实现运行时 `UnitCapabilities` 与静态
+  `UnitCapsSchema::declared_caps()`，例如：
+  ```rust
+  use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
+
+  unit_capabilities! {
+      Timer {
+          mem_target: |this| Some(this),
+          irq_source_descs: |_| Some({ /* &[IrqSourceDesc] */ }),
+          metrics_source: |this| Some(this),
+      }
+  }
+  ```
+- 调用方按类型查询能力：`capability::<MemTargetCapability>()`、
+  `capability_mut::<ExecutionBackendCapability>()`、
+  `capability_owned::<IrqSinkCapability>()`、
+  `into_capability::<MttcgHartCapability>(input)`、`shared::<T>()`；
+  需要能力转换（例如 `MachineCoreControlCapability`）时不再由平台 downcast
+  具体类型；
+- `UnitCaps` 由已注册视图派生（`ADDRESSABLE`、`IRQ_SOURCE`、`EXECUTABLE`、
+  `DEBUGGABLE`、`SNAPSHOTTABLE`、`TRANSACTIONAL`、`TIMED`、`IRQ_SINK`、
+  `IRQ_PROVIDER`、`COMPOSITE`），不再手写 `Unit::caps()`；运行时统一通过
+  `UnitCaps::of(&dyn Unit)` 查询；新增能力只扩展 `CapabilityTable`，
+  `scripts/check-arch-contracts.py` 的 `UNIT-001`/`UNIT-002` 门禁锁定
+  `Unit` trait 方法数不增长且禁止 `impl Unit` 里重新出现旧能力方法；
 - `MemTarget`：`target_id()`、`base()`、`size()`、`read(offset, size)`、
-  `write(offset, size, value)`，访问大小用 `MemAccessSize`；
+  `write(offset, size, value)`，访问大小用 `MemAccessSize`；注册为
+  `mem_target` 后派生出 `ADDRESSABLE`；
 - `Unit::realize(ctx)`：从 `RealizeCtx` 解析资源句柄，例如
   `IrqOutput::resolve(ctx.irq_router, self.id(), "irq")`；
 - `Unit::reset()`：恢复上电默认状态，并降下电平 IRQ；
-- `Unit::as_machine_control()`：可选的通用机器核控制句柄（JIT 开关、直接内存
-  映射、局部核心/辅助镜像 boot handoff），平台不 downcast 具体 CPU 类型；
+- 通用机器核控制（JIT 开关、直接内存映射、局部核心/辅助镜像 boot handoff）
+  通过 `MachineCoreControlCapability` 暴露，平台不 downcast 具体 CPU 类型；
 - `Unit::reset_on_domain_lifecycle()`：域生命周期是否 reset 该单元（边界
   plumbing 可返回 `false`）。
 
@@ -152,6 +178,10 @@ pub fn timer_class() -> Result<ComponentClass, ComponentError> {
 
 rhetsim_kit::register_component!(timer_class, TIMER_CLASS_REGISTRATION);
 ```
+
+`ComponentClass` 的能力集合由 `.unit_caps::<Timer>()` 从 Unit 的
+`UnitCapsSchema::declared_caps()` 自动派生，内置组件不再手写 `.caps(...)`；
+插件/动态 class 使用 `.explicit_caps(parse_caps(descriptor.caps))`。
 
 `ComponentClass` 的元数据是 manifest 校验、工具发现与 conformance 的单一
 来源；内置组件和外部插件走同一个注册路径。

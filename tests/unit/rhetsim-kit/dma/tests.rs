@@ -66,7 +66,6 @@ fn from_ctx_requires_a_bus() {
     let mut router = rhetsim_core::bus::irq_bus::IrqRouter::new();
     let registry = rhetsim_core::registry::UnitRegistry::new();
     let ctx = RealizeCtx {
-        mem_space: None,
         mem_bus: None,
         hart_id: None,
         dma_ports: None,

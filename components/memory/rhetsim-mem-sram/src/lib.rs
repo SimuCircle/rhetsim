@@ -10,7 +10,7 @@ use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::host::HostMemory;
 use rhetsim_kit::mem::{validate_access_size, DirectMemory, MemAccessSize, MemTarget};
 use rhetsim_kit::sync::RwLockExt;
-use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
 use std::sync::{Arc, RwLock};
 
 pub struct Sram {
@@ -41,21 +41,23 @@ impl Unit for Sram {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "rhetsim-mem-sram"
-    }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::SNAPSHOTTABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
     }
 
     fn reset(&mut self) -> OmniResult<()> {
         let mut data = self.data.write_or_recover();
         data.fill(0);
         Ok(())
+    }
+}
+
+unit_capabilities! {
+    Sram {
+        mem_target: |this| {
+            Some(this)
+        },
     }
 }
 
@@ -196,7 +198,7 @@ pub fn sram_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-mem-sram", ComponentCategory::Memory)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::SNAPSHOTTABLE)
+        .unit_caps::<Sram>()
         .roles(&[rhetsim_kit::ComponentRole::Memory])
         .fidelities(FIDELITIES)
         .models(&[

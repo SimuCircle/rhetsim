@@ -292,7 +292,7 @@ pub(super) fn convert_class(
     let mut builder = ComponentClass::builder(kind.clone(), category)
         .version(version)
         .roles(&roles)
-        .caps(caps)
+        .explicit_caps(caps)
         .fidelities(&fidelities)
         .singleton(desc.singleton == 1)
         .source(ComponentSource::External)

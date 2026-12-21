@@ -97,7 +97,7 @@ pub(super) fn console_by_id(
     ) {
         return None;
     }
-    guard.console_io()
+    guard.capability_owned::<rhetsim_kit::unit::ConsoleIoCapability>()
 }
 
 pub(super) fn primary_irq_sink(
@@ -111,7 +111,9 @@ pub(super) fn primary_irq_sink(
                 if let Some(unit) = root.units.get(&id) {
                     {
                         let guard = unit.lock_or_recover();
-                        if let Some(sink) = guard.as_irq_sink() {
+                        if let Some(sink) =
+                            guard.capability_owned::<rhetsim_kit::unit::IrqSinkCapability>()
+                        {
                             return Some(sink);
                         }
                     }
@@ -138,7 +140,10 @@ pub(super) fn hart_irq_providers(
         .all_ids()
         .into_iter()
         .filter_map(|id| domain.units.get(&id))
-        .filter_map(|unit| unit.lock_or_recover().as_irq_provider())
+        .filter_map(|unit| {
+            unit.lock_or_recover()
+                .capability_owned::<rhetsim_kit::unit::IrqProviderCapability>()
+        })
         .collect()
 }
 
@@ -149,6 +154,9 @@ pub(super) fn timer_sources(domain: &rhetsim_realizer::DomainRuntime) -> Vec<Arc
         .all_ids()
         .into_iter()
         .filter_map(|id| domain.units.get(&id))
-        .filter_map(|unit| unit.lock_or_recover().as_timer_source())
+        .filter_map(|unit| {
+            unit.lock_or_recover()
+                .capability_owned::<rhetsim_kit::unit::TimerSourceCapability>()
+        })
         .collect()
 }

@@ -157,7 +157,6 @@ impl HotplugController {
             let mut child = (self.factory)(&spec, &template)
                 .map_err(|error| format!("slot '{}' realize: {error}", spec.id))?;
             let mut ctx = RealizeCtx {
-                mem_space: None,
                 mem_bus: None,
                 hart_id: None,
                 dma_ports: None,

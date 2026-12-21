@@ -16,7 +16,7 @@ use rhetsim_kit::class::{
     CompositeExpandCtx, CompositePortDesc, ModelDesc,
 };
 use rhetsim_kit::error::{OmniError, OmniResult};
-use rhetsim_kit::unit::{Unit, UnitCaps};
+use rhetsim_kit::unit::Unit;
 use rhetsim_kit::BoundaryKind;
 use rhetsim_kit::ComponentBuildCtx;
 use rhetsim_kit::ComponentConfig;
@@ -285,7 +285,7 @@ fn composite_child_id(domain: &rhetsim_kit::registry::DomainPath, unit: &str) ->
 pub fn dpu_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(KIND, ComponentCategory::Accelerator)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::COMPOSITE)
+        .unit_caps::<DpuEndpointUnit>()
         .roles(&[ComponentRole::Composite])
         .models(&[ModelDesc::new("functional", FidelityLevel::Functional)])
         .config::<DpuConfig>()

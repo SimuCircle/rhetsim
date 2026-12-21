@@ -136,7 +136,7 @@ impl SyncBus {
     pub fn has_timed_participants(&self) -> bool {
         for unit in self.ordered_bindings() {
             let mut guard = unit.lock_or_recover();
-            if let Some(model) = guard.timing_model() {
+            if let Some(model) = guard.capability_mut::<crate::unit::TimingModelCapability>() {
                 if model.timing_kind() != TimingKind::Untimed {
                     return true;
                 }
@@ -150,7 +150,7 @@ impl SyncBus {
         let mut next = None;
         for unit in self.ordered_bindings() {
             let mut guard = unit.lock_or_recover();
-            let Some(model) = guard.timing_model() else {
+            let Some(model) = guard.capability_mut::<crate::unit::TimingModelCapability>() else {
                 continue;
             };
             if model.timing_kind() == TimingKind::Untimed {
@@ -188,7 +188,7 @@ impl SyncBus {
         }
         for unit in self.ordered_bindings() {
             let mut guard = unit.lock_or_recover();
-            if let Some(model) = guard.timing_model() {
+            if let Some(model) = guard.capability_mut::<crate::unit::TimingModelCapability>() {
                 model.advance(now_ns)?;
             }
         }
@@ -217,7 +217,7 @@ impl SyncBus {
         let mut events = 0u32;
         for unit in self.ordered_bindings() {
             let mut guard = unit.lock_or_recover();
-            if let Some(model) = guard.timing_model() {
+            if let Some(model) = guard.capability_mut::<crate::unit::TimingModelCapability>() {
                 events = events.saturating_add(model.take_events());
             }
         }

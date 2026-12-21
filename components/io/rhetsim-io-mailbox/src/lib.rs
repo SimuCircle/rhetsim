@@ -12,7 +12,7 @@ use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::sync::MutexExt;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use std::sync::Mutex;
 
 /// Mailbox MMIO window (the driver ioremaps 64 KiB; the register file is 4 KiB).
@@ -165,26 +165,6 @@ impl Unit for Mailbox {
         "rhetsim-io-mailbox"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
-    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-        static DESCS: std::sync::OnceLock<Vec<IrqSourceDesc>> = std::sync::OnceLock::new();
-        DESCS.get_or_init(|| {
-            (0..MAILBOX_GROUPS)
-                .map(|group| IrqSourceDesc {
-                    name: format!("irq{group}"),
-                    kind: IrqKind::LevelSensitive,
-                })
-                .collect()
-        })
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         for group in 0..MAILBOX_GROUPS {
             if let Ok(line) = ctx.irq_router.get_line(self.id(), &format!("irq{group}")) {
@@ -206,6 +186,25 @@ impl Unit for Mailbox {
             self.update_irq(group);
         }
         Ok(())
+    }
+}
+
+unit_capabilities! {
+    Mailbox {
+        mem_target: |this| {
+            Some(this)
+        },
+        irq_source_descs: |_this| Some({
+            static DESCS: std::sync::OnceLock<Vec<IrqSourceDesc>> = std::sync::OnceLock::new();
+            DESCS.get_or_init(|| {
+                (0..MAILBOX_GROUPS)
+                    .map(|group| IrqSourceDesc {
+                        name: format!("irq{group}"),
+                        kind: IrqKind::LevelSensitive,
+                    })
+                    .collect()
+            })
+        }),
     }
 }
 
@@ -309,7 +308,7 @@ impl MemTarget for Mailbox {
 pub fn mailbox_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-mailbox", ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .unit_caps::<Mailbox>()
         .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
         .unit_factory(|ctx| {
             let base = ctx

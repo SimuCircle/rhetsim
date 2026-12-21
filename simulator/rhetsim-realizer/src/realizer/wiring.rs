@@ -146,10 +146,10 @@ pub(super) fn composite_domain_run_gates(
             continue;
         }
         let unit_id = parent.path.qualify(owner_unit);
-        let gate = parent
-            .units
-            .get(&unit_id)
-            .and_then(|unit| unit.lock_or_recover().run_gate());
+        let gate = parent.units.get(&unit_id).and_then(|unit| {
+            unit.lock_or_recover()
+                .capability_owned::<rhetsim_kit::unit::RunGateCapability>()
+        });
         if let Some(gate) = gate {
             tracing::info!(
                 target: "platform",
@@ -188,9 +188,10 @@ pub(super) fn wire_irq_buses(
             let from = UnitId::new(connection.from.clone());
             let to = UnitId::new(connection.to.clone());
 
-            let sink = unit_reg
-                .get(&to)
-                .and_then(|unit| unit.lock_or_recover().as_irq_sink());
+            let sink = unit_reg.get(&to).and_then(|unit| {
+                unit.lock_or_recover()
+                    .capability_owned::<rhetsim_kit::unit::IrqSinkCapability>()
+            });
             let Some(sink) = sink else {
                 return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
                     "irq bus '{id}': sink '{}' does not expose an IrqSink",
@@ -201,7 +202,7 @@ pub(super) fn wire_irq_buses(
             let port = connection.port.clone().or_else(|| {
                 unit_reg.get(&from).and_then(|unit| {
                     unit.lock_or_recover()
-                        .irq_source_descs()
+                        .capability::<rhetsim_core::unit::IrqSourceDescsCapability>()?
                         .first()
                         .map(|desc| desc.name.clone())
                 })
@@ -235,9 +236,10 @@ pub(super) fn wire_boundary_irqs(
         let (Some(irq), Some(sink_id)) = (view.irq, view.irq_sink.as_ref()) else {
             continue;
         };
-        let sink = unit_reg
-            .get(sink_id)
-            .and_then(|unit| unit.lock_or_recover().as_irq_sink());
+        let sink = unit_reg.get(sink_id).and_then(|unit| {
+            unit.lock_or_recover()
+                .capability_owned::<rhetsim_kit::unit::IrqSinkCapability>()
+        });
         let Some(sink) = sink else {
             return Err(rhetsim_core::error::OmniError::RealizeFailed(format!(
                 "boundary view '{}': irq sink '{}' is not an IrqSink",

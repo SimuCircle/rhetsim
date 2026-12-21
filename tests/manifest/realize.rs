@@ -63,7 +63,7 @@ fn insert_unit(
         .collect();
     let class = ComponentClass::builder(kind, ComponentCategory::Misc)
         .version("0.1.0")
-        .caps(caps)
+        .explicit_caps(caps)
         .fidelities(fidelities)
         .models(&models)
         .unit_factory(factory)
@@ -79,7 +79,7 @@ fn insert_memory(
 ) {
     let class = ComponentClass::builder(kind, ComponentCategory::Misc)
         .version("0.1.0")
-        .caps(UnitCaps::ADDRESSABLE)
+        .explicit_caps(UnitCaps::ADDRESSABLE)
         .fidelities(&[FidelityLevel::Functional])
         .memory_factory(factory)
         .build()
@@ -196,13 +196,14 @@ impl Unit for Probe {
         "probe"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE
-    }
-
     fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
         self.realized.store(true, Ordering::SeqCst);
         Ok(())
+    }
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    Probe {
     }
 }
 
@@ -326,13 +327,13 @@ impl Unit for SinkUnit {
     fn kind(&self) -> &'static str {
         "probe-sink"
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::IRQ_SINK
-    }
-
-    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
-        Some(Arc::new(SinkHandle(Arc::clone(&self.state))))
+rhetsim_kit::unit::unit_capabilities! {
+    SinkUnit {
+        irq_sink: |this| {
+            Some(Arc::new(SinkHandle(Arc::clone(&this.state))))
+        },
     }
 }
 
@@ -350,25 +351,25 @@ impl Unit for SourceUnit {
         "probe-src"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::IRQ_SOURCE
-    }
-
-    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-        static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
-        DESCS.get_or_init(|| {
-            vec![IrqSourceDesc {
-                name: "irq".to_string(),
-                kind: IrqKind::LevelSensitive,
-            }]
-        })
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
             *self.line.lock().expect("source line") = Some(line);
         }
         Ok(())
+    }
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    SourceUnit {
+        irq_source_descs: |_this| Some({
+            static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
+            DESCS.get_or_init(|| {
+                vec![IrqSourceDesc {
+                    name: "irq".to_string(),
+                    kind: IrqKind::LevelSensitive,
+                }]
+            })
+        }),
     }
 }
 

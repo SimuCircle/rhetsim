@@ -8,6 +8,7 @@ use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::boot::MachineCoreControl;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_core::unit::UnitExt;
 use rhetsim_cpu_riscv::{AtomicMonitor, RiscvCpu, RiscvCpuType};
 use rhetsim_mem_dram::Dram;
 use std::sync::atomic::AtomicU64;
@@ -230,12 +231,12 @@ fn run_atomics_via_adapter(words: &[u32], jit: bool) -> u64 {
         cpu.set_pc(MEM_BASE);
         cpu.set_jit_enabled(jit);
         harts.push(
-            rhetsim_core::unit::Unit::into_mttcg_hart(
-                Box::new(cpu),
-                hart as usize,
-                Arc::clone(&platform),
-            )
-            .expect("riscv cpu supports mttcg"),
+            Box::new(cpu)
+                .into_capability::<rhetsim_core::unit::MttcgHartCapability>((
+                    hart as usize,
+                    Arc::clone(&platform),
+                ))
+                .expect("riscv cpu supports mttcg"),
         );
     }
 

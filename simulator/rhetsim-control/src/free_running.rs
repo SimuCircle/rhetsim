@@ -1,14 +1,14 @@
 //! Build Scheduler free-running scopes for realized domains.
 //!
 //! Components expose free-running support through foundation contracts
-//! (`Unit::into_mttcg_hart`, `IrqProvider`/`TimerSource`, `ConsoleIo`), so the control
+//! (`MttcgHartCapability`, `IrqProvider`/`TimerSource`, `ConsoleIo`), so the control
 //! plane can assemble a scope without depending on concrete component crates.
 //!
 //! This module is the single scope/lifecycle builder for both execution
 //! paths: the generic control flow (via [`build_domain_scopes`]) and the CLI
 //! boot adapter (via [`build_free_running_scope`] + [`build_domain_lifecycle`]).
 //! Host-driven CPU configuration (JIT switch, DRAM direct mapping, boot
-//! handoff) stays in the entry adapter through `Unit::as_machine_control`;
+//! handoff) stays in the entry adapter through `MachineCoreControlCapability`;
 //! the builder receives plain `Box<dyn Unit>` values.
 
 use crate::execute::UnitArc;
@@ -377,7 +377,7 @@ pub fn discover_console(
                 continue;
             }
         }
-        if let Some(console) = guard.console_io() {
+        if let Some(console) = guard.capability_owned::<rhetsim_kit::unit::ConsoleIoCapability>() {
             return Some(console);
         }
     }
@@ -426,7 +426,7 @@ pub fn discover_shutdown_sinks(
                 continue;
             }
         }
-        if let Some(sink) = guard.shutdown_sink() {
+        if let Some(sink) = guard.capability_owned::<rhetsim_kit::unit::ShutdownSinkCapability>() {
             sinks.push(sink);
         }
     }
@@ -458,7 +458,8 @@ pub fn discover_console_writer(domain: &DomainRuntime) -> Option<Box<dyn IoWrite
             continue;
         };
         let guard = unit.lock_or_recover();
-        if let Some(writer) = guard.console_writer() {
+        if let Some(writer) = guard.capability_owned::<rhetsim_kit::unit::ConsoleWriterCapability>()
+        {
             return Some(writer);
         }
     }
@@ -496,7 +497,7 @@ pub struct FreeRunningSpec {
 }
 
 /// Consume executable units into one free-running scope through the
-/// foundation `Unit::into_mttcg_hart` contract.
+/// foundation `MttcgHartCapability` contract.
 ///
 /// This is the single hart-assembly point for both execution paths; callers
 /// apply concrete CPU configuration before handing the units over.
@@ -508,13 +509,16 @@ pub fn build_free_running_scope(
     for (index, unit) in units.into_iter().enumerate() {
         let id = unit.id().clone();
         harts.push(
-            unit.into_mttcg_hart(spec.hart_base + index, Arc::clone(&spec.platform))
-                .ok_or_else(|| {
-                    format!(
-                        "executable unit '{}' does not support MTTCG execution",
-                        id.as_str()
-                    )
-                })?,
+            unit.into_capability::<rhetsim_core::unit::MttcgHartCapability>((
+                spec.hart_base + index,
+                Arc::clone(&spec.platform),
+            ))
+            .ok_or_else(|| {
+                format!(
+                    "executable unit '{}' does not support MTTCG execution",
+                    id.as_str()
+                )
+            })?,
         );
     }
     Ok(FreeRunningScope {
@@ -630,13 +634,14 @@ fn collect_group_materials(
             continue;
         };
         let guard = unit.lock_or_recover();
-        if guard.caps().contains(UnitCaps::EXECUTABLE) {
+        if UnitCaps::of(&**guard).contains(UnitCaps::EXECUTABLE) {
             continue;
         }
-        if let Some(provider) = guard.as_irq_provider() {
+        if let Some(provider) = guard.capability_owned::<rhetsim_kit::unit::IrqProviderCapability>()
+        {
             push_unique(&mut providers, provider);
         }
-        if let Some(timer) = guard.as_timer_source() {
+        if let Some(timer) = guard.capability_owned::<rhetsim_kit::unit::TimerSourceCapability>() {
             push_unique(&mut timers, timer);
         }
     }
@@ -780,7 +785,7 @@ pub(crate) fn build_domain_scopes(
                 continue;
             };
             let guard = unit.lock_or_recover();
-            if guard.caps().contains(UnitCaps::EXECUTABLE) {
+            if UnitCaps::of(&**guard).contains(UnitCaps::EXECUTABLE) {
                 continue;
             }
             reset_units.push(Arc::clone(&unit));

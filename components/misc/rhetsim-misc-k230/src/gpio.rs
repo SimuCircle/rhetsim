@@ -7,7 +7,7 @@
 use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::sync::MutexExt;
-use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
 use std::sync::Mutex;
 
 pub const DATA_OUTPUT: u64 = 0x00;
@@ -80,14 +80,6 @@ impl Unit for K230Gpio {
         "rhetsim-io-gpio-k230"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
     fn reset(&mut self) -> OmniResult<()> {
         let mut inner = self.inner.lock_or_recover();
         *inner = Inner {
@@ -97,6 +89,14 @@ impl Unit for K230Gpio {
             int_status: 0,
         };
         Ok(())
+    }
+}
+
+unit_capabilities! {
+    K230Gpio {
+        mem_target: |this| {
+            Some(this)
+        },
     }
 }
 

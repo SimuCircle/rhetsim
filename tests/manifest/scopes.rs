@@ -12,31 +12,28 @@ use rhetsim_realizer::{plan_scopes, DEFAULT_ROOT_SCOPE_MODE};
 
 struct DummyUnit {
     id: UnitId,
-    caps: UnitCaps,
 }
 
 impl Unit for DummyUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "test-dummy"
     }
-    fn caps(&self) -> UnitCaps {
-        self.caps
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    DummyUnit {
     }
 }
 
 fn dummy_class(kind: &str, caps: UnitCaps, default_execution: ExecutionBinding) -> ComponentClass {
     ComponentClass::builder(kind, ComponentCategory::Misc)
-        .caps(caps)
+        .explicit_caps(caps)
         .default_execution(default_execution)
-        .unit_factory(move |ctx| {
-            Ok(Box::new(DummyUnit {
-                id: ctx.id.clone(),
-                caps,
-            }))
-        })
+        .unit_factory(move |ctx| Ok(Box::new(DummyUnit { id: ctx.id.clone() })))
         .build()
         .expect("dummy class")
 }

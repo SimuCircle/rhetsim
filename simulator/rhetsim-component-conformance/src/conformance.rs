@@ -151,12 +151,14 @@ fn check_cross_model(
                 .unit(platform.dut_id().as_str())
                 .ok_or_else(|| format!("{}: DUT was not realized", level.name()))?;
             let guard = unit.lock_or_recover();
-            let source = guard.metrics_source().ok_or_else(|| {
-                format!(
-                    "{}: realized unit does not expose MetricsSource",
-                    level.name()
-                )
-            })?;
+            let source = guard
+                .capability::<rhetsim_kit::unit::MetricsSourceCapability>()
+                .ok_or_else(|| {
+                    format!(
+                        "{}: realized unit does not expose MetricsSource",
+                        level.name()
+                    )
+                })?;
             let descs = source.metric_descs();
             let samples = source.sample_metrics();
             if let Some(model) = model {
@@ -265,7 +267,7 @@ fn check_realize(class: &ComponentClass, platform: &TestPlatform) -> Result<(), 
     let unit = platform
         .unit(platform.dut_id().as_str())
         .ok_or_else(|| "DUT was not realized".to_string())?;
-    let guard = unit.lock_or_recover();
+    let mut guard = unit.lock_or_recover();
     if guard.kind() != class.kind {
         return Err(format!(
             "unit kind '{}' does not match class kind '{}'",
@@ -273,8 +275,135 @@ fn check_realize(class: &ComponentClass, platform: &TestPlatform) -> Result<(), 
             class.kind
         ));
     }
-    if class.caps.contains(UnitCaps::ADDRESSABLE) && guard.as_mem_target().is_none() {
+    if let Some(declared) = class.schema_declared_caps() {
+        if class.caps != declared {
+            return Err(format!(
+                "class caps {:?} do not match unit schema {:?}",
+                class.caps, declared
+            ));
+        }
+    }
+    let runtime = UnitCaps::of(&**guard);
+    if !class.caps.contains(runtime) {
+        return Err(format!(
+            "realized unit exposes capabilities {:?} not declared by class {:?}",
+            runtime, class.caps
+        ));
+    }
+    check_declared_views(class.caps, &mut **guard)?;
+    check_roles(class, &mut **guard, runtime)?;
+    Ok(())
+}
+
+fn check_declared_views(
+    caps: UnitCaps,
+    guard: &mut dyn rhetsim_kit::unit::Unit,
+) -> Result<(), String> {
+    use rhetsim_kit::unit::{
+        DebugBackendCapability, ExecutionBackendCapability, IrqControllerCapability,
+        IrqProviderCapability, IrqSinkCapability, IrqSourceDescsCapability, MemTargetCapability,
+        SnapshotCapability, TimingModelCapability, TransactionEngineCapability,
+    };
+    if caps.contains(UnitCaps::ADDRESSABLE) && guard.capability::<MemTargetCapability>().is_none() {
         return Err("ADDRESSABLE class did not expose a MemTarget".to_string());
+    }
+    if caps.contains(UnitCaps::IRQ_SOURCE)
+        && !guard
+            .capability::<IrqSourceDescsCapability>()
+            .is_some_and(|descs| !descs.is_empty())
+    {
+        return Err("IRQ_SOURCE class did not expose IRQ source descriptions".to_string());
+    }
+    if caps.contains(UnitCaps::IRQ_SINK) && guard.capability_owned::<IrqSinkCapability>().is_none()
+    {
+        return Err("IRQ_SINK class did not expose an IrqSink".to_string());
+    }
+    if caps.contains(UnitCaps::EXECUTABLE)
+        && guard
+            .capability_mut::<ExecutionBackendCapability>()
+            .is_none()
+        && !UnitCaps::of(&*guard).contains(UnitCaps::EXECUTABLE)
+    {
+        return Err("EXECUTABLE class did not expose an ExecutionBackend".to_string());
+    }
+    if caps.contains(UnitCaps::DEBUGGABLE)
+        && guard.capability_mut::<DebugBackendCapability>().is_none()
+    {
+        return Err("DEBUGGABLE class did not expose a DebugBackend".to_string());
+    }
+    if caps.contains(UnitCaps::SNAPSHOTTABLE)
+        && guard.capability_mut::<SnapshotCapability>().is_none()
+    {
+        return Err("SNAPSHOTTABLE class did not expose a snapshot store".to_string());
+    }
+    if caps.contains(UnitCaps::TRANSACTIONAL)
+        && guard.capability::<TransactionEngineCapability>().is_none()
+    {
+        return Err("TRANSACTIONAL class did not expose a TransactionEngine".to_string());
+    }
+    if caps.contains(UnitCaps::TIMED) && guard.capability_mut::<TimingModelCapability>().is_none() {
+        return Err("TIMED class did not expose a TimingModel".to_string());
+    }
+    if caps.contains(UnitCaps::IRQ_PROVIDER)
+        && guard.capability_owned::<IrqProviderCapability>().is_none()
+        && guard
+            .capability_owned::<IrqControllerCapability>()
+            .is_none()
+    {
+        return Err("IRQ_PROVIDER class did not expose an IrqProvider".to_string());
+    }
+    if caps.contains(UnitCaps::COMPOSITE) && !UnitCaps::of(&*guard).contains(UnitCaps::COMPOSITE) {
+        return Err("COMPOSITE class did not declare the composite marker".to_string());
+    }
+    Ok(())
+}
+
+fn check_roles(
+    class: &ComponentClass,
+    guard: &mut dyn rhetsim_kit::unit::Unit,
+    runtime: UnitCaps,
+) -> Result<(), String> {
+    use rhetsim_kit::class::ComponentRole;
+    use rhetsim_kit::unit::{
+        BootProtocolCapability, ConsoleIoCapability, ConsoleWriterCapability,
+        ShutdownSinkCapability, TimerSourceCapability,
+    };
+    for role in &class.roles {
+        let ok = match role {
+            ComponentRole::Executable => runtime.contains(UnitCaps::EXECUTABLE),
+            ComponentRole::IrqSource => runtime.contains(UnitCaps::IRQ_SOURCE),
+            ComponentRole::IrqSink => runtime.contains(UnitCaps::IRQ_SINK),
+            ComponentRole::IrqProvider => runtime.contains(UnitCaps::IRQ_PROVIDER),
+            ComponentRole::TimerSource => {
+                guard.capability_owned::<TimerSourceCapability>().is_some()
+            }
+            ComponentRole::Memory | ComponentRole::MainMemory => {
+                runtime.contains(UnitCaps::ADDRESSABLE)
+            }
+            ComponentRole::Console => {
+                guard.capability_owned::<ConsoleIoCapability>().is_some()
+                    || guard
+                        .capability_owned::<ConsoleWriterCapability>()
+                        .is_some()
+            }
+            ComponentRole::ShutdownSink => {
+                guard.capability_owned::<ShutdownSinkCapability>().is_some()
+            }
+            ComponentRole::BootProtocol => {
+                guard.capability_mut::<BootProtocolCapability>().is_some()
+            }
+            ComponentRole::Debuggable => runtime.contains(UnitCaps::DEBUGGABLE),
+            ComponentRole::Composite => runtime.contains(UnitCaps::COMPOSITE),
+            ComponentRole::TimingModel => runtime.contains(UnitCaps::TIMED),
+            ComponentRole::SystemDescriber => class.system_describer.is_some(),
+            ComponentRole::MmioDevice | ComponentRole::DmaInitiator => true,
+        };
+        if !ok {
+            return Err(format!(
+                "class role {:?} has no matching realized unit capability",
+                role
+            ));
+        }
     }
     Ok(())
 }

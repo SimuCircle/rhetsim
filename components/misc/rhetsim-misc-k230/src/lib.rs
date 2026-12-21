@@ -12,13 +12,12 @@ pub use gpio::K230Gpio;
 pub use regs::K230Regs;
 pub use sysctl::K230Sysctl;
 
-use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 /// Component class metadata and factory for the K230 GPIO bank.
 pub fn gpio_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-gpio-k230", ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::ADDRESSABLE)
+        .unit_caps::<K230Gpio>()
         .roles(&[ComponentRole::MmioDevice])
         .unit_factory(|ctx| {
             let base = ctx
@@ -37,7 +36,7 @@ rhetsim_kit::register_component!(gpio_class, K230_GPIO_CLASS_REGISTRATION);
 pub fn sysctl_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-misc-k230-sysctl", ComponentCategory::Misc)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::ADDRESSABLE)
+        .unit_caps::<K230Sysctl>()
         .roles(&[ComponentRole::MmioDevice])
         .unit_factory(|ctx| {
             let base = ctx
@@ -56,7 +55,7 @@ rhetsim_kit::register_component!(sysctl_class, K230_SYSCTL_CLASS_REGISTRATION);
 pub fn regs_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-misc-k230-regs", ComponentCategory::Misc)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::ADDRESSABLE)
+        .unit_caps::<K230Regs>()
         .roles(&[ComponentRole::MmioDevice])
         .unit_factory(|ctx| {
             let base = ctx

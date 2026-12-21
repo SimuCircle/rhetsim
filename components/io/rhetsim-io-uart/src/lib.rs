@@ -14,7 +14,9 @@ use rhetsim_kit::regs::{RegisterBank, RegisterMap};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::system_desc::SystemDescriptionBehavior;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{
+    unit_capabilities, IrqSourceDescsCapability, RealizeCtx, Unit, UnitExt, UnitId,
+};
 use rhetsim_kit::wake::WakeHook;
 use rhetsim_kit::{IrqOutput, Trace};
 use std::collections::VecDeque;
@@ -263,25 +265,9 @@ impl Unit for Uart {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "rhetsim-io-uart"
-    }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
-    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-        static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
-        DESCS.get_or_init(|| {
-            vec![IrqSourceDesc {
-                name: "irq".to_string(),
-                kind: IrqKind::LevelSensitive,
-            }]
-        })
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
@@ -294,6 +280,23 @@ impl Unit for Uart {
     fn reset(&mut self) -> OmniResult<()> {
         self.reset_state();
         Ok(())
+    }
+}
+
+unit_capabilities! {
+    Uart {
+        mem_target: |this| {
+            Some(this)
+        },
+        irq_source_descs: |_this| Some({
+            static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
+            DESCS.get_or_init(|| {
+                vec![IrqSourceDesc {
+                    name: "irq".to_string(),
+                    kind: IrqKind::LevelSensitive,
+                }]
+            })
+        }),
     }
 }
 
@@ -369,22 +372,6 @@ impl Unit for UartUnit {
         "rhetsim-io-uart"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self.uart.as_ref() as &dyn MemTarget)
-    }
-
-    fn console_io(&self) -> Option<Arc<dyn ConsoleIo>> {
-        Some(self.console.clone())
-    }
-
-    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-        self.uart.irq_source_descs()
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         if let Ok(line) = ctx.irq_router.get_line(self.uart.id(), "irq") {
             self.uart.set_irq_line(line);
@@ -395,6 +382,20 @@ impl Unit for UartUnit {
     fn reset(&mut self) -> OmniResult<()> {
         self.uart.reset_state();
         Ok(())
+    }
+}
+
+unit_capabilities! {
+    UartUnit {
+        mem_target: |this| {
+            Some(this.uart.as_ref() as &dyn MemTarget)
+        },
+        console_io: |this| {
+            Some(this.console.clone())
+        },
+        irq_source_descs: |this| {
+            this.uart.capability::<IrqSourceDescsCapability>()
+        },
     }
 }
 
@@ -565,7 +566,7 @@ pub fn uart_class() -> Result<ComponentClass, ComponentError> {
                 interrupt_spec: None,
             }),
         )
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .unit_caps::<UartUnit>()
         .roles(&[
             ComponentRole::MmioDevice,
             ComponentRole::IrqSource,

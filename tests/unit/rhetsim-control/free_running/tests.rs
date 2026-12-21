@@ -4,7 +4,6 @@ use rhetsim_core::backend::mttcg::MttcgPlatform;
 use rhetsim_core::boot::BootContext;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::unit::Unit;
-use rhetsim_core::unit::UnitCaps;
 use rhetsim_core::unit::UnitId;
 use rhetsim_runtime::mttcg::MttcgClock;
 use rhetsim_runtime::mttcg::MttcgConfig;
@@ -73,31 +72,32 @@ impl Unit for MockUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         self.kind
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE
-    }
+
     fn reset(&mut self) -> OmniResult<()> {
         self.resets.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
+
     fn reset_on_domain_lifecycle(&self) -> bool {
         self.reset_on_lifecycle
     }
-    fn into_mttcg_hart(
-        self: Box<Self>,
-        hart: usize,
-        _platform: Arc<dyn MttcgPlatform>,
-    ) -> Option<Box<dyn MttcgHart>> {
-        self.hart_index.map(|_| {
-            Box::new(MockHart {
-                index: hart,
-                resets: Arc::clone(&self.resets),
-                reloads: Arc::new(AtomicUsize::new(0)),
-            }) as Box<dyn MttcgHart>
-        })
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    MockUnit {
+        mttcg_hart: |this, hart, _platform| {
+            this.hart_index.map(|_| {
+                Box::new(MockHart {
+                    index: hart,
+                    resets: Arc::clone(&this.resets),
+                    reloads: Arc::new(AtomicUsize::new(0)),
+                }) as Box<dyn MttcgHart>
+            })
+        },
     }
 }
 
@@ -287,14 +287,17 @@ impl Unit for MockConsoleUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         self.kind
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
-    fn console_io(&self) -> Option<Arc<dyn rhetsim_core::host::ConsoleIo>> {
-        Some(Arc::clone(&self.console) as Arc<dyn rhetsim_core::host::ConsoleIo>)
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    MockConsoleUnit {
+        console_io: |this| {
+            Some(Arc::clone(&this.console) as Arc<dyn rhetsim_core::host::ConsoleIo>)
+        },
     }
 }
 
@@ -326,14 +329,17 @@ impl Unit for MockExitUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         self.kind
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
-    fn shutdown_sink(&self) -> Option<Arc<dyn rhetsim_core::host::ShutdownSink>> {
-        Some(Arc::clone(&self.sink) as Arc<dyn rhetsim_core::host::ShutdownSink>)
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    MockExitUnit {
+        shutdown_sink: |this| {
+            Some(Arc::clone(&this.sink) as Arc<dyn rhetsim_core::host::ShutdownSink>)
+        },
     }
 }
 

@@ -150,10 +150,14 @@ impl RiscvCpu {
                 continue;
             }
             let guard = unit.lock_or_recover();
-            if let Some(provider) = guard.as_irq_provider() {
+            if let Some(provider) =
+                guard.capability_owned::<rhetsim_kit::unit::IrqProviderCapability>()
+            {
                 providers.push(provider);
             }
-            if let Some(timer) = guard.as_timer_source() {
+            if let Some(timer) =
+                guard.capability_owned::<rhetsim_kit::unit::TimerSourceCapability>()
+            {
                 timers.push(timer);
             }
         }

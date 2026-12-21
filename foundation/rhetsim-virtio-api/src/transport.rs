@@ -5,7 +5,7 @@ use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::iommu::IommuProgram;
 use rhetsim_core::irq::MsiSender;
 use rhetsim_core::mem::GuestMem;
-use rhetsim_core::unit::Unit;
+use rhetsim_core::unit::{Unit, UnitCaps};
 use rhetsim_pci::PciFunction;
 use std::sync::Arc;
 
@@ -59,6 +59,10 @@ pub struct VirtioTransportOps {
     pub pci_function: PciFunctionFactory,
     pub iommu_function: IommuFunctionFactory,
     pub virtio_function: VirtioFunctionFactory,
+    /// Static capability schema of the concrete virtio-mmio unit.
+    pub mmio_unit_caps: fn() -> UnitCaps,
+    /// Static capability schema of the concrete virtio-pci unit.
+    pub pci_unit_caps: fn() -> UnitCaps,
 }
 
 /// Distributed slice populated by `register_virtio_transport!`.
@@ -73,6 +77,24 @@ fn ops() -> OmniResult<&'static VirtioTransportOps> {
         .ok_or(OmniError::NotSupported(
             "no virtio transport component is linked into this build",
         ))
+}
+
+/// Declared capabilities of the linked virtio-mmio transport unit.
+pub fn mmio_unit_declared_caps() -> UnitCaps {
+    VIRTIO_TRANSPORT_PROVIDERS
+        .iter()
+        .next()
+        .map(|factory| (factory().mmio_unit_caps)())
+        .unwrap_or_else(|| UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+}
+
+/// Declared capabilities of the linked virtio-pci transport unit.
+pub fn pci_unit_declared_caps() -> UnitCaps {
+    VIRTIO_TRANSPORT_PROVIDERS
+        .iter()
+        .next()
+        .map(|factory| (factory().pci_unit_caps)())
+        .unwrap_or_else(UnitCaps::empty)
 }
 
 /// Build a modern virtio-mmio transport unit.

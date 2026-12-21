@@ -9,7 +9,6 @@ use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel, ModelDesc,
     ModelEvidence, ModelGuarantees, ModelTolerance,
 };
-use rhetsim_kit::unit::UnitCaps;
 
 /// Typed manifest configuration for the NPU.
 #[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
@@ -92,7 +91,7 @@ pub fn npu_class() -> Result<ComponentClass, ComponentError> {
     ];
     ComponentClass::builder("rhetsim-npu-selfdef", ComponentCategory::Accelerator)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .unit_caps::<Npu>()
         .roles(&[
             ComponentRole::MmioDevice,
             ComponentRole::IrqSource,

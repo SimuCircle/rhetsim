@@ -166,11 +166,11 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
 {
     use rhetsim_kit::backend::timing::FidelityLevel;
     use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentRole};
-    use rhetsim_kit::unit::UnitCaps;
+
     ComponentClass::builder("rhetsim-cpu-x86", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(x86_behavior())
-        .caps(UnitCaps::EXECUTABLE | UnitCaps::IRQ_SINK)
+        .unit_caps::<manifest::X86MachineUnit>()
         .roles(&[
             ComponentRole::Executable,
             ComponentRole::BootProtocol,
@@ -199,7 +199,7 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
     ComponentClass::builder("rhetsim-cpu-x86", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(x86_behavior())
-        .caps(UnitCaps::EXECUTABLE | UnitCaps::IRQ_SINK)
+        .explicit_caps(UnitCaps::EXECUTABLE | UnitCaps::IRQ_SINK)
         .roles(&[
             ComponentRole::Executable,
             ComponentRole::BootProtocol,

@@ -19,7 +19,7 @@
 //!   7. Writes 0xCAFEBABE to PCIe BAR0, reads back
 //!   8. Stores all results to DRAM, halts via SVC
 
-use rhetsim_bus_pci::{Bdf, PcieEndpoint, PcieRootComplex};
+use rhetsim_bus_pci::{PciConfig, PciFunction, PciHostConfig, PciHostUnit};
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
@@ -76,6 +76,63 @@ fn svc0() -> u32 {
     0xD4000001
 }
 
+struct NicEndpoint {
+    bdf: (u8, u8, u8),
+    config: PciConfig,
+    mem: Arc<Dram>,
+}
+
+fn access_size(len: usize) -> Option<MemAccessSize> {
+    match len {
+        1 => Some(MemAccessSize::U8),
+        2 => Some(MemAccessSize::U16),
+        4 => Some(MemAccessSize::U32),
+        8 => Some(MemAccessSize::U64),
+        _ => None,
+    }
+}
+
+impl PciFunction for NicEndpoint {
+    fn bdf(&self) -> (u8, u8, u8) {
+        self.bdf
+    }
+
+    fn config_read(&mut self, offset: usize, size: usize) -> u32 {
+        self.config.read(offset, size)
+    }
+
+    fn config_write(&mut self, offset: usize, size: usize, value: u32) {
+        self.config.write(offset, size, value);
+    }
+
+    fn bar0(&self) -> Option<(u64, u64)> {
+        Some((PCIE_BAR, BAR_SIZE as u64))
+    }
+
+    fn mmio_read(&mut self, offset: u64, data: &mut [u8]) -> bool {
+        let Some(size) = access_size(data.len()) else {
+            return false;
+        };
+        let Ok(value) = self.mem.read(offset, size) else {
+            return false;
+        };
+        let bytes = value.to_le_bytes();
+        data.copy_from_slice(&bytes[..data.len()]);
+        true
+    }
+
+    fn mmio_write(&mut self, offset: u64, data: &[u8]) -> bool {
+        let Some(size) = access_size(data.len()) else {
+            return false;
+        };
+        let mut bytes = [0u8; 8];
+        bytes[..data.len()].copy_from_slice(data);
+        self.mem
+            .write(offset, size, u64::from_le_bytes(bytes))
+            .is_ok()
+    }
+}
+
 #[test]
 fn arm_soc_full_platform() {
     // ── Build peripherals ─────────────────────────────────────
@@ -85,16 +142,29 @@ fn arm_soc_full_platform() {
     let virtio = Arc::new(MmioConsole::new("vcon0", VIRTIO_BASE));
 
     let nic_mem = Arc::new(Dram::with_base("nic-bar0", BAR_SIZE, 0));
-    let mut ep = PcieEndpoint::new(Bdf::new(0, 0, 0), 0x8086, 0x15B8, 0x020000);
-    ep.add_bar(
-        0,
-        PCIE_BAR,
-        BAR_SIZE as u64,
-        nic_mem.clone() as Arc<dyn MemTarget>,
+    let pcie = PciHostUnit::new(
+        "pcie0",
+        &PciHostConfig {
+            ecam_base: ECAM_BASE,
+            ecam_size: 0x0100_0000,
+            mmio_base: PCIE_BAR,
+            mmio_size: BAR_SIZE as u64,
+            ..PciHostConfig::default()
+        },
     );
-    let rc = PcieRootComplex::new("pcie0", ECAM_BASE);
-    rc.attach(Box::new(ep));
-    let rc = Arc::new(rc);
+    {
+        let host = pcie.host();
+        let mut host = host.lock().expect("pci host lock");
+        let bdf = host.next_bdf().expect("root port");
+        host.add_device(Box::new(NicEndpoint {
+            bdf,
+            config: PciConfig::new(0x8086, 0x15B8, 0, 0x020000, BAR_SIZE as u32),
+            mem: Arc::clone(&nic_mem),
+        }))
+        .expect("attach NIC endpoint");
+    }
+    let pcie_base = pcie.base();
+    let pcie = Arc::new(pcie);
 
     // ── Build MemBus ──────────────────────────────────────────
     let mut bus = MemBus::new("sys-bus");
@@ -127,15 +197,8 @@ fn arm_soc_full_platform() {
     )
     .unwrap();
     bus.map(
-        rc.clone() as Arc<dyn MemTarget>,
-        ECAM_BASE,
-        MemAttrs::rw(),
-        None,
-    )
-    .unwrap();
-    bus.map(
-        nic_mem.clone() as Arc<dyn MemTarget>,
-        PCIE_BAR,
+        pcie.clone() as Arc<dyn MemTarget>,
+        pcie_base,
         MemAttrs::rw(),
         None,
     )
@@ -182,15 +245,8 @@ fn arm_soc_full_platform() {
     )
     .unwrap();
     bus2.map(
-        rc.clone() as Arc<dyn MemTarget>,
-        ECAM_BASE,
-        MemAttrs::rw(),
-        None,
-    )
-    .unwrap();
-    bus2.map(
-        nic_mem.clone() as Arc<dyn MemTarget>,
-        PCIE_BAR,
+        pcie.clone() as Arc<dyn MemTarget>,
+        pcie_base,
         MemAttrs::rw(),
         None,
     )
@@ -218,7 +274,7 @@ fn arm_soc_full_platform() {
         movz(3, 0x0000, 0),
         movk(3, 0x0A00, 16), // X3 = DMA
         movz(4, 0x0000, 0),
-        movk(4, 0x1000, 16), // X4 = ECAM
+        movk(4, 0x1010, 16), // X4 = ECAM bus 1 (ECAM + 0x10_0000)
         movz(5, 0x0000, 0),
         movk(5, 0x2000, 16), // X5 = PCIe BAR
         movz(6, 0x0000, 0),
@@ -355,7 +411,7 @@ fn arm_soc_full_platform() {
 
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::sync::RwLockExt;
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_core::unit::{Unit, UnitId};
 use std::collections::VecDeque;
 use std::sync::RwLock;
 
@@ -432,15 +488,9 @@ impl Unit for MmioConsole {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "virtio-console"
-    }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
     }
 
     fn reset(&mut self) -> OmniResult<()> {
@@ -453,6 +503,14 @@ impl Unit for MmioConsole {
         self.tx_buf.write_or_recover().clear();
         self.rx_buf.write_or_recover().clear();
         Ok(())
+    }
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    MmioConsole {
+        mem_target: |this| {
+            Some(this)
+        },
     }
 }
 

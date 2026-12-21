@@ -4,12 +4,10 @@ use crate::cpu::snapshot::RISCV_SNAPSHOT_VERSION;
 use crate::cpu::state::RiscvCpu;
 use crate::engine::jit::JitEngine;
 use crate::engine::mttcg::RiscvMttcgHart;
-use rhetsim_kit::backend::execution::ExecutionBackend;
-use rhetsim_kit::boot::{BootProtocol, MachineCoreControl};
+use rhetsim_kit::boot::MachineCoreControl;
 use rhetsim_kit::error::{OmniError, OmniResult};
-use rhetsim_kit::metrics::MetricsSource;
 use rhetsim_kit::rhetsim_core::snapshot::UnitSnapshot;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, SnapshotStore, Unit, UnitId};
 
 impl MachineCoreControl for RiscvCpu {
     fn set_jit_enabled(&mut self, enabled: bool) {
@@ -67,11 +65,9 @@ impl Unit for RiscvCpu {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "rhetsim-cpu-riscv"
-    }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE | UnitCaps::DEBUGGABLE | UnitCaps::SNAPSHOTTABLE
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
@@ -103,15 +99,9 @@ impl Unit for RiscvCpu {
         }
         Ok(())
     }
+}
 
-    fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
-        Some(self)
-    }
-
-    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
-        Some(self)
-    }
-
+impl SnapshotStore for RiscvCpu {
     fn save_snapshot(&self) -> OmniResult<UnitSnapshot> {
         Ok(UnitSnapshot {
             unit_id: self.id.clone(),
@@ -135,20 +125,30 @@ impl Unit for RiscvCpu {
         }
         self.load_snapshot_data(&snap.data)
     }
+}
 
-    fn as_boot_protocol(&mut self) -> Option<&mut dyn BootProtocol> {
-        Some(self)
-    }
-
-    fn as_machine_control(&mut self) -> Option<&mut dyn MachineCoreControl> {
-        Some(self)
-    }
-
-    fn into_mttcg_hart(
-        self: Box<Self>,
-        hart: usize,
-        platform: std::sync::Arc<dyn rhetsim_kit::backend::mttcg::MttcgPlatform>,
-    ) -> Option<Box<dyn rhetsim_kit::backend::mttcg::MttcgHart>> {
-        Some(Box::new(RiscvMttcgHart::new(*self, hart, platform)))
+unit_capabilities! {
+    RiscvCpu {
+        execution_backend: |this| {
+            Some(this)
+        },
+        debug_backend: |this| {
+            Some(this)
+        },
+        snapshot: |this| {
+            Some(this)
+        },
+        mttcg_hart: |this, hart, platform| {
+            Some(Box::new(RiscvMttcgHart::new(*this, hart, platform)))
+        },
+        metrics_source: |this| {
+            Some(this)
+        },
+        boot_protocol: |this| {
+            Some(this)
+        },
+        machine_control: |this| {
+            Some(this)
+        },
     }
 }

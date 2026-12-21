@@ -5,7 +5,7 @@
 //! immediately, stays pending until timeout/force, or reports busy.
 
 use rhetsim_kit::backend::timing::FidelityLevel;
-use rhetsim_kit::unit::{QuiesceStatus, Unit, UnitCaps, UnitId, UnitPowerState};
+use rhetsim_kit::unit::{unit_capabilities, QuiesceStatus, Unit, UnitId, UnitPowerState};
 use rhetsim_kit::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
 };
@@ -50,10 +50,6 @@ impl Unit for HotplugEndpoint {
         KIND
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
-
     fn quiesce(&mut self) -> QuiesceStatus {
         match self.config.quiesce {
             QuiesceMode::Ready => QuiesceStatus::Ready,
@@ -71,11 +67,16 @@ impl Unit for HotplugEndpoint {
     }
 }
 
+unit_capabilities! {
+    HotplugEndpoint {
+    }
+}
+
 /// Component class metadata and factory for the hotplug endpoint fixture.
 pub fn hotplug_endpoint_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(KIND, ComponentCategory::Misc)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::empty())
+        .unit_caps::<HotplugEndpoint>()
         .roles(&[ComponentRole::MmioDevice])
         .models(&[ModelDesc::new("functional", FidelityLevel::Functional)
             .guarantees(ModelGuarantees::FUNCTIONAL)])

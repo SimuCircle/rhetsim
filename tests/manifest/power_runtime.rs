@@ -208,15 +208,16 @@ impl Unit for DummyUnit {
     fn kind(&self) -> &'static str {
         "test-exec"
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE
+rhetsim_kit::unit::unit_capabilities! {
+    DummyUnit {
     }
 }
 
 fn executable_catalog() -> ComponentCatalog {
     let class = ComponentClass::builder("test-exec", ComponentCategory::Misc)
-        .caps(UnitCaps::EXECUTABLE)
+        .explicit_caps(UnitCaps::EXECUTABLE)
         .unit_factory(|ctx| Ok(Box::new(DummyUnit { id: ctx.id.clone() })))
         .build()
         .expect("test-exec class");

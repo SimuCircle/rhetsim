@@ -256,7 +256,9 @@ fn synthetic_same_isa_profile_runs_end_to_end() {
         .expect("UART unit");
     let console = {
         let guard = uart.lock_or_recover();
-        guard.console_io().expect("UART console")
+        guard
+            .capability_owned::<rhetsim_kit::unit::ConsoleIoCapability>()
+            .expect("UART console")
     };
     assert_eq!(console.take_output(), marker);
     drop(runtime);

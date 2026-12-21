@@ -75,12 +75,11 @@ impl Unit for PmTimerUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         PM_TIMER_KIND
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
+
     fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         host.attach_pio(
@@ -94,10 +93,15 @@ impl Unit for PmTimerUnit {
     }
 }
 
+rhetsim_kit::unit::unit_capabilities! {
+    PmTimerUnit {
+    }
+}
+
 pub(super) fn build_pm_timer_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(PM_TIMER_KIND, ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::empty())
+        .unit_caps::<PmTimerUnit>()
         .roles(&[ComponentRole::MmioDevice])
         .config::<PmTimerConfig>()
         .unit_factory(|ctx| {
@@ -179,12 +183,11 @@ impl Unit for SmiUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         SMI_KIND
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
+
     fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         host.attach_pio(
@@ -198,10 +201,15 @@ impl Unit for SmiUnit {
     }
 }
 
+rhetsim_kit::unit::unit_capabilities! {
+    SmiUnit {
+    }
+}
+
 pub(super) fn build_smi_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(SMI_KIND, ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::empty())
+        .unit_caps::<SmiUnit>()
         .roles(&[ComponentRole::MmioDevice])
         .config::<SmiConfig>()
         .unit_factory(|ctx| {
@@ -288,12 +296,11 @@ impl Unit for S5Unit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         S5_KIND
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
+
     fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         host.attach_pio(
@@ -306,19 +313,25 @@ impl Unit for S5Unit {
             }),
         )
     }
+
     fn reset(&mut self) -> OmniResult<()> {
         self.exit.clear();
         Ok(())
     }
-    fn shutdown_sink(&self) -> Option<Arc<dyn ShutdownSink>> {
-        Some(Arc::clone(&self.exit) as Arc<dyn ShutdownSink>)
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    S5Unit {
+        shutdown_sink: |this| {
+            Some(Arc::clone(&this.exit) as Arc<dyn ShutdownSink>)
+        },
     }
 }
 
 pub(super) fn build_s5_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(S5_KIND, ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::empty())
+        .unit_caps::<S5Unit>()
         .roles(&[ComponentRole::MmioDevice, ComponentRole::ShutdownSink])
         .config::<S5Config>()
         .unit_factory(|ctx| {
@@ -418,12 +431,11 @@ impl Unit for ResetUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         RESET_KIND
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
+
     fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         let device = Arc::new(ResetPort {
@@ -438,19 +450,25 @@ impl Unit for ResetUnit {
         }
         Ok(())
     }
+
     fn reset(&mut self) -> OmniResult<()> {
         self.exit.clear();
         Ok(())
     }
-    fn shutdown_sink(&self) -> Option<Arc<dyn ShutdownSink>> {
-        Some(Arc::clone(&self.exit) as Arc<dyn ShutdownSink>)
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    ResetUnit {
+        shutdown_sink: |this| {
+            Some(Arc::clone(&this.exit) as Arc<dyn ShutdownSink>)
+        },
     }
 }
 
 pub(super) fn build_reset_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(RESET_KIND, ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::empty())
+        .unit_caps::<ResetUnit>()
         .roles(&[ComponentRole::MmioDevice, ComponentRole::ShutdownSink])
         .config::<ResetConfig>()
         .unit_factory(|ctx| {

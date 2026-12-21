@@ -14,7 +14,7 @@ fn mock_catalog() -> Arc<ComponentCatalog> {
     let mut catalog = ComponentCatalog::new();
     let class = ComponentClass::builder("mock-cpu", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::EXECUTABLE)
+        .explicit_caps(UnitCaps::EXECUTABLE)
         .fidelities(&[FidelityLevel::Functional])
         .unit_factory(|ctx| {
             Ok(Box::new(MockCpu::new(ctx.id.as_str())) as Box<dyn rhetsim_core::unit::Unit>)

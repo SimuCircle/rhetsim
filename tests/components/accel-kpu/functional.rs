@@ -6,7 +6,7 @@ use rhetsim_core::irq::{IrqLine, IrqSink};
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_kit::metrics::sample as sample_metric;
-use rhetsim_kit::unit::Unit;
+use rhetsim_kit::unit::{MetricsSourceCapability, ProfileHookCapability, UnitExt};
 use rhetsim_kpu_k230::isa;
 use rhetsim_kpu_k230::{
     Kpu, KPU_METRICS, REG_CTRL, REG_END_PC, REG_START_PC, REG_STATUS, STATUS_INTR,
@@ -238,7 +238,9 @@ fn completed_jobs_record_traces_for_the_production_oracle_report() {
         kpu.jobs()
     ));
     let _ = std::fs::remove_dir_all(&dir);
-    let hook = Unit::profile_hook(&kpu).expect("profile hook");
+    let hook = kpu
+        .capability::<ProfileHookCapability>()
+        .expect("profile hook");
     assert!(hook.supports_report());
     hook.write_report(&rhetsim_kit::profile::ProfileReportRequest {
         dir: &dir,
@@ -296,7 +298,9 @@ fn functional_metrics_match_the_contract_and_track_failures() {
     let mut program = isa::encode("ADDI", &[("rd", 1), ("rs", 0), ("imm", 42)]).unwrap();
     program.extend(isa::encode("END", &[("rs", 0)]).unwrap());
     let (kpu, _sink, _bus) = kpu_bus(&program, None);
-    let source = Unit::metrics_source(&kpu).expect("metrics source");
+    let source = kpu
+        .capability::<MetricsSourceCapability>()
+        .expect("metrics source");
     let descs = source.metric_descs();
     assert_eq!(descs.len(), KPU_METRICS.len());
     for (desc, expected) in descs.iter().zip(KPU_METRICS) {
@@ -321,13 +325,16 @@ fn functional_metrics_match_the_contract_and_track_failures() {
     assert_eq!(kpu.jobs(), 0);
     assert_eq!(kpu.failed_jobs(), 1);
     assert_eq!(kpu.kpu_steps(), 0);
-    let profile = Unit::profile_hook(&kpu).expect("profile hook");
+    let profile = kpu
+        .capability::<ProfileHookCapability>()
+        .expect("profile hook");
     assert!(
         profile.summary().contains("failed_jobs=1"),
         "{}",
         profile.summary()
     );
-    let samples = Unit::metrics_source(&kpu)
+    let samples = kpu
+        .capability::<MetricsSourceCapability>()
         .expect("metrics")
         .sample_metrics();
     assert_eq!(sample_metric(&samples, "failed_jobs"), Some(1));

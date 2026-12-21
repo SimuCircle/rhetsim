@@ -10,7 +10,8 @@ use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_kit::unit::{
-    QuiesceStatus, SlotBinding, SlotEndpoint, Unit, UnitCaps, UnitId, UnitPowerState,
+    unit_capabilities, QuiesceStatus, SlotBinding, SlotEndpoint, Unit, UnitCaps, UnitId,
+    UnitPowerState,
 };
 use rhetsim_kit::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
@@ -163,10 +164,6 @@ impl Unit for HotplugVirtioPci {
         KIND
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
-
     fn quiesce(&mut self) -> QuiesceStatus {
         QuiesceStatus::Ready
     }
@@ -186,9 +183,13 @@ impl Unit for HotplugVirtioPci {
         }
         Ok(())
     }
+}
 
-    fn slot_endpoint(&mut self) -> Option<&mut dyn SlotEndpoint> {
-        Some(self)
+unit_capabilities! {
+    HotplugVirtioPci {
+        slot_endpoint: |this| {
+            Some(this)
+        },
     }
 }
 
@@ -303,7 +304,7 @@ fn build_backend(config: &VirtioPciSlotConfig) -> OmniResult<Box<dyn VirtioBacke
 pub fn hotplug_virtio_pci_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(KIND, ComponentCategory::Misc)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::empty())
+        .explicit_caps(UnitCaps::empty())
         .roles(&[ComponentRole::MmioDevice])
         .models(&[ModelDesc::new("functional", FidelityLevel::Functional)
             .guarantees(ModelGuarantees::FUNCTIONAL)])
@@ -381,7 +382,6 @@ mod tests {
         let mut irq = rhetsim_kit::bus::irq_bus::IrqRouter::new();
         let registry = rhetsim_kit::rhetsim_core::registry::UnitRegistry::new();
         let mut ctx = RealizeCtx {
-            mem_space: None,
             mem_bus: None,
             hart_id: None,
             dma_ports: None,
@@ -406,7 +406,7 @@ mod tests {
             guest_requests: true,
         };
         device
-            .slot_endpoint()
+            .capability_mut::<rhetsim_kit::unit::SlotEndpointCapability>()
             .expect("endpoint")
             .attach(&mut host, &binding)
             .expect("attach");
@@ -417,7 +417,7 @@ mod tests {
         assert_eq!(u32::from_le_bytes(data), 0xffff_ffff);
         device.set_power(UnitPowerState::On).expect("unit power on");
         device
-            .slot_endpoint()
+            .capability_mut::<rhetsim_kit::unit::SlotEndpointCapability>()
             .expect("endpoint")
             .set_power(&mut host, &binding, true)
             .expect("power on");
@@ -433,7 +433,7 @@ mod tests {
             .set_power(UnitPowerState::Off)
             .expect("unit power off");
         device
-            .slot_endpoint()
+            .capability_mut::<rhetsim_kit::unit::SlotEndpointCapability>()
             .expect("endpoint")
             .set_power(&mut host, &binding, false)
             .expect("power off");
@@ -441,7 +441,7 @@ mod tests {
         assert_eq!(u32::from_le_bytes(data), 0xffff_ffff);
         device.set_power(UnitPowerState::On).expect("unit power on");
         device
-            .slot_endpoint()
+            .capability_mut::<rhetsim_kit::unit::SlotEndpointCapability>()
             .expect("endpoint")
             .set_power(&mut host, &binding, true)
             .expect("power on");
@@ -450,7 +450,7 @@ mod tests {
         assert!(host.ecam_read(endpoint + 0x10, &mut data));
         assert_eq!(u32::from_le_bytes(data) & !0xf, 0);
         device
-            .slot_endpoint()
+            .capability_mut::<rhetsim_kit::unit::SlotEndpointCapability>()
             .expect("endpoint")
             .detach(&mut host, &binding)
             .expect("detach");

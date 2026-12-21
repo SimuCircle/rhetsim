@@ -19,8 +19,9 @@ pub use host::{
 pub use iommu::{viot_endpoint, AccessPlatformBackend, VIRTIO_F_ACCESS_PLATFORM};
 pub use net::{net_backend, NetBackendKind, VirtioNetOps, VIRTIO_NET_PROVIDERS};
 pub use transport::{
-    iommu_function, mmio_unit, pci_function, pci_unit, pci_unit_lazy, virtio_function,
-    VirtioBackendFactory, VirtioPciBindings, VirtioTransportOps, VIRTIO_TRANSPORT_PROVIDERS,
+    iommu_function, mmio_unit, mmio_unit_declared_caps, pci_function, pci_unit,
+    pci_unit_declared_caps, pci_unit_lazy, virtio_function, VirtioBackendFactory,
+    VirtioPciBindings, VirtioTransportOps, VIRTIO_TRANSPORT_PROVIDERS,
 };
 
 use rhetsim_core::error::{OmniError, OmniResult};

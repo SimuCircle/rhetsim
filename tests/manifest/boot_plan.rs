@@ -659,7 +659,7 @@ fn virtual_class(
     roles: &[ComponentRole],
 ) -> ComponentClass {
     ComponentClass::builder(kind, ComponentCategory::Misc)
-        .caps(caps)
+        .explicit_caps(caps)
         .behavior(behavior)
         .roles(roles)
         .unit_factory(|_| {

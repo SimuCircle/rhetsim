@@ -11,7 +11,7 @@ use rhetsim_cpu_arm::{
 use rhetsim_kit::backend::execution::{DebugBackend, ExecutionBackend, StepResult};
 use rhetsim_kit::error::OmniError;
 use rhetsim_kit::metrics::sample;
-use rhetsim_kit::unit::{Unit, UnitCaps};
+use rhetsim_kit::unit::{SnapshotStore, UnitCaps, UnitExt};
 use support::cpu::arm_cpu_with_ram;
 
 const BASE: u64 = 0x8000_0000;
@@ -202,7 +202,9 @@ fn metrics_source_reports_growing_counters() {
     ]);
     cpu.set_jit_hot_threshold(1);
     let (descs, before) = {
-        let source = cpu.metrics_source().expect("metrics source");
+        let source = cpu
+            .capability::<rhetsim_kit::unit::MetricsSourceCapability>()
+            .expect("metrics source");
         (source.metric_descs().to_vec(), source.sample_metrics())
     };
     assert_eq!(before.len(), descs.len());
@@ -215,7 +217,9 @@ fn metrics_source_reports_growing_counters() {
         );
     }
     cpu.exec(100).expect("execute program");
-    let source = cpu.metrics_source().expect("metrics source");
+    let source = cpu
+        .capability::<rhetsim_kit::unit::MetricsSourceCapability>()
+        .expect("metrics source");
     let after = source.sample_metrics();
     assert_eq!(after.len(), descs.len());
     let instructions = sample(&after, "instructions").expect("instructions metric");
@@ -232,5 +236,5 @@ fn class_and_unit_declare_debug_and_snapshot_caps() {
     let required = UnitCaps::EXECUTABLE | UnitCaps::DEBUGGABLE | UnitCaps::SNAPSHOTTABLE;
     assert!(class.caps.contains(required), "class caps {:?}", class.caps);
     let cpu = arm_cpu_with_ram("caps", 4096, BASE);
-    assert!(cpu.caps().contains(required));
+    assert!(UnitCaps::of(&cpu).contains(required));
 }

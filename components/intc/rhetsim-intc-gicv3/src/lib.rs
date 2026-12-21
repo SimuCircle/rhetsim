@@ -9,7 +9,6 @@ pub use gicv3::Gicv3;
 
 use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::system_desc::SystemDescriptionBehavior;
-use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 
 /// Component class metadata and factory for the GICv3.
@@ -22,7 +21,7 @@ pub fn gicv3_class() -> Result<ComponentClass, ComponentError> {
                 interrupt_spec: Some(rhetsim_kit::system_desc::InterruptSpecEncoding::ArmGicV3),
             }),
         )
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK)
+        .unit_caps::<Gicv3>()
         .roles(&[
             ComponentRole::MmioDevice,
             ComponentRole::IrqSink,

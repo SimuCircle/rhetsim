@@ -24,7 +24,9 @@ fn uart_conformance() {
             let unit = platform.unit("dev0").ok_or("DUT missing")?;
             let console = {
                 let guard = unit.lock().map_err(|_| "DUT mutex poisoned")?;
-                guard.console_io().ok_or("UART has no console view")?
+                guard
+                    .capability_owned::<rhetsim_kit::unit::ConsoleIoCapability>()
+                    .ok_or("UART has no console view")?
             };
             console.push_input(b"x");
             platform

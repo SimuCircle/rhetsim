@@ -38,7 +38,7 @@ pub trait DataEndpoint: Send + Sync {
 /// 数据传输描述符
 #[derive(Debug)]
 pub struct DataDesc {
-    /// 源地址（在 Initiator 的 MemSpace 中）
+    /// 源地址（在 Initiator 的 MemBus 视图中）
     pub src_addr: u64,
     /// 目标地址
     pub dst_addr: u64,

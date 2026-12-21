@@ -12,7 +12,7 @@ use rhetsim_kit::class::{
 };
 use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::mem::MemoryTiming;
-use rhetsim_kit::unit::{Unit, UnitCaps};
+use rhetsim_kit::unit::Unit;
 use rhetsim_kit::{ComponentBuildCtx, MetricDesc, MetricKind, MetricUnit};
 
 /// Canonical manifest kind.
@@ -135,12 +135,8 @@ pub fn gpgpu_class() -> Result<ComponentClass, ComponentError> {
     ];
     ComponentClass::builder(KIND, ComponentCategory::Accelerator)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::EXECUTABLE | UnitCaps::ADDRESSABLE | UnitCaps::TRANSACTIONAL)
-        .roles(&[
-            ComponentRole::Executable,
-            ComponentRole::Memory,
-            ComponentRole::TimingModel,
-        ])
+        .unit_caps::<Gpgpu>()
+        .roles(&[ComponentRole::Executable])
         .fidelities(&[
             FidelityLevel::Functional,
             FidelityLevel::Analytical,

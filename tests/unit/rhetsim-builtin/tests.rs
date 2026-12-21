@@ -248,3 +248,23 @@ fn component_registrations_are_linked_exactly_once() {
         );
     }
 }
+
+#[test]
+fn schema_derived_classes_match_declared_caps() {
+    let catalog = builtin_catalog().expect("built-in catalog");
+    let mut derived = 0usize;
+    for kind in catalog.known_kinds() {
+        let class = catalog.get(kind).expect("class for known kind");
+        if let Some(declared) = class.schema_declared_caps() {
+            assert_eq!(
+                class.caps, declared,
+                "class '{kind}' caps differ from its UnitCapsSchema"
+            );
+            derived += 1;
+        }
+    }
+    assert!(
+        derived > 0,
+        "built-in catalog should contain schema-derived classes"
+    );
+}

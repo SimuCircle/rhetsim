@@ -11,30 +11,12 @@ impl Unit for KvmCpu {
         "rhetsim-cpu-x86"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE | UnitCaps::IRQ_SINK
-    }
-
-    fn shared_handle(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
-        Some(VirtioPciHostHandle::erase(self.host.clone()))
-    }
-
-    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
-        Some(Arc::clone(&self.host.irq_sink) as Arc<dyn IrqSink>)
-    }
-
-    fn host_memory(&self) -> Option<Arc<dyn HostMemory>> {
-        Some(KvmCpu::host_memory(self))
-    }
-
     fn reset(&mut self) -> OmniResult<()> {
         self.reset_hart()
     }
+}
 
-    fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
-        Some(self)
-    }
-
+impl rhetsim_kit::unit::UnitProperties for KvmCpu {
     fn get_property(&self, key: &str) -> Option<String> {
         match key {
             "console" => Some(self.console.to_string()),
@@ -51,6 +33,28 @@ impl Unit for KvmCpu {
             }
             _ => Err(OmniError::NotSupported("set_property")),
         }
+    }
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    KvmCpu {
+        irq_sink: |this| {
+            Some(Arc::clone(&this.host.irq_sink) as Arc<dyn IrqSink>)
+        },
+        host_memory: |this| {
+            Some(KvmCpu::host_memory(this))
+        },
+        execution_backend: |this| {
+            Some(this)
+        },
+        properties: |this| {
+            Some(this)
+        },
+        shared<VirtioPciHostHandle>: |this| {
+            Some(Arc::new(VirtioPciHostHandle(
+                Arc::clone(&this.host) as Arc<dyn VirtioPciHost>,
+            )))
+        },
     }
 }
 

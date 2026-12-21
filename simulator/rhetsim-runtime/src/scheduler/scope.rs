@@ -136,7 +136,9 @@ impl Scheduler {
                 continue;
             }
             let mut unit = scoped.unit.lock_or_recover();
-            if let Some(backend) = unit.execution_backend() {
+            if let Some(backend) =
+                unit.capability_mut::<rhetsim_kit::unit::ExecutionBackendCapability>()
+            {
                 if backend.supports_pause() {
                     backend.pause()?;
                 }
@@ -151,7 +153,9 @@ impl Scheduler {
                 continue;
             }
             let mut unit = scoped.unit.lock_or_recover();
-            if let Some(backend) = unit.execution_backend() {
+            if let Some(backend) =
+                unit.capability_mut::<rhetsim_kit::unit::ExecutionBackendCapability>()
+            {
                 if backend.supports_pause() {
                     backend.resume()?;
                 }

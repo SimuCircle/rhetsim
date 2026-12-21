@@ -15,7 +15,7 @@ use rhetsim_kit::mem::{
     MemTarget, MemoryTiming,
 };
 use rhetsim_kit::sync::RwLockExt;
-use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
 use std::sync::{Arc, RwLock};
 
 fn decode(data: &[u8], off: usize, size: MemAccessSize) -> u64 {
@@ -153,21 +153,23 @@ impl Unit for Dram {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "rhetsim-mem-dram"
-    }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::SNAPSHOTTABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
     }
 
     fn reset(&mut self) -> OmniResult<()> {
         let mut data = self.data.write_or_recover();
         data.fill(0);
         Ok(())
+    }
+}
+
+unit_capabilities! {
+    Dram {
+        mem_target: |this| {
+            Some(this)
+        },
     }
 }
 
@@ -425,7 +427,7 @@ pub fn dram_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-mem-dram", ComponentCategory::Memory)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
-        .caps(UnitCaps::ADDRESSABLE)
+        .unit_caps::<Dram>()
         .roles(&[ComponentRole::Memory, ComponentRole::MainMemory])
         .fidelities(TIMED)
         .models(&[

@@ -541,7 +541,10 @@ impl BoundarySet {
             }
             let sink = units
                 .get(&route.sink_id)
-                .and_then(|unit| unit.lock_or_recover().as_irq_sink())
+                .and_then(|unit| {
+                    unit.lock_or_recover()
+                        .capability_owned::<rhetsim_kit::unit::IrqSinkCapability>()
+                })
                 .ok_or_else(|| {
                     OmniError::RealizeFailed(format!(
                         "IRQ domain boundary '{}': route sink '{}' is not an IrqSink",

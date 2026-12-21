@@ -20,7 +20,7 @@ use rhetsim_kit::memory_model::FenceKind;
 use rhetsim_kit::rhetsim_core::irq::IrqLine;
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::RwLockExt;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use rhetsim_kit::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
 };
@@ -230,19 +230,9 @@ impl Unit for DmaEngine {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "rhetsim-io-dma"
-    }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::TRANSACTIONAL
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
-    fn as_transaction_engine(&self) -> Option<&dyn TransactionEngine> {
-        Some(self)
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
@@ -263,6 +253,17 @@ impl Unit for DmaEngine {
         s.status = 0;
         s.irq_en = 0;
         Ok(())
+    }
+}
+
+unit_capabilities! {
+    DmaEngine {
+        mem_target: |this| {
+            Some(this)
+        },
+        transaction_engine: |this| {
+            Some(this)
+        },
     }
 }
 
@@ -318,7 +319,7 @@ impl MemTarget for DmaEngine {
 pub fn dma_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-dma", ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::TRANSACTIONAL)
+        .unit_caps::<DmaEngine>()
         .roles(&[ComponentRole::MmioDevice])
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("functional", FidelityLevel::Functional)

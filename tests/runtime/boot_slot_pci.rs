@@ -104,7 +104,7 @@ size = 1048576
         .find_map(|id| {
             let unit = root.units.get(&id)?;
             let guard = unit.lock_or_recover();
-            guard.shared_handle()?.downcast::<Mutex<PciHost>>().ok()
+            guard.shared::<Mutex<PciHost>>()
         })
         .expect("pci0 exposes a PciHost handle");
     assert!(

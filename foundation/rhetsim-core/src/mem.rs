@@ -1,8 +1,7 @@
-//! MemTarget / MemSpace / AddressTranslator — 内存子系统接口
+//! MemTarget / AddressTranslator — 内存子系统接口
 
 use crate::error::{OmniError, OmniResult};
 use crate::security::MemSecurity;
-use std::sync::Arc;
 
 /// 内存访问粒度
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,19 +66,6 @@ impl MemoryTiming {
     pub fn bandwidth_bytes_per_ns(&self) -> u64 {
         self.bandwidth_gbps
     }
-}
-
-/// 内存访问描述
-#[derive(Debug, Clone, Copy)]
-pub struct MemAccess {
-    /// 访问地址
-    pub addr: u64,
-    /// 访问宽度
-    pub size: MemAccessSize,
-    /// 是否为写访问
-    pub is_write: bool,
-    /// 发起者 Unit ID（用于 MemBus visible_to 过滤）
-    pub initiator_id: u32,
 }
 
 /// 访问类型（用于 AddressTranslator）
@@ -412,98 +398,6 @@ pub trait AddressTranslator: Send + Sync {
 
     /// TLB flush（进程切换）
     fn flush_tlb_asid(&self, asid: u16);
-}
-
-/// Mapping 内部记录
-struct Mapping {
-    target: Arc<dyn MemTarget>,
-    host_base: u64,
-    /// 预留：客户机侧映射基址，供后续地址转换使用。
-    #[allow(dead_code)]
-    guest_base: u64,
-    size: u64,
-    /// 预留：映射属性，供后续权限检查使用。
-    #[allow(dead_code)]
-    attrs: MemAttrs,
-}
-
-/// 地址空间：MemTarget 的路由表
-/// 每个 Initiator Unit 持有自己独立的 MemSpace 实例
-pub struct MemSpace {
-    id: String,
-    mappings: Vec<Mapping>,
-    translator: Option<Box<dyn AddressTranslator>>,
-}
-
-impl MemSpace {
-    /// 创建空的地址空间
-    pub fn new(id: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            mappings: Vec::new(),
-            translator: None,
-        }
-    }
-
-    /// 注册一个目标映射
-    pub fn map(
-        &mut self,
-        target: Arc<dyn MemTarget>,
-        host_base: u64,
-        attrs: MemAttrs,
-    ) -> OmniResult<()> {
-        let guest_base = target.base();
-        let size = target.size();
-        self.mappings.push(Mapping {
-            target,
-            host_base,
-            guest_base,
-            size,
-            attrs,
-        });
-        Ok(())
-    }
-
-    /// 移除指定宿主基址的映射
-    pub fn unmap(&mut self, host_base: u64) -> OmniResult<()> {
-        self.mappings.retain(|m| m.host_base != host_base);
-        Ok(())
-    }
-
-    /// 从地址空间读取
-    pub fn read(&self, addr: u64, size: MemAccessSize, _access: &MemAccess) -> OmniResult<u64> {
-        let m = self.find(addr)?;
-        m.target.read(addr - m.host_base, size)
-    }
-
-    /// 向地址空间写入
-    pub fn write(
-        &self,
-        addr: u64,
-        size: MemAccessSize,
-        val: u64,
-        _access: &MemAccess,
-    ) -> OmniResult<()> {
-        let m = self.find(addr)?;
-        m.target.write(addr - m.host_base, size, val)
-    }
-
-    /// 设置地址转换器
-    pub fn set_translator(&mut self, t: Box<dyn AddressTranslator>) {
-        self.translator = Some(t);
-    }
-
-    fn find(&self, addr: u64) -> OmniResult<&Mapping> {
-        self.mappings
-            .iter()
-            .find(|m| addr >= m.host_base && addr < m.host_base + m.size)
-            .ok_or(crate::error::OmniError::AddressNotMapped(addr))
-    }
-
-    /// 地址空间 ID
-    pub fn id(&self) -> &str {
-        &self.id
-    }
 }
 
 /// CPU 特权级（P0 定义，P1 在 TCG 前端使用）

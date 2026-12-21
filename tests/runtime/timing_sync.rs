@@ -8,7 +8,7 @@ use rhetsim_core::backend::timing::{TimingKind, TimingModel};
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::time::{ClockDomain, Timeline};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_runtime::{Scheduler, SimClock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -63,13 +63,13 @@ impl Unit for TimedUnit {
     fn kind(&self) -> &'static str {
         "timed-mock"
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::TIMED
-    }
-
-    fn timing_model(&mut self) -> Option<&mut dyn TimingModel> {
-        Some(&mut self.timing)
+rhetsim_kit::unit::unit_capabilities! {
+    TimedUnit {
+        timing_model: |this| {
+            Some(&mut this.timing)
+        },
     }
 }
 
@@ -87,13 +87,13 @@ impl Unit for CountingUnit {
     fn kind(&self) -> &'static str {
         "counting-mock"
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE
-    }
-
-    fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
-        Some(self)
+rhetsim_kit::unit::unit_capabilities! {
+    CountingUnit {
+        execution_backend: |this| {
+            Some(this)
+        },
     }
 }
 

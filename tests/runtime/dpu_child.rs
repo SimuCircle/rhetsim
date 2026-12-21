@@ -10,7 +10,7 @@ use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::iommu::IommuProgram;
 use rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_core::mem::GuestMem;
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_kit::class::{ComponentCategory, ComponentClass};
 use rhetsim_kit::{ComponentBuildCtx, ComponentCatalog, ComponentRole, ModelDesc, ModelGuarantees};
 use rhetsim_manifest::{load_from_str, ManifestDocument};
@@ -22,7 +22,6 @@ use rhetsim_virtio_api::host::{
 };
 use rhetsim_virtio_api::{NullKicker, RxKicker, VirtioBackend};
 use rhetsim_virtio_net as _;
-use std::any::Any;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -151,15 +150,19 @@ impl Unit for TestHostUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "test-pci-host"
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
-    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-        let host: Arc<dyn VirtioPciHost> = self.host.clone();
-        Some(VirtioPciHostHandle::erase(host))
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    TestHostUnit {
+        shared<VirtioPciHostHandle>: |this| {
+            Some(Arc::new(VirtioPciHostHandle(
+                Arc::clone(&this.host) as Arc<dyn VirtioPciHost>,
+            )))
+        },
     }
 }
 

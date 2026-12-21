@@ -21,8 +21,9 @@ use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, Met
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use std::any::Any;
+use rhetsim_kit::unit::{
+    unit_capabilities, IrqSourceDescsCapability, RealizeCtx, Unit, UnitExt, UnitId,
+};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -359,27 +360,6 @@ impl Unit for K230Isp {
         "rhetsim-io-k230-isp"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
-    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-        static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
-        DESCS.get_or_init(|| {
-            ["mi", "fe", "irq"]
-                .iter()
-                .map(|name| IrqSourceDesc {
-                    name: (*name).to_string(),
-                    kind: IrqKind::LevelSensitive,
-                })
-                .collect()
-        })
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         self.realize_self(ctx)
     }
@@ -387,9 +367,28 @@ impl Unit for K230Isp {
     fn reset(&mut self) -> OmniResult<()> {
         self.reset_state()
     }
+}
 
-    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
-        Some(self)
+unit_capabilities! {
+    K230Isp {
+        mem_target: |this| {
+            Some(this)
+        },
+        irq_source_descs: |_this| Some({
+            static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
+            DESCS.get_or_init(|| {
+                ["mi", "fe", "irq"]
+                    .iter()
+                    .map(|name| IrqSourceDesc {
+                        name: (*name).to_string(),
+                        kind: IrqKind::LevelSensitive,
+                    })
+                    .collect()
+            })
+        }),
+        metrics_source: |this| {
+            Some(this)
+        },
     }
 }
 
@@ -487,18 +486,6 @@ impl Unit for K230IspUnit {
         "rhetsim-io-k230-isp"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self.inner.as_ref())
-    }
-
-    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-        self.inner.irq_source_descs()
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         self.inner.realize_self(ctx)
     }
@@ -506,22 +493,29 @@ impl Unit for K230IspUnit {
     fn reset(&mut self) -> OmniResult<()> {
         self.inner.reset_state()
     }
+}
 
-    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-        Some(Arc::clone(&self.inner) as Arc<dyn Any + Send + Sync>)
-    }
-
-    fn stream_control(&self) -> Option<Arc<dyn StreamControl>> {
-        Some(Arc::new(IspStreamControl {
-            isp: Arc::clone(&self.inner),
-        }))
-    }
-
-    fn boot_limit(&self) -> Option<Arc<dyn BootLimit>> {
-        Some(Arc::clone(&self.inner) as Arc<dyn BootLimit>)
-    }
-
-    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
-        Some(self.inner.as_ref())
+unit_capabilities! {
+    K230IspUnit {
+        mem_target: |this| {
+            Some(this.inner.as_ref())
+        },
+        irq_source_descs: |this| {
+            this.inner.capability::<IrqSourceDescsCapability>()
+        },
+        stream_control: |this| {
+            Some(Arc::new(IspStreamControl {
+                isp: Arc::clone(&this.inner),
+            }))
+        },
+        boot_limit: |this| {
+            Some(Arc::clone(&this.inner) as Arc<dyn BootLimit>)
+        },
+        metrics_source: |this| {
+            Some(this.inner.as_ref())
+        },
+        shared<K230Isp>: |this| {
+            Some(Arc::clone(&this.inner))
+        },
     }
 }

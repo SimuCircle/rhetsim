@@ -39,7 +39,7 @@ use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;
 use rhetsim_kit::rhetsim_core::irq::{IrqSink, MsiDesc, MsiSender};
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::MutexExt;
-use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{Unit, UnitId};
 use rhetsim_pci::{PciHost, ROOT_PORT_GSI_BASE};
 use rhetsim_virtio_api::iommu::{viot_endpoint, AccessPlatformBackend};
 use rhetsim_virtio_api::{

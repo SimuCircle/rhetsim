@@ -165,9 +165,10 @@ x86 machine 设备全部是 `ComponentClass` 单元，由 expanded manifest 显�
 ### 4.3 外设与 DMA
 
 - virtio-pci、inner SoC/DPU、加速器等是**独立组件**；
-- machine core 通过 `Unit::shared_handle` 暴露通用 `VirtioPciHost` 接口，
-  设备单元在 `realize` 时按 `host` unit id 查找并 attach（virtio-pci 设备用
-  `attach_virtio_pci`，任意 PCIe endpoint 用 `attach_pcie_endpoint`）；
+- machine core 通过类型化 shared handle（`shared::<VirtioPciHostHandle>()`）
+  暴露通用 `VirtioPciHost` 接口，设备单元在 `realize` 时按 `host` unit id
+  查找并 attach（virtio-pci 设备用 `attach_virtio_pci`，任意 PCIe endpoint
+  用 `attach_pcie_endpoint`）；
   非可执行设备先于可执行 machine core 按声明顺序 realize，machine core 在
   其后完成启动收尾；
 - 经 MMIO/PIO/PCI 挂到平台；组件不持有 CPU/VM 内部指针；
@@ -199,7 +200,7 @@ x86 machine 设备全部是 `ComponentClass` 单元，由 expanded manifest 显�
     `doorbell0` 以及需要 inner virtio 时的 `hostwin0`；`soc0`
     （`rhetsim-dpu-sapphire-soc`）作为 bridge/anchor；
   - child domain 的 FreeRunning scope 由统一 Scheduler 驱动（通用
-    `Unit::into_mttcg_hart` + `MttcgPlatform` 契约）；`DpuRunGate` 已退休，
+    `MttcgHartCapability` + `MttcgPlatform` 契约）；`DpuRunGate` 已退休，
     Off 通过 scope lifecycle 丢弃子域状态，On 冷启动并重新加载 boot 资产；
   - endpoint unit 在 `realize` 时通过 `VirtioPciHost::attach_pcie_endpoint`
     向 host 申请 root port，创建 `RiscvSocDevice`（PCIe 配置/MSI-X/SR-IOV/

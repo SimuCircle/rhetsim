@@ -1,202 +1,120 @@
-use rhetsim_bus_pci::*;
-use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::mem::MemAccessSize;
-use rhetsim_kit::prelude::MemTarget;
-use rhetsim_kit::security::SecurityWorld;
-use std::sync::Arc;
+use rhetsim_bus_pci::{PciConfig, PciFunction, PciHostConfig, PciHostUnit};
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 
-fn make_ep(bdf: Bdf, vendor: u16, device: u16, bar_base: u64) -> PcieEndpoint {
-    let dram = Arc::new(rhetsim_mem_dram::Dram::with_base("vram", 0x1000, 0));
-    let mut ep = PcieEndpoint::new(bdf, vendor, device, 0x030000);
-    ep.add_bar(0, bar_base, 0x1000, dram);
-    ep
+const DEV_BAR: u64 = 0x4000_0000;
+const BAR_SIZE: u64 = 0x1000;
+
+struct TestFunction {
+    bdf: (u8, u8, u8),
+    config: PciConfig,
+    value: u32,
+}
+
+impl TestFunction {
+    fn new(bdf: (u8, u8, u8), vendor: u16, device: u16) -> Self {
+        Self {
+            bdf,
+            config: PciConfig::new(vendor, device, 0, 0x030000, BAR_SIZE as u32),
+            value: 0,
+        }
+    }
+}
+
+impl PciFunction for TestFunction {
+    fn bdf(&self) -> (u8, u8, u8) {
+        self.bdf
+    }
+
+    fn config_read(&mut self, offset: usize, size: usize) -> u32 {
+        self.config.read(offset, size)
+    }
+
+    fn config_write(&mut self, offset: usize, size: usize, value: u32) {
+        self.config.write(offset, size, value);
+    }
+
+    fn bar0(&self) -> Option<(u64, u64)> {
+        Some((DEV_BAR, BAR_SIZE))
+    }
+
+    fn mmio_read(&mut self, _offset: u64, data: &mut [u8]) -> bool {
+        for (index, byte) in data.iter_mut().enumerate() {
+            *byte = (self.value >> (8 * index.min(3))) as u8;
+        }
+        true
+    }
+
+    fn mmio_write(&mut self, _offset: u64, data: &[u8]) -> bool {
+        let mut value = 0u32;
+        for (index, byte) in data.iter().enumerate().take(4) {
+            value |= (*byte as u32) << (8 * index);
+        }
+        self.value = value;
+        true
+    }
+}
+
+fn host_with_endpoint() -> PciHostUnit {
+    let config = PciHostConfig {
+        ecam_base: 0x3000_0000,
+        ecam_size: 0x0100_0000,
+        mmio_base: DEV_BAR,
+        mmio_size: BAR_SIZE,
+        ..PciHostConfig::default()
+    };
+    let unit = PciHostUnit::new("pci0", &config);
+    let host = unit.host();
+    let mut host = host.lock().expect("pci host lock");
+    let bdf = host.next_bdf().expect("root port");
+    host.add_device(Box::new(TestFunction::new(bdf, 0x1234, 0x5678)))
+        .expect("attach endpoint");
+    unit
 }
 
 #[test]
-fn test_bdf_display() {
-    let bdf = Bdf::new(0, 1, 0);
-    assert_eq!(format!("{bdf}"), "00:01.0");
+fn ecam_config_reads_and_writes_attached_endpoint() {
+    let unit = host_with_endpoint();
+    let ecam = &unit;
+    // Bus 1, device 0, function 0 starts at ECAM offset 0x10_0000.
+    let vendor = ecam.read(0x10_0000, MemAccessSize::U16).expect("vendor");
+    assert_eq!(vendor, 0x1234);
+    let device = ecam.read(0x10_0002, MemAccessSize::U16).expect("device");
+    assert_eq!(device, 0x5678);
+    let id = ecam.read(0x10_0000, MemAccessSize::U32).expect("id");
+    assert_eq!(id & 0xFFFF, 0x1234);
+    assert_eq!(id >> 16, 0x5678);
+
+    ecam.write(0x10_0004, MemAccessSize::U16, 0x0006)
+        .expect("command write");
+    let command = ecam.read(0x10_0004, MemAccessSize::U16).expect("command");
+    assert_eq!(command, 0x0006);
+
+    // Vendor ID remains read-only.
+    ecam.write(0x10_0000, MemAccessSize::U16, 0xFFFF)
+        .expect("vendor write ignored");
+    let vendor = ecam.read(0x10_0000, MemAccessSize::U16).expect("vendor");
+    assert_eq!(vendor, 0x1234);
 }
 
 #[test]
-fn test_bdf_ecam_offset() {
-    let bdf = Bdf::new(0, 2, 1);
-    // bus=0, device=2 (<<15 = 0x10000), function=1 (<<12 = 0x1000)
-    assert_eq!(bdf.ecam_offset(), 0x0001_1000);
+fn absent_function_reads_all_ones() {
+    let unit = host_with_endpoint();
+    let absent = unit.read(0x20_0000, MemAccessSize::U32).expect("absent");
+    assert_eq!(absent, 0xFFFF_FFFF);
+    let absent16 = unit.read(0x20_0000, MemAccessSize::U16).expect("absent");
+    assert_eq!(absent16, 0xFFFF);
 }
 
 #[test]
-fn test_config_space_identity() {
-    let cfg = PcieConfigSpace::new(0x1234, 0x5678, 0x030000);
-    assert_eq!(cfg.read_u16(CFG_VENDOR_ID), 0x1234);
-    assert_eq!(cfg.read_u16(CFG_DEVICE_ID), 0x5678);
-    assert_eq!(cfg.read_u8(CFG_HEADER_TYPE), 0x00);
-    assert_eq!(cfg.read_u8(0x0B), 0x03);
-}
-
-#[test]
-fn test_config_space_bar_readback() {
-    let mut cfg = PcieConfigSpace::new(0xAAAA, 0xBBBB, 0);
-    cfg.set_bar(0, 0xF000_0000);
-    cfg.set_bar(2, 0xE000_0000);
-    assert_eq!(cfg.bar(0), 0xF000_0000);
-    assert_eq!(cfg.bar(1), 0);
-    assert_eq!(cfg.bar(2), 0xE000_0000);
-}
-
-#[test]
-fn test_config_space_readonly_fields() {
-    let mut cfg = PcieConfigSpace::new(0x1234, 0x5678, 0x030000);
-    cfg.write_u16(CFG_VENDOR_ID, 0xFFFF);
-    assert_eq!(cfg.read_u16(CFG_VENDOR_ID), 0x1234);
-    cfg.write_u16(CFG_COMMAND, 0x0007);
-    assert_eq!(cfg.read_u16(CFG_COMMAND), 0x0007);
-}
-
-#[test]
-fn test_endpoint_bdf() {
-    let ep = make_ep(Bdf::new(0, 3, 0), 0x10DE, 0x2204, 0xC000_0000);
-    assert_eq!(ep.bdf(), Bdf::new(0, 3, 0));
-    assert_eq!(ep.vendor_id(), 0x10DE);
-    assert_eq!(ep.device_id(), 0x2204);
-    assert_eq!(ep.bars().len(), 1);
-    assert_eq!(ep.bars()[0].base, 0xC000_0000);
-}
-
-#[test]
-fn test_endpoint_multiple_bars() {
-    let bdf = Bdf::new(0, 0, 0);
-    let mut ep = PcieEndpoint::new(bdf, 0x1234, 0x5678, 0);
-    let dram0 = Arc::new(rhetsim_mem_dram::Dram::with_base("bar0", 0x1000, 0));
-    let dram1 = Arc::new(rhetsim_mem_dram::Dram::with_base("bar1", 0x4000, 0));
-    ep.add_bar(0, 0xA000_0000, 0x1000, dram0);
-    ep.add_bar(2, 0xB000_0000, 0x4000, dram1);
-    assert_eq!(ep.bars().len(), 2);
-    assert_eq!(ep.config_read(CFG_BAR0), 0xA000_0000);
-    assert_eq!(ep.config_read(CFG_BAR0 + 8), 0xB000_0000); // BAR2
-}
-
-#[test]
-fn test_rc_ecam_config_read() {
-    let rc = PcieRootComplex::new("pcie0", 0x3000_0000);
-    let ep = make_ep(Bdf::new(0, 1, 0), 0xABCD, 0x1234, 0xD000_0000);
-    rc.attach(Box::new(ep));
-
-    // ECAM offset for bus=0, device=1, function=0: (1 << 15) = 0x8000
-    let vendor = rc.read(0x8000, MemAccessSize::U16).unwrap();
-    assert_eq!(vendor, 0xABCD);
-    let device = rc.read(0x8002, MemAccessSize::U16).unwrap();
-    assert_eq!(device, 0x1234);
-    // Full dword at offset 0
-    let id = rc.read(0x8000, MemAccessSize::U32).unwrap();
-    assert_eq!(id & 0xFFFF, 0xABCD);
-    assert_eq!(id >> 16, 0x1234);
-}
-
-#[test]
-fn test_rc_ecam_config_write() {
-    let rc = PcieRootComplex::new("pcie0", 0x3000_0000);
-    let ep = make_ep(Bdf::new(0, 0, 0), 0xBEEF, 0xCAFE, 0xD000_0000);
-    rc.attach(Box::new(ep));
-
-    // Write command register via ECAM MMIO
-    rc.write(CFG_COMMAND as u64, MemAccessSize::U16, 0x0006)
-        .unwrap();
-    let cmd = rc.read(CFG_COMMAND as u64, MemAccessSize::U16).unwrap();
-    assert_eq!(cmd, 0x0006);
-
-    // Verify vendor_id is still read-only
-    rc.write(CFG_VENDOR_ID as u64, MemAccessSize::U16, 0xFFFF)
-        .unwrap();
-    let vendor = rc.read(CFG_VENDOR_ID as u64, MemAccessSize::U16).unwrap();
-    assert_eq!(vendor, 0xBEEF);
-}
-
-#[test]
-fn test_rc_nonexistent_device() {
-    let rc = PcieRootComplex::new("pcie0", 0x3000_0000);
-    // No devices attached — should return 0xFFFF_FFFF
-    let val = rc.read(0x0000, MemAccessSize::U32).unwrap();
-    assert_eq!(val, 0xFFFF_FFFF);
-    let val16 = rc.read(0x0000, MemAccessSize::U16).unwrap();
-    assert_eq!(val16, 0xFFFF);
-}
-
-#[test]
-fn test_rc_bar_mapping_to_membus() {
-    let dram = Arc::new(rhetsim_mem_dram::Dram::with_base("vram", 0x1000, 0));
-    let mut ep = PcieEndpoint::new(Bdf::new(0, 0, 0), 0x10DE, 0x2204, 0x030200);
-    ep.add_bar(0, 0xC000_0000, 0x1000, dram.clone() as Arc<dyn MemTarget>);
-
-    let rc = PcieRootComplex::new("pcie0", 0xFE00_0000);
-    rc.attach(Box::new(ep));
-
-    let mut bus = MemBus::new("sys-bus");
-    rc.map_bars(&mut bus).unwrap();
-    let bus = Arc::new(bus);
-
-    bus.write(
-        0xC000_0000,
-        MemAccessSize::U32,
-        0xDEAD_BEEF,
-        0,
-        SecurityWorld::Root,
-    )
-    .unwrap();
-    let val = bus
-        .read(0xC000_0000, MemAccessSize::U32, 0, SecurityWorld::Root)
-        .unwrap();
-    assert_eq!(val, 0xDEAD_BEEF);
-    assert_eq!(dram.read(0, MemAccessSize::U32).unwrap(), 0xDEAD_BEEF);
-}
-
-#[test]
-fn test_multiple_devices_bdf() {
-    let rc = PcieRootComplex::new("pcie0", 0x3000_0000);
-
-    let ep1 = make_ep(Bdf::new(0, 0, 0), 0x1111, 0x2222, 0xA000_0000);
-    let ep2 = make_ep(Bdf::new(0, 1, 0), 0x3333, 0x4444, 0xB000_0000);
-    rc.attach(Box::new(ep1));
-    rc.attach(Box::new(ep2));
-
-    // Device 0 at ECAM offset 0
-    let id0 = rc.read(0x0000, MemAccessSize::U32).unwrap();
-    assert_eq!(id0 & 0xFFFF, 0x1111);
-
-    // Device 1 at ECAM offset 0x8000 (device=1 << 15)
-    let id1 = rc.read(0x8000, MemAccessSize::U32).unwrap();
-    assert_eq!(id1 & 0xFFFF, 0x3333);
-
-    // BDF-based API
-    assert_eq!(rc.config_read_bdf(Bdf::new(0, 0, 0), 0) & 0xFFFF, 0x1111);
-    assert_eq!(rc.config_read_bdf(Bdf::new(0, 1, 0), 0) & 0xFFFF, 0x3333);
-}
-
-#[test]
-fn test_ecam_u8_read() {
-    let rc = PcieRootComplex::new("pcie0", 0x3000_0000);
-    let ep = make_ep(Bdf::new(0, 0, 0), 0xAB_CD, 0x12_34, 0xD000_0000);
-    rc.attach(Box::new(ep));
-
-    // Byte 0 of vendor_id (little-endian)
-    let b0 = rc.read(0x00, MemAccessSize::U8).unwrap();
-    assert_eq!(b0, 0xCD);
-    let b1 = rc.read(0x01, MemAccessSize::U8).unwrap();
-    assert_eq!(b1, 0xAB);
-    // Byte 2 = device_id low
-    let b2 = rc.read(0x02, MemAccessSize::U8).unwrap();
-    assert_eq!(b2, 0x34);
-    let b3 = rc.read(0x03, MemAccessSize::U8).unwrap();
-    assert_eq!(b3, 0x12);
-}
-
-#[test]
-fn test_config_write_bdf() {
-    let rc = PcieRootComplex::new("pcie0", 0x3000_0000);
-    let ep = make_ep(Bdf::new(0, 2, 0), 0x1234, 0x5678, 0xC000_0000);
-    rc.attach(Box::new(ep));
-
-    rc.config_write_bdf(Bdf::new(0, 2, 0), CFG_COMMAND, 0x0007);
-    let cmd = rc.config_read_bdf(Bdf::new(0, 2, 0), CFG_COMMAND);
-    assert_eq!(cmd & 0xFFFF, 0x0007);
+fn mmio_window_routes_to_endpoint_bar() {
+    let unit = host_with_endpoint();
+    let mmio_offset = DEV_BAR - unit.base();
+    unit.write(mmio_offset, MemAccessSize::U32, 0x1234_5678)
+        .expect("bar write");
+    let readback = unit
+        .read(mmio_offset, MemAccessSize::U32)
+        .expect("bar read");
+    assert_eq!(readback, 0x1234_5678);
+    // Reads outside both windows are rejected.
+    assert!(unit.read(0x8000_0000, MemAccessSize::U32).is_err());
 }

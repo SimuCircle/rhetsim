@@ -43,7 +43,6 @@ fn quiesce_mode_is_configurable() {
     let mut irq = rhetsim_kit::bus::irq_bus::IrqRouter::new();
     let registry = rhetsim_kit::rhetsim_core::registry::UnitRegistry::new();
     let mut ctx = RealizeCtx {
-        mem_space: None,
         mem_bus: None,
         hart_id: None,
         dma_ports: None,

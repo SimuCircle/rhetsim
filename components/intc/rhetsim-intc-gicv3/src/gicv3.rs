@@ -19,7 +19,7 @@ use rhetsim_kit::rhetsim_core::irq::{
     IrqController, IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink, TimerSource,
 };
 use rhetsim_kit::sync::RwLockExt;
-use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -269,31 +269,9 @@ impl Unit for Gicv3 {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "arm-gicv3"
-    }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
-    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
-        Some(Arc::new(self.sink_handle()))
-    }
-
-    fn as_irq_provider(&self) -> Option<Arc<dyn IrqProvider>> {
-        Some(Arc::new(self.clone()))
-    }
-
-    fn as_irq_controller(&self) -> Option<Arc<dyn IrqController>> {
-        Some(Arc::new(self.clone()))
-    }
-
-    fn as_timer_source(&self) -> Option<Arc<dyn TimerSource>> {
-        Some(Arc::new(self.clone()))
     }
 
     fn reset(&mut self) -> OmniResult<()> {
@@ -306,6 +284,26 @@ impl Unit for Gicv3 {
         }
         self.clock.store(0, Ordering::Release);
         Ok(())
+    }
+}
+
+unit_capabilities! {
+    Gicv3 {
+        mem_target: |this| {
+            Some(this)
+        },
+        irq_sink: |this| {
+            Some(Arc::new(this.sink_handle()))
+        },
+        irq_provider: |this| {
+            Some(Arc::new(this.clone()))
+        },
+        irq_controller: |this| {
+            Some(Arc::new(this.clone()))
+        },
+        timer_source: |this| {
+            Some(Arc::new(this.clone()))
+        },
     }
 }
 

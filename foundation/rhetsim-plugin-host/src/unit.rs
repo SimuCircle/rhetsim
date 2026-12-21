@@ -231,10 +231,6 @@ impl Unit for PluginUnit {
         self.kind
     }
 
-    fn caps(&self) -> UnitCaps {
-        self.caps
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
         {
             let mut state = self.env.state.lock_or_recover();
@@ -267,15 +263,20 @@ impl Unit for PluginUnit {
         }
         Ok(())
     }
+}
 
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        self.caps
-            .contains(UnitCaps::ADDRESSABLE)
-            .then_some(self as &dyn MemTarget)
-    }
-
-    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-        &self.irq_descs
+rhetsim_core::unit_capabilities! {
+    PluginUnit {
+        mem_target: |this| {
+            this.caps
+                .contains(UnitCaps::ADDRESSABLE)
+                .then_some(this as &dyn MemTarget)
+        },
+        irq_source_descs: |this| {
+            this.caps
+                .contains(UnitCaps::IRQ_SOURCE)
+                .then_some(&this.irq_descs[..])
+        },
     }
 }
 

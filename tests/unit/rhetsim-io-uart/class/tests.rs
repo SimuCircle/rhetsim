@@ -62,19 +62,21 @@ fn class_factory_builds_independent_consoles() {
             services: Default::default(),
         };
         let unit = factory(&ctx).expect("UART unit");
-        let console = unit.console_io().expect("UART console");
+        let console = unit
+            .capability_owned::<rhetsim_kit::unit::ConsoleIoCapability>()
+            .expect("UART console");
         (unit, console)
     };
 
     let (first_unit, first) = build("uart0");
     let (second_unit, second) = build("uart1");
     first_unit
-        .as_mem_target()
+        .capability::<rhetsim_kit::unit::MemTargetCapability>()
         .expect("addressable")
         .write(0, MemAccessSize::U8, b'A' as u64)
         .unwrap();
     second_unit
-        .as_mem_target()
+        .capability::<rhetsim_kit::unit::MemTargetCapability>()
         .expect("addressable")
         .write(0, MemAccessSize::U8, b'B' as u64)
         .unwrap();

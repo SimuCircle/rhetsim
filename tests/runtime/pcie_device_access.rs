@@ -14,7 +14,7 @@
 //!   5. Reads back both values and stores to DRAM results area
 //!   6. ECALL to halt
 
-use rhetsim_bus_pci::{Bdf, PcieEndpoint, PcieRootComplex};
+use rhetsim_bus_pci::{PciConfig, PciFunction, PciHostConfig, PciHostUnit};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_cpu_riscv::RiscvCpu;
@@ -23,11 +23,86 @@ use std::sync::Arc;
 
 const DRAM_BASE: u64 = 0x0000_0000;
 const DRAM_SIZE: usize = 64 * 1024;
-const ECAM_BASE: u64 = 0x3000_0000;
 const DEV0_BAR: u64 = 0x4000_0000;
 const DEV1_BAR: u64 = 0x5000_0000;
 const BAR_SIZE: usize = 4096;
 const RESULT_OFFSET: u64 = 0x2000;
+
+struct TestEndpoint {
+    bdf: (u8, u8, u8),
+    config: PciConfig,
+    bar: (u64, u64),
+    mem: Arc<Dram>,
+}
+
+impl TestEndpoint {
+    fn new(
+        bdf: (u8, u8, u8),
+        vendor: u16,
+        device: u16,
+        class_code: u32,
+        bar: (u64, u64),
+        mem: Arc<Dram>,
+    ) -> Self {
+        Self {
+            bdf,
+            config: PciConfig::new(vendor, device, 0, class_code, bar.1 as u32),
+            bar,
+            mem,
+        }
+    }
+}
+
+fn access_size(len: usize) -> Option<MemAccessSize> {
+    match len {
+        1 => Some(MemAccessSize::U8),
+        2 => Some(MemAccessSize::U16),
+        4 => Some(MemAccessSize::U32),
+        8 => Some(MemAccessSize::U64),
+        _ => None,
+    }
+}
+
+impl PciFunction for TestEndpoint {
+    fn bdf(&self) -> (u8, u8, u8) {
+        self.bdf
+    }
+
+    fn config_read(&mut self, offset: usize, size: usize) -> u32 {
+        self.config.read(offset, size)
+    }
+
+    fn config_write(&mut self, offset: usize, size: usize, value: u32) {
+        self.config.write(offset, size, value);
+    }
+
+    fn bar0(&self) -> Option<(u64, u64)> {
+        Some(self.bar)
+    }
+
+    fn mmio_read(&mut self, offset: u64, data: &mut [u8]) -> bool {
+        let Some(size) = access_size(data.len()) else {
+            return false;
+        };
+        let Ok(value) = self.mem.read(offset, size) else {
+            return false;
+        };
+        let bytes = value.to_le_bytes();
+        data.copy_from_slice(&bytes[..data.len()]);
+        true
+    }
+
+    fn mmio_write(&mut self, offset: u64, data: &[u8]) -> bool {
+        let Some(size) = access_size(data.len()) else {
+            return false;
+        };
+        let mut bytes = [0u8; 8];
+        bytes[..data.len()].copy_from_slice(data);
+        self.mem
+            .write(offset, size, u64::from_le_bytes(bytes))
+            .is_ok()
+    }
+}
 
 #[test]
 fn cpu_enumerates_and_accesses_pcie_devices() {
@@ -35,25 +110,32 @@ fn cpu_enumerates_and_accesses_pcie_devices() {
     let dev0_mem = Arc::new(Dram::with_base("dev0-bar0", BAR_SIZE, 0));
     let dev1_mem = Arc::new(Dram::with_base("dev1-bar0", BAR_SIZE, 0));
 
-    let mut ep0 = PcieEndpoint::new(Bdf::new(0, 0, 0), 0x10DE, 0x2204, 0x030200);
-    ep0.add_bar(
-        0,
-        DEV0_BAR,
-        BAR_SIZE as u64,
-        dev0_mem.clone() as Arc<dyn MemTarget>,
-    );
-
-    let mut ep1 = PcieEndpoint::new(Bdf::new(0, 1, 0), 0x1234, 0x5678, 0x020000);
-    ep1.add_bar(
-        0,
-        DEV1_BAR,
-        BAR_SIZE as u64,
-        dev1_mem.clone() as Arc<dyn MemTarget>,
-    );
-
-    let rc = PcieRootComplex::new("pcie0", ECAM_BASE);
-    rc.attach(Box::new(ep0));
-    rc.attach(Box::new(ep1));
+    let host_unit = PciHostUnit::new("pcie0", &PciHostConfig::default());
+    {
+        let host = host_unit.host();
+        let mut host = host.lock().expect("pci host lock");
+        let bdf0 = host.next_bdf().expect("root port 0");
+        host.add_device(Box::new(TestEndpoint::new(
+            bdf0,
+            0x10DE,
+            0x2204,
+            0x030200,
+            (DEV0_BAR, BAR_SIZE as u64),
+            Arc::clone(&dev0_mem),
+        )))
+        .expect("attach device 0");
+        let bdf1 = host.next_bdf().expect("root port 1");
+        assert_ne!(bdf0, bdf1);
+        host.add_device(Box::new(TestEndpoint::new(
+            bdf1,
+            0x1234,
+            0x5678,
+            0x020000,
+            (DEV1_BAR, BAR_SIZE as u64),
+            Arc::clone(&dev1_mem),
+        )))
+        .expect("attach device 1");
+    }
 
     // --- Build MemBus ---
     let mut bus = MemBus::new("system-bus");
@@ -65,24 +147,11 @@ fn cpu_enumerates_and_accesses_pcie_devices() {
         None,
     )
     .unwrap();
-    let rc = Arc::new(rc);
+    let pci_base = host_unit.base();
+    let pci = Arc::new(host_unit);
     bus.map(
-        rc.clone() as Arc<dyn MemTarget>,
-        ECAM_BASE,
-        MemAttrs::rw(),
-        None,
-    )
-    .unwrap();
-    bus.map(
-        dev0_mem.clone() as Arc<dyn MemTarget>,
-        DEV0_BAR,
-        MemAttrs::rw(),
-        None,
-    )
-    .unwrap();
-    bus.map(
-        dev1_mem.clone() as Arc<dyn MemTarget>,
-        DEV1_BAR,
+        pci.clone() as Arc<dyn MemTarget>,
+        pci_base,
         MemAttrs::rw(),
         None,
     )
@@ -90,23 +159,21 @@ fn cpu_enumerates_and_accesses_pcie_devices() {
     let bus = Arc::new(bus);
 
     // --- Build RV64I program ---
-    // x2 = ECAM base    (0x30000000)
     // x3 = DEV0 BAR     (0x40000000)
     // x4 = DEV1 BAR     (0x50000000)
     // x10 = results     (0x00002000)
     // x1, x5 = temps
     let prog: Vec<u32> = vec![
         // Setup base addresses (all bit 31 = 0, safe for RV64 LUI)
-        0x30000137, // LUI  x2,  0x30000       ; x2  = 0x30000000 (ECAM)
         0x400001B7, // LUI  x3,  0x40000       ; x3  = 0x40000000 (DEV0 BAR)
         0x50000237, // LUI  x4,  0x50000       ; x4  = 0x50000000 (DEV1 BAR)
         0x00002537, // LUI  x10, 0x2           ; x10 = 0x00002000 (results)
-        // --- Read device 0 config: BDF 00:00.0 → ECAM offset 0 ---
-        0x00012283, // LW   x5, 0(x2)          ; x5 = vendor|device ID
+        // --- Read device 0 config: bus 1 dev 0 fn 0 → ECAM 0x30100000 ---
+        0x301000B7, // LUI  x1, 0x30100        ; x1 = 0x30100000 (ECAM + 0x100000)
+        0x0000A283, // LW   x5, 0(x1)          ; x5 = vendor|device ID
         0x00552023, // SW   x5, 0(x10)         ; results[0] = dev0 ID
-        // --- Read device 1 config: BDF 00:01.0 → ECAM offset 0x8000 ---
-        0x000080B7, // LUI  x1, 0x8            ; x1 = 0x8000
-        0x002080B3, // ADD  x1, x1, x2         ; x1 = ECAM + 0x8000
+        // --- Read device 1 config: bus 2 dev 0 fn 0 → ECAM 0x30200000 ---
+        0x302000B7, // LUI  x1, 0x30200        ; x1 = 0x30000000 + 0x200000
         0x0000A283, // LW   x5, 0(x1)          ; x5 = vendor|device ID
         0x00552223, // SW   x5, 4(x10)         ; results[4] = dev1 ID
         // --- Write 0x12345678 to device 0 BAR0 ---

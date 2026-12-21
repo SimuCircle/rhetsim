@@ -24,7 +24,7 @@ impl Scheduler {
                 continue;
             }
             let mut unit = scoped.unit.lock_or_recover();
-            if let Some(model) = unit.timing_model() {
+            if let Some(model) = unit.capability_mut::<rhetsim_kit::unit::TimingModelCapability>() {
                 if model.timing_kind() != TimingKind::Untimed {
                     return Ok(true);
                 }
@@ -70,7 +70,7 @@ impl Scheduler {
                     if explicit_ids.contains(&id) {
                         false
                     } else {
-                        unit.timing_model()
+                        unit.capability_mut::<rhetsim_kit::unit::TimingModelCapability>()
                             .map(|model| model.timing_kind() != TimingKind::Untimed)
                             .unwrap_or(false)
                     }
@@ -278,10 +278,14 @@ impl Scheduler {
             }
             let mut unit = scoped.unit.lock_or_recover();
             let timed = unit
-                .timing_model()
+                .capability_mut::<rhetsim_kit::unit::TimingModelCapability>()
                 .map(|model| model.timing_kind() != TimingKind::Untimed)
                 .unwrap_or(false);
-            if !timed && unit.execution_backend().is_some() {
+            if !timed
+                && unit
+                    .capability_mut::<rhetsim_kit::unit::ExecutionBackendCapability>()
+                    .is_some()
+            {
                 has_untimed = true;
                 break;
             }
@@ -300,13 +304,15 @@ impl Scheduler {
                 }
                 let mut unit = scoped.unit.lock_or_recover();
                 let timed = unit
-                    .timing_model()
+                    .capability_mut::<rhetsim_kit::unit::TimingModelCapability>()
                     .map(|model| model.timing_kind() != TimingKind::Untimed)
                     .unwrap_or(false);
                 if timed {
                     continue;
                 }
-                if let Some(backend) = unit.execution_backend() {
+                if let Some(backend) =
+                    unit.capability_mut::<rhetsim_kit::unit::ExecutionBackendCapability>()
+                {
                     backend.exec(chunk)?;
                 }
             }

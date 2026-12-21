@@ -17,14 +17,13 @@ pub use dsi::K230Dsi;
 pub use isp::{K230Isp, K230IspUnit};
 pub use vse::{K230Vse, K230VseUnit};
 
-use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::sync::Arc;
 /// Component class metadata and factory for the K230 CSI block.
 pub fn csi_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-k230-csi", ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::ADDRESSABLE)
+        .unit_caps::<K230Csi>()
         .roles(&[ComponentRole::MmioDevice])
         .unit_factory(|ctx| {
             let base = ctx
@@ -43,7 +42,7 @@ rhetsim_kit::register_component!(csi_class, K230_CSI_CLASS_REGISTRATION);
 pub fn isp_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-k230-isp", ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .unit_caps::<K230IspUnit>()
         .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
         .unit_factory(|ctx| {
             let base = ctx
@@ -69,7 +68,7 @@ rhetsim_kit::register_component!(isp_class, K230_ISP_CLASS_REGISTRATION);
 pub fn vse_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-k230-vse", ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .unit_caps::<K230VseUnit>()
         .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
         .unit_factory(|ctx| {
             let base = ctx
@@ -95,7 +94,7 @@ rhetsim_kit::register_component!(vse_class, K230_VSE_CLASS_REGISTRATION);
 pub fn dsi_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-k230-dsi", ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::ADDRESSABLE)
+        .unit_caps::<K230Dsi>()
         .roles(&[ComponentRole::MmioDevice])
         .unit_factory(|ctx| {
             let base = ctx

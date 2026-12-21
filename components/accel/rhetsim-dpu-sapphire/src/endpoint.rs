@@ -13,7 +13,7 @@ use rhetsim_kit::function_reset::FunctionResetSink;
 use rhetsim_kit::iommu::IommuAccess;
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::sync::MutexExt;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use rhetsim_pci::PciFunction;
 use rhetsim_virtio_api::host::{find_virtio_pci_host, PcieEndpointAttach, PcieEndpointContext};
 use rhetsim_virtio_api::iommu::AccessPlatformBackend;
@@ -48,10 +48,6 @@ impl Unit for DpuEndpointUnit {
 
     fn kind(&self) -> &'static str {
         KIND
-    }
-
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::COMPOSITE
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
@@ -91,6 +87,12 @@ impl Unit for DpuEndpointUnit {
             builder,
         )?;
         Ok(())
+    }
+}
+
+unit_capabilities! {
+    DpuEndpointUnit {
+        composite,
     }
 }
 

@@ -40,12 +40,14 @@ impl UnitTimingModel {
 impl SharedTimingModel for UnitTimingModel {
     fn next_event_ns(&self) -> Option<u64> {
         let mut guard = self.unit.lock_or_recover();
-        guard.timing_model()?.next_event_ns()
+        guard
+            .capability_mut::<rhetsim_kit::unit::TimingModelCapability>()?
+            .next_event_ns()
     }
 
     fn advance_ns(&self, now_ns: u64) -> OmniResult<()> {
         let mut guard = self.unit.lock_or_recover();
-        match guard.timing_model() {
+        match guard.capability_mut::<rhetsim_kit::unit::TimingModelCapability>() {
             Some(model) => model.advance(now_ns),
             None => Ok(()),
         }
@@ -54,7 +56,7 @@ impl SharedTimingModel for UnitTimingModel {
     fn timing_kind(&self) -> TimingKind {
         let mut guard = self.unit.lock_or_recover();
         guard
-            .timing_model()
+            .capability_mut::<rhetsim_kit::unit::TimingModelCapability>()
             .map(|model| model.timing_kind())
             .unwrap_or(TimingKind::Loose)
     }
@@ -62,7 +64,7 @@ impl SharedTimingModel for UnitTimingModel {
     fn take_events(&self) -> u32 {
         let mut guard = self.unit.lock_or_recover();
         guard
-            .timing_model()
+            .capability_mut::<rhetsim_kit::unit::TimingModelCapability>()
             .map(|model| model.take_events())
             .unwrap_or(0)
     }

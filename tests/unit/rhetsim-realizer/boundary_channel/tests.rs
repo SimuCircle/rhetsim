@@ -99,7 +99,6 @@ fn realized() -> RealizedChannel {
     let registry = UnitRegistry::new();
     for view in views.iter_mut() {
         let mut ctx = RealizeCtx {
-            mem_space: None,
             mem_bus: None,
             hart_id: None,
             dma_ports: None,
@@ -118,7 +117,8 @@ fn realized() -> RealizedChannel {
 }
 
 fn target(view: &dyn Unit) -> &dyn MemTarget {
-    view.as_mem_target().expect("view is addressable")
+    view.capability::<rhetsim_kit::unit::MemTargetCapability>()
+        .expect("view is addressable")
 }
 
 #[test]

@@ -176,14 +176,6 @@ impl Unit for Com1Unit {
         COM1_KIND
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
-
-    fn console_io(&self) -> Option<Arc<dyn ConsoleIo>> {
-        Some(Arc::clone(&self.console) as Arc<dyn ConsoleIo>)
-    }
-
     fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         host.set_console_uart(Arc::clone(&self.uart));
@@ -213,10 +205,18 @@ impl Unit for Com1Unit {
     }
 }
 
+rhetsim_kit::unit::unit_capabilities! {
+    Com1Unit {
+        console_io: |this| {
+            Some(Arc::clone(&this.console) as Arc<dyn ConsoleIo>)
+        },
+    }
+}
+
 pub(super) fn build_com1_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(COM1_KIND, ComponentCategory::Char)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::empty())
+        .unit_caps::<Com1Unit>()
         .roles(&[ComponentRole::MmioDevice, ComponentRole::Console])
         .config::<Com1Config>()
         .unit_factory(|ctx| {
