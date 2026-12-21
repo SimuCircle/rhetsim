@@ -640,6 +640,49 @@ fn run_free_running_timeline(quantum_ns: u64, slice_steps: u64) -> (String, bool
 }
 
 #[test]
+fn completed_free_running_scope_leaves_deterministic_units_active() {
+    let clock = Arc::new(AtomicU64::new(0));
+    let platform = Arc::new(SchedPlatform {
+        clock: Arc::clone(&clock),
+        idle_advance: true,
+    });
+    let hart = SchedHart::new(Arc::clone(&clock), 0, false, u64::MAX);
+    let calls = Arc::new(AtomicU64::new(0));
+    let consumed = Arc::new(AtomicU64::new(0));
+    let mut scheduler = Scheduler::new(10);
+    scheduler.add_scope(0);
+    scheduler.attach_free_running(0, scheduler_free_running_scope(platform, hart, 5, 1, None));
+    scheduler.start_scope(0).expect("start free-running scope");
+    scheduler.add_unit_in_scope(
+        1,
+        counting("det0", Arc::clone(&calls), Arc::clone(&consumed)),
+    );
+
+    scheduler
+        .run_quantum_with_slice(10, 1)
+        .expect("first quantum");
+    assert!(!scheduler.has_active_free_running());
+    assert!(scheduler.has_active_deterministic_units());
+    assert!(scheduler.has_active_execution());
+    let before = consumed.load(Ordering::Acquire);
+    assert_eq!(
+        before, 10,
+        "deterministic unit runs in the mixed first quantum"
+    );
+
+    scheduler
+        .run_quantum_with_slice(10, 1)
+        .expect("deterministic-only quantum");
+    assert_eq!(
+        consumed.load(Ordering::Acquire),
+        before + 10,
+        "deterministic units must keep running after free-running completion"
+    );
+    assert_eq!(calls.load(Ordering::Acquire), 2);
+    assert_eq!(scheduler.now_ns(), 20);
+}
+
+#[test]
 fn free_running_quantum_syncs_sim_clock_to_guest_timer() {
     let clock = Arc::new(AtomicU64::new(0));
     let platform = Arc::new(SchedPlatform {

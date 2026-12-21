@@ -185,7 +185,7 @@ where
             let time_limited =
                 has_deterministic_units || options.free_running_max_steps == Some(u64::MAX);
             loop {
-                if !scheduler.has_active_free_running() {
+                if !scheduler.has_active_execution() {
                     break;
                 }
                 let elapsed = scheduler.now_ns().saturating_sub(started_ns);

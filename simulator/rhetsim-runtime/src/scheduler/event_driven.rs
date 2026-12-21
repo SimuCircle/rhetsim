@@ -244,11 +244,15 @@ impl Scheduler {
             }
         }
 
-        self.advance_clocked_buses(deadline)?;
-        self.clock.set_now_ns(deadline);
+        // A stop request ends the run at the last completed event/time, not
+        // at the original deadline; advancing buses to the deadline here
+        // would fire device completions after poweroff/reset/session stop.
+        let end = self.now_ns().min(deadline);
+        self.advance_clocked_buses(end)?;
+        self.clock.set_now_ns(end);
         self.state = SchedulerState::Idle;
         Ok(SchedulerStats {
-            total_ns_elapsed: deadline - start,
+            total_ns_elapsed: end.saturating_sub(start),
             quanta_executed: events,
             units_count: self.units.len(),
         })

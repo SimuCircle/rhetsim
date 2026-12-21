@@ -169,7 +169,7 @@ impl SessionRuntime for SchedulerRuntime {
     fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
         let before = self.scheduler.now_ns();
         if self.scheduler.has_free_running() {
-            if self.scheduler.has_active_free_running() {
+            if self.scheduler.has_active_execution() {
                 let budget = budget_ns.max(1);
                 let slice_steps = self.scheduler.free_running_steps_for_ns(budget);
                 self.scheduler

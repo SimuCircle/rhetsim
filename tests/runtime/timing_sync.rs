@@ -142,6 +142,34 @@ fn scheduler_follows_minimum_next_event() {
 }
 
 #[test]
+fn event_driven_stop_returns_actual_end_time() {
+    let fired = Arc::new(Mutex::new(Vec::new()));
+    let mut scheduler = Scheduler::new(5);
+    scheduler.add_unit_in_scope(0, unit(TimedUnit::new("a", 10, Arc::clone(&fired))));
+
+    let mut stop_checks = 0u32;
+    let stats = scheduler
+        .run_until(30, 5, || {
+            stop_checks += 1;
+            stop_checks > 1
+        })
+        .expect("stopped event-driven run");
+
+    assert_eq!(
+        stop_checks, 2,
+        "stop is checked before the first and second event"
+    );
+    assert_eq!(stats.total_ns_elapsed, 10);
+    assert_eq!(scheduler.now_ns(), 10);
+    assert_eq!(*fired.lock().expect("a events"), vec![10]);
+    assert_eq!(
+        scheduler.sync_bus().expect("auto bus").current_time_ns(),
+        10,
+        "clocked buses must stay at the actual stop time"
+    );
+}
+
+#[test]
 fn explicit_sync_bus_binds_and_advances_participants() {
     let fired_a = Arc::new(Mutex::new(Vec::new()));
     let fired_b = Arc::new(Mutex::new(Vec::new()));

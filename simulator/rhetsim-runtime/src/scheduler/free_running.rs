@@ -2,6 +2,7 @@
 
 use super::{FreeRunningLifecycle, FreeRunningScope, FreeRunningState, Scheduler};
 use crate::mttcg::run_mttcg_boot;
+use rhetsim_core::sync::MutexExt;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -89,6 +90,25 @@ impl Scheduler {
                 && !state.spec.stop.load(Ordering::Acquire)
                 && self.scope_is_executing(*scope)
         })
+    }
+
+    /// Whether any executable unit in a non-free-running scope is executing.
+    pub fn has_active_deterministic_units(&self) -> bool {
+        self.units.iter().any(|scoped| {
+            !self.free_running.contains_key(&scoped.scope)
+                && self.scope_is_executing(scoped.scope)
+                && {
+                    let mut unit = scoped.unit.lock_or_recover();
+                    unit.capability_mut::<rhetsim_kit::unit::ExecutionBackendCapability>()
+                        .is_some()
+                }
+        })
+    }
+
+    /// Whether any free-running scope or deterministic executable unit still
+    /// has work to run.
+    pub fn has_active_execution(&self) -> bool {
+        self.has_active_free_running() || self.has_active_deterministic_units()
     }
 
     /// Whether a free-running scope finished its run.
