@@ -136,16 +136,9 @@ impl fmt::Display for Fault {
 
 impl std::error::Error for Fault {}
 
-/// Number of internal L2 banks selected by address bits [31:28].
-pub const L2_BANKS: usize = 16;
-/// Capacity of one L2 bank (the vendor C-model allocates 4 MiB per bank).
-pub const L2_BANK_SIZE: usize = 4 << 20;
-/// Upper bound on a single guest-controlled tensor allocation or transfer.
-pub const MAX_TENSOR_BYTES: u64 = 64 << 20;
-/// Upper bound on an individual guest-controlled tensor dimension.
-pub const MAX_TENSOR_DIM: u64 = 1 << 16;
-/// Upper bound on inner-loop work for one guest compute instruction.
-pub const MAX_COMPUTE_OPS: u64 = 64 << 20;
+pub use rhetsim_kpu_k230_model_api::{
+    L2_BANKS, L2_BANK_SIZE, MAX_COMPUTE_OPS, MAX_TENSOR_BYTES, MAX_TENSOR_DIM,
+};
 
 /// Build a dimension/size fault for guest-controlled tensor arithmetic.
 pub(super) fn dimension_fault(pc: u32, mnemonic: &'static str) -> Fault {

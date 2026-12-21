@@ -177,7 +177,8 @@ impl VirtioConsole {
                     "virtio-console descriptor exceeds the 1MiB cap".to_string(),
                 ));
             }
-            let mut data = vec![0u8; desc.len as usize];
+            let cap = (desc.len as usize).min(INPUT_LIMIT);
+            let mut data = vec![0u8; cap];
             let count = input.take(&mut data);
             if count == 0 {
                 break;

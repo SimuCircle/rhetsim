@@ -102,6 +102,9 @@ pub trait Checker: Send + Sync {
     }
 }
 
+/// Maximum number of violations retained by the in-memory checker.
+pub const MAX_VIOLATIONS: usize = 4096;
+
 /// Default in-memory checker.
 #[derive(Debug)]
 pub struct MemChecker {
@@ -131,7 +134,10 @@ impl Checker for MemChecker {
     }
 
     fn record(&self, violation: Violation) {
-        self.violations.lock_or_recover().push(violation);
+        let mut violations = self.violations.lock_or_recover();
+        if violations.len() < MAX_VIOLATIONS {
+            violations.push(violation);
+        }
     }
 
     fn violations(&self) -> Vec<Violation> {

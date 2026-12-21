@@ -33,6 +33,7 @@ use std::io::{Error as IoError, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -46,6 +47,9 @@ const MAX_TX_PACKET_LEN: usize = MAX_FRAME_LEN + VIRTIO_NET_HDR_LEN;
 /// Bound for every host-side RX frame queue (loopback, socket, TAP).
 pub const MAX_RX_QUEUE: usize = 1024;
 const SOCKET_SLEEP: Duration = Duration::from_millis(20);
+const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_millis(100);
+/// Bound on guest-transmitted frames queued for the socket writer thread.
+pub const MAX_SOCKET_TX_QUEUE: usize = 64;
 
 pub use rhetsim_virtio_api::{NullKicker, RxKicker};
 
@@ -135,6 +139,36 @@ struct SocketBackend {
     writer: SharedWriter,
     running: Arc<AtomicBool>,
     reader: Option<JoinHandle<()>>,
+    tx: Option<SyncSender<Vec<u8>>>,
+    writer_thread: Option<JoinHandle<()>>,
+}
+
+fn socket_writer_loop(frames: Receiver<Vec<u8>>, writer: SharedWriter, running: Arc<AtomicBool>) {
+    while running.load(Ordering::Relaxed) {
+        match frames.recv_timeout(SOCKET_SLEEP) {
+            Ok(frame) => {
+                let stream = {
+                    let guard = writer.lock_or_recover();
+                    guard.as_ref().and_then(|stream| stream.try_clone().ok())
+                };
+                let Some(mut stream) = stream else {
+                    continue;
+                };
+                let mut packet = Vec::with_capacity(4 + frame.len());
+                packet.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+                packet.extend_from_slice(&frame);
+                if std::env::var_os("RHETSIM_VIRTIO_DEBUG").is_some() {
+                    eprintln!("virtio-net socket-tx: {} bytes", frame.len());
+                }
+                if stream.write_all(&packet).is_err() {
+                    let mut guard = writer.lock_or_recover();
+                    *guard = None;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
 }
 
 impl SocketBackend {
@@ -143,6 +177,7 @@ impl SocketBackend {
             RhetError::Internal(format!("virtio-net socket-connect '{address}': {error}"))
         })?;
         let _ = stream.set_nodelay(true);
+        let _ = stream.set_write_timeout(Some(SOCKET_WRITE_TIMEOUT));
         let reader_stream = stream.try_clone().map_err(|error| {
             RhetError::Internal(format!("virtio-net socket-connect '{address}': {error}"))
         })?;
@@ -152,6 +187,11 @@ impl SocketBackend {
         let thread_frames = Arc::clone(&frames);
         let thread_running = Arc::clone(&running);
         let thread_writer = Arc::clone(&writer);
+        let writer_running = Arc::clone(&running);
+        let writer_state = Arc::clone(&writer);
+        let (tx, rx) = mpsc::sync_channel(MAX_SOCKET_TX_QUEUE);
+        let writer_thread =
+            thread::spawn(move || socket_writer_loop(rx, writer_state, writer_running));
         let reader = thread::spawn(move || {
             let mut stream = reader_stream;
             while thread_running.load(Ordering::Relaxed) {
@@ -173,6 +213,8 @@ impl SocketBackend {
             writer,
             running,
             reader: Some(reader),
+            tx: Some(tx),
+            writer_thread: Some(writer_thread),
         })
     }
 
@@ -189,6 +231,11 @@ impl SocketBackend {
         let thread_frames = Arc::clone(&frames);
         let thread_running = Arc::clone(&running);
         let thread_writer = Arc::clone(&writer);
+        let writer_running = Arc::clone(&running);
+        let writer_state = Arc::clone(&writer);
+        let (tx, rx) = mpsc::sync_channel(MAX_SOCKET_TX_QUEUE);
+        let writer_thread =
+            thread::spawn(move || socket_writer_loop(rx, writer_state, writer_running));
         let reader = thread::spawn(move || {
             while thread_running.load(Ordering::Relaxed) {
                 let stream = match listener.accept() {
@@ -204,6 +251,7 @@ impl SocketBackend {
                 };
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_nodelay(true);
+                let _ = stream.set_write_timeout(Some(SOCKET_WRITE_TIMEOUT));
                 if std::env::var_os("RHETSIM_VIRTIO_DEBUG").is_some() {
                     eprintln!("virtio-net socket-listen: accepted connection");
                 }
@@ -237,33 +285,20 @@ impl SocketBackend {
             writer,
             running,
             reader: Some(reader),
+            tx: Some(tx),
+            writer_thread: Some(writer_thread),
         })
-    }
-
-    fn transmit_frame(&mut self, frame: &[u8]) {
-        let mut writer = self.writer.lock_or_recover();
-        let Some(stream) = writer.as_mut() else {
-            if std::env::var_os("RHETSIM_VIRTIO_DEBUG").is_some() {
-                eprintln!("virtio-net socket-tx: no writer");
-            }
-            return;
-        };
-        let mut packet = Vec::with_capacity(4 + frame.len());
-        packet.extend_from_slice(&(frame.len() as u32).to_be_bytes());
-        packet.extend_from_slice(frame);
-        if std::env::var_os("RHETSIM_VIRTIO_DEBUG").is_some() {
-            eprintln!("virtio-net socket-tx: {} bytes", frame.len());
-        }
-        if stream.write_all(&packet).is_err() {
-            *writer = None;
-        }
     }
 }
 
 impl NetBackend for SocketBackend {
     fn transmit(&mut self, frame: &[u8]) {
         if frame.len() <= MAX_FRAME_LEN {
-            self.transmit_frame(frame);
+            if let Some(tx) = &self.tx {
+                // Drop when the bounded writer queue is full so the MMIO path
+                // never blocks on a stalled socket peer.
+                let _ = tx.try_send(frame.to_vec());
+            }
         }
     }
 
@@ -275,6 +310,7 @@ impl NetBackend for SocketBackend {
 impl Drop for SocketBackend {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
+        self.tx.take();
         {
             let mut writer = self.writer.lock_or_recover();
             if let Some(stream) = writer.take() {
@@ -283,6 +319,9 @@ impl Drop for SocketBackend {
         }
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
+        }
+        if let Some(writer_thread) = self.writer_thread.take() {
+            let _ = writer_thread.join();
         }
     }
 }

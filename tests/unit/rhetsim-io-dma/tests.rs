@@ -267,3 +267,144 @@ fn test_irq_on_completion() {
     // IRQ 7 was raised → stored as 7+1=8
     assert_eq!(sink.raised.load(Ordering::SeqCst), 8);
 }
+
+#[test]
+fn dma_rejects_transfers_above_cap() {
+    let bus = make_bus_with_dram(0, 0x1000);
+    let dma = DmaEngine::new("dma0", 0xF000_0000, bus);
+    let completion = dma
+        .submit(Request::new(RequestOp::DmaCopy {
+            src: 0,
+            dst: 8,
+            len: MAX_DMA_BYTES + 1,
+        }))
+        .expect("submit");
+    assert!(!completion.is_ok());
+
+    dma.write(0x00, MemAccessSize::U64, 0).unwrap();
+    dma.write(0x08, MemAccessSize::U64, 8).unwrap();
+    dma.write(0x10, MemAccessSize::U32, u64::from(u32::MAX))
+        .unwrap();
+    dma.write(0x14, MemAccessSize::U32, 1).unwrap();
+    assert!(dma.is_done());
+    assert_ne!(dma.read(0x18, MemAccessSize::U32).unwrap() & 2, 0);
+}
+
+#[test]
+fn dma_uses_configured_initiator_for_visibility() {
+    let dram = Arc::new(rhetsim_mem_dram::Dram::with_base("dram", 0x1000, 0));
+    let mut bus = MemBus::new("dma-visibility");
+    bus.map(dram as Arc<dyn MemTarget>, 0, MemAttrs::rw(), Some(vec![7]))
+        .unwrap();
+    let bus = Arc::new(bus);
+    bus.write(0, MemAccessSize::U8, 0x5A, 7, SecurityWorld::Normal)
+        .unwrap();
+
+    let mut dma = DmaEngine::new("dma0", 0xF000_0000, Arc::clone(&bus));
+    let denied = dma
+        .submit(Request::new(RequestOp::DmaCopy {
+            src: 0,
+            dst: 0x100,
+            len: 1,
+        }))
+        .expect("submit");
+    assert!(
+        !denied.is_ok(),
+        "initiator 0 must not see a visible_to[7] mapping"
+    );
+
+    dma.set_initiator(7);
+    let allowed = dma
+        .submit(Request::new(RequestOp::DmaCopy {
+            src: 0,
+            dst: 0x100,
+            len: 1,
+        }))
+        .expect("submit");
+    assert!(allowed.is_ok());
+    assert_eq!(
+        bus.read(0x100, MemAccessSize::U8, 7, SecurityWorld::Normal)
+            .unwrap(),
+        0x5A
+    );
+}
+
+#[test]
+fn dma_routes_through_attached_dma_port() {
+    use rhetsim_kit::rhetsim_core::dma_port::{DmaFault, DmaPortLookup};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    struct TestPort {
+        data: Mutex<Vec<u8>>,
+        reads: AtomicUsize,
+        writes: AtomicUsize,
+    }
+
+    impl DmaPortLookup for TestPort {
+        fn dma_read(
+            &self,
+            port: &str,
+            iova: u64,
+            len: usize,
+            _world: SecurityWorld,
+        ) -> Result<(Vec<u8>, u64), DmaFault> {
+            assert_eq!(port, "dma0.port");
+            let data = self.data.lock().unwrap();
+            let start = usize::try_from(iova).map_err(|_| DmaFault::Translation(iova))?;
+            let end = start.checked_add(len).ok_or(DmaFault::Permission)?;
+            let slice = data.get(start..end).ok_or(DmaFault::Permission)?;
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Ok((slice.to_vec(), iova))
+        }
+
+        fn dma_write(
+            &self,
+            port: &str,
+            iova: u64,
+            data: &[u8],
+            _world: SecurityWorld,
+        ) -> Result<u64, DmaFault> {
+            assert_eq!(port, "dma0.port");
+            let mut memory = self.data.lock().unwrap();
+            let start = usize::try_from(iova).map_err(|_| DmaFault::Translation(iova))?;
+            let end = start.checked_add(data.len()).ok_or(DmaFault::Permission)?;
+            let slice = memory.get_mut(start..end).ok_or(DmaFault::Permission)?;
+            slice.copy_from_slice(data);
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            Ok(iova)
+        }
+
+        fn dma_reset(&self, _port: &str) -> Result<(), DmaFault> {
+            Ok(())
+        }
+    }
+
+    let port = Arc::new(TestPort {
+        data: Mutex::new(vec![0u8; 0x2000]),
+        reads: AtomicUsize::new(0),
+        writes: AtomicUsize::new(0),
+    });
+    port.data.lock().unwrap()[..4].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+
+    let bus = make_bus_with_dram(0, 0x1000);
+    let mut dma = DmaEngine::new("dma0", 0xF000_0000, bus);
+    dma.attach_dma_port(port.clone(), "dma0.port", SecurityWorld::Normal);
+    dma.write(0x00, MemAccessSize::U64, 0).unwrap();
+    dma.write(0x08, MemAccessSize::U64, 0x100).unwrap();
+    dma.write(0x10, MemAccessSize::U32, 4).unwrap();
+    dma.write(0x14, MemAccessSize::U32, 1).unwrap();
+    assert_eq!(dma.read(0x18, MemAccessSize::U32).unwrap(), 1);
+    assert_eq!(
+        &port.data.lock().unwrap()[0x100..0x104],
+        &[0x11, 0x22, 0x33, 0x44]
+    );
+    assert!(port.reads.load(Ordering::SeqCst) > 0);
+    assert!(port.writes.load(Ordering::SeqCst) > 0);
+
+    dma.write(0x00, MemAccessSize::U64, 0x2000).unwrap();
+    dma.write(0x08, MemAccessSize::U64, 0x100).unwrap();
+    dma.write(0x10, MemAccessSize::U32, 1).unwrap();
+    dma.write(0x14, MemAccessSize::U32, 1).unwrap();
+    assert_ne!(dma.read(0x18, MemAccessSize::U32).unwrap() & 2, 0);
+}
