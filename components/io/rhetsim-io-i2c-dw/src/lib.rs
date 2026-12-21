@@ -23,7 +23,56 @@ use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use rhetsim_kit::backend::timing::FidelityLevel;
+use rhetsim_kit::class::ModelDesc;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+
+/// One declared I2C slave.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct I2cDeviceConfig {
+    /// 7-bit I2C address.
+    pub address: u8,
+    /// Slave model: `ov5647` or `lt9611`.
+    pub model: String,
+    /// Optional streaming-control unit notified when `stream_register` toggles.
+    #[serde(default)]
+    pub stream_unit: Option<String>,
+    /// Register whose bit 0 drives `stream_unit` (defaults to `0x100`).
+    #[serde(default)]
+    pub stream_register: Option<usize>,
+}
+
+/// Typed manifest configuration for the DesignWare I2C master.
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+#[config(validate = "validate_i2c_config")]
+pub struct I2cConfig {
+    /// Legacy address hint; the memory map owns placement.
+    #[serde(default)]
+    pub base: Option<u64>,
+    /// Attached I2C slaves.
+    #[serde(default)]
+    pub devices: Vec<I2cDeviceConfig>,
+}
+
+fn validate_i2c_config(config: &I2cConfig) -> Result<(), String> {
+    for device in &config.devices {
+        if device.address > 0x7f {
+            return Err(format!(
+                "I2C device address {:#x} is not a 7-bit address",
+                device.address
+            ));
+        }
+        if !matches!(device.model.as_str(), "ov5647" | "lt9611") {
+            return Err(format!("unknown I2C device model '{}'", device.model));
+        }
+        if device.stream_unit.as_deref().is_some_and(str::is_empty) {
+            return Err("I2C stream_unit must not be empty".to_string());
+        }
+    }
+    Ok(())
+}
 pub const IC_TAR: u64 = 0x04;
 pub const IC_DATA_CMD: u64 = 0x10;
 const IC_INTR_STAT: u64 = 0x2C;
@@ -227,6 +276,11 @@ impl DwI2c {
                 inner.shadow.insert(offset, value);
             }
             IC_DATA_CMD => {
+                if !inner.enabled {
+                    // The controller must be enabled before data commands
+                    // reach the FIFO/slave; ignore commands while disabled.
+                    return;
+                }
                 let Some(device) = inner.devices.get_mut(&inner.target) else {
                     inner.tx_abrt = true;
                     return;
@@ -396,48 +450,33 @@ pub fn i2c_class() -> Result<ComponentClass, ComponentError> {
         .version(env!("CARGO_PKG_VERSION"))
         .unit_caps::<DwI2c>()
         .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
+        .fidelities(&[FidelityLevel::Functional])
+        .models(&[ModelDesc::new("functional", FidelityLevel::Functional)])
+        .config::<I2cConfig>()
         .unit_factory(|ctx| {
-            let base = ctx
-                .config
-                .get("base")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0x9140_5000);
+            let config = ctx.config::<I2cConfig>()?;
+            let base = config.base.unwrap_or(0x9140_5000);
             let mut i2c = DwI2c::new(ctx.id.as_str(), base);
-            if let Some(devices) = ctx.config.get("devices").and_then(|value| value.as_array()) {
-                for device in devices {
-                    let address = device
-                        .get("address")
-                        .and_then(|value| value.as_u64())
-                        .unwrap_or(0) as u8;
-                    match device
-                        .get("model")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("")
-                    {
-                        "ov5647" => {
-                            i2c.attach_device(address, Box::new(ov5647(address)));
-                            if let Some(stream_unit) =
-                                device.get("stream_unit").and_then(|value| value.as_str())
-                            {
-                                let register = device
-                                    .get("stream_register")
-                                    .and_then(|value| value.as_u64())
-                                    .unwrap_or(0x0100)
-                                    as usize;
-                                i2c.add_stream_link(address, register, stream_unit.to_string());
-                            }
-                        }
-                        "lt9611" => {
-                            i2c.attach_device(address, Box::new(lt9611(address)));
-                        }
-                        other => {
-                            tracing::warn!(
-                                target: "boot",
-                                "i2c {}: unknown device model '{}'",
-                                ctx.id,
-                                other
+            for device in &config.devices {
+                match device.model.as_str() {
+                    "ov5647" => {
+                        i2c.attach_device(device.address, Box::new(ov5647(device.address)));
+                        if let Some(stream_unit) = device.stream_unit.as_ref() {
+                            i2c.add_stream_link(
+                                device.address,
+                                device.stream_register.unwrap_or(0x0100),
+                                stream_unit.clone(),
                             );
                         }
+                    }
+                    "lt9611" => {
+                        i2c.attach_device(device.address, Box::new(lt9611(device.address)));
+                    }
+                    other => {
+                        return Err(rhetsim_kit::error::RhetError::InvalidConfig(format!(
+                            "i2c {}: unknown device model '{}'",
+                            ctx.id, other
+                        )))
                     }
                 }
             }

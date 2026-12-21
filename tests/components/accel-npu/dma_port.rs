@@ -153,3 +153,28 @@ fn npu_dma_goes_through_the_translated_port() {
     assert!(stats.writes > 0, "port writes: {stats:?}");
     assert_eq!(stats.faults, 0, "port faults: {stats:?}");
 }
+
+#[test]
+fn declared_dma_port_without_boundary_fails_realize() {
+    let mut npu = Npu::new("npu0", NPU_BASE);
+    npu.set_dma_port(Some("dev0.dma0".to_string()));
+    let mut irq_router = IrqRouter::new();
+    let unit_registry = UnitRegistry::new();
+    let mut ctx = RealizeCtx {
+        mem_bus: Some(bus()),
+        hart_id: None,
+        dma_ports: None,
+        translation_domains: None,
+        irq_domains: None,
+        world: SecurityWorld::Normal,
+        irq_router: &mut irq_router,
+        registry: &unit_registry,
+        shared_providers: &[],
+        shared_timers: &[],
+    };
+    let error = npu.realize(&mut ctx).expect_err("fail closed");
+    assert!(
+        error.to_string().contains("dma_port 'dev0.dma0'"),
+        "{error}"
+    );
+}

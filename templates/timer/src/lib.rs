@@ -46,6 +46,7 @@ pub struct Timer {
     clock: Clock,
     irq: IrqOutput,
     trace: Trace,
+    initial_period_ns: u64,
 }
 
 impl Timer {
@@ -58,6 +59,7 @@ impl Timer {
             clock,
             irq: IrqOutput::default(),
             trace,
+            initial_period_ns: period_ns,
         };
         timer.write_period(period_ns);
         timer
@@ -116,6 +118,9 @@ impl Unit for Timer {
 
     fn reset(&mut self) -> RhetResult<()> {
         self.bank().reset();
+        // RegisterBank::reset restores the register-map default; restore the
+        // configured initial period so reset does not lose the manifest value.
+        self.write_period(self.initial_period_ns);
         *self.state() = TimerState::default();
         let _ = self.irq.lower();
         Ok(())
@@ -127,7 +132,7 @@ rhetsim_kit::unit::unit_capabilities! {
         mem_target: |this| {
             Some(this)
         },
-        irq_source_descs: |this| Some({
+        irq_source_descs: |_this| Some({
             static DESCS: std::sync::OnceLock<Vec<IrqSourceDesc>> = std::sync::OnceLock::new();
             DESCS.get_or_init(|| {
                 vec![IrqSourceDesc {

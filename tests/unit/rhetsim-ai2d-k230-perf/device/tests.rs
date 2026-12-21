@@ -397,3 +397,28 @@ fn pending_queue_depth_is_bounded() {
     assert_eq!(intr_num(&perf), INTR_EXCEPTION);
     assert!(perf.snapshot().pending);
 }
+
+#[test]
+fn unmapped_or_read_only_dma_fails_like_the_functional_model() {
+    // Destination at 0x2000 lies outside the 0x1800 window.
+    let mut small = MemBus::new("ai2d-perf-small");
+    small
+        .map(Arc::new(Ram::new(0x1800)), 0, MemAttrs::rw(), None)
+        .unwrap();
+    let (perf, _sink, _clock) = build(Some(Arc::new(small)));
+    write_words(&perf, &valid_words());
+    assert_eq!(perf.failed_jobs(), 1);
+    assert_eq!(intr_num(&perf), INTR_EXCEPTION);
+    assert!(perf.next_event_tick().is_none());
+    assert!(!perf.snapshot().pending);
+
+    // Read-only mapping: source reads validate, destination writes fail.
+    let mut ro = MemBus::new("ai2d-perf-ro");
+    ro.map(Arc::new(Ram::new(0x4000)), 0, MemAttrs::ro(), None)
+        .unwrap();
+    let (perf, _sink, _clock) = build(Some(Arc::new(ro)));
+    write_words(&perf, &valid_words());
+    assert_eq!(perf.failed_jobs(), 1);
+    assert_eq!(intr_num(&perf), INTR_EXCEPTION);
+    assert!(perf.next_event_tick().is_none());
+}

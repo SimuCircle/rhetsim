@@ -407,11 +407,11 @@ rhetsim/
 ├── tests/                   # Unit/integration tests and fixtures (rhetsim-tests)
 ├── platforms/               # Reference platforms (cpu/device)
 ├── templates/               # component and plugin author templates
-├── tools/                   # Test front-end, KPU VM runner and debug surface (rhetsim-test, rhetsim-kpu-vm-run, rhetsim-dbg)
+├── tools/                   # Test front-end and KPU VM runner (rhetsim-test, rhetsim-kpu-vm-run)
 └── docs/                    # Technical documentation
 ```
 
-Here `tools/` holds the simulator's debug and test front-ends; the dev-platform
+Here `tools/` holds the simulator's test front-ends; the dev-platform
 repository's `tools/` is optional maintainer tooling instead.
 
 ## Contributing

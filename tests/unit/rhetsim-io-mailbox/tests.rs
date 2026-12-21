@@ -3,7 +3,7 @@ use rhetsim_io_mailbox::*;
 use rhetsim_kit::mem::MemAccessSize;
 
 fn device() -> Mailbox {
-    Mailbox::new("mb0", 0x9110_4000)
+    Mailbox::new("mb0", 0x9110_4000u64)
 }
 
 fn write(dev: &Mailbox, offset: u64, value: u32) {
@@ -87,4 +87,15 @@ fn soft_reset_keeps_the_enable_written_in_the_same_store() {
     assert_eq!(read(&dev, REG_EN), (1 << 16) | EN_SOFT_RST | EN_INTR);
     write(&dev, REG_SET, 0);
     assert!(dev.state.lock().unwrap()[0].asserted());
+}
+
+#[test]
+fn class_typed_config_rejects_unknown_fields() {
+    let class = mailbox_class().unwrap();
+    assert!(class
+        .validate_config_value(&serde_json::json!({"base": 0x9110_4000u64}))
+        .is_ok());
+    assert!(class
+        .validate_config_value(&serde_json::json!({"bass": 0x9110_4000u64}))
+        .is_err());
 }

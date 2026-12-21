@@ -69,7 +69,6 @@ members = [
     "components/accel/rhetsim-dpu-sapphire",
     "entry/rhetsim-cli",
     "tests",
-    "tools/rhetsim-dbg",
     "tools/rhetsim-kpu-vm-run",
     "tools/rhetsim-test",
 ]

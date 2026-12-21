@@ -158,6 +158,10 @@ detail（不隐式映射 priority）。边界查询和运行时 adapter 共享�
 | `Approximate` (L3) | 近似周期/保守上界 | 在 Loose 基础上允许保守串行化/严格优先级上界；仍使用同一个 `QosProfile` 字段，不引入浮点或随机数 |
 | `CycleAccurate` (L4) | 周期精确 | 不由 `DeterministicQos` 提供；须由独立 `QosModel`/设备周期模型实现，并按 A1 提供 `rtl_cosim`/`silicon` 证据 |
 
+KPU/AI2D model provider 按所选 fidelity 推导 `TimingKind`：`Functional` →
+`Untimed`，`Analytical`/`Loose` → `Loose`，`Approximate`/`CycleAccurate` →
+`CycleAccurate`，不再固定上报 `Loose`。
+
 ## 6. `FabricQosDesc` 执行语义落点（`A3-TQ2`）
 
 Manifest 的 `FabricQosDesc` 从 metadata-only 收敛为 foundation profile：

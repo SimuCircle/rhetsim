@@ -146,11 +146,8 @@ impl K230Isp {
             STATUS => state.pending,
             MI_STATUS => state.mi_status,
             PATH_STATUS => state.path_status,
-            // The user-space HAL tolerates zero read-back for configuration
-            // registers (the pre-model behaviour) and polls self-clearing
-            // command bits; return zero until a specific register needs a
-            // modelled value.
-            _ => 0,
+            // Configuration registers read back the last write.
+            _ => state.registers.get(&offset).copied().unwrap_or(0),
         }
     }
 

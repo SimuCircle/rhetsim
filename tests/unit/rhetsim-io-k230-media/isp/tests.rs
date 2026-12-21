@@ -62,10 +62,29 @@ impl IrqSink for Sink {
 }
 
 #[test]
-fn configuration_registers_read_back_zero() {
+fn configuration_registers_read_back_last_write() {
     let isp = K230Isp::new("isp0", 0x9000_0000);
     isp.write(0x700, MemAccessSize::U32, 1).unwrap();
-    assert_eq!(isp.read(0x700, MemAccessSize::U32).unwrap(), 0);
+    assert_eq!(isp.read(0x700, MemAccessSize::U32).unwrap(), 1);
+    isp.write(0x700, MemAccessSize::U16, 0x1234).unwrap();
+    assert_eq!(isp.read(0x700, MemAccessSize::U32).unwrap(), 0x1234);
+}
+
+#[test]
+fn media_classes_reject_unknown_config_fields() {
+    for class in [
+        rhetsim_io_k230_media::csi_class().unwrap(),
+        rhetsim_io_k230_media::isp_class().unwrap(),
+        rhetsim_io_k230_media::vse_class().unwrap(),
+        rhetsim_io_k230_media::dsi_class().unwrap(),
+    ] {
+        assert!(class
+            .validate_config_value(&serde_json::json!({"base": 0x1000}))
+            .is_ok());
+        assert!(class
+            .validate_config_value(&serde_json::json!({"bass": 0x1000}))
+            .is_err());
+    }
 }
 
 #[test]

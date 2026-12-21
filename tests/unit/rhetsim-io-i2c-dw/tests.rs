@@ -97,3 +97,46 @@ fn data_cmd_write_does_not_drain_the_rx_fifo() {
     assert_eq!(read(&i2c, IC_DATA_CMD), 0x56);
     assert_eq!(read(&i2c, IC_DATA_CMD), 0x47);
 }
+
+#[test]
+fn disabled_controller_ignores_data_commands() {
+    let i2c = controller(0x36);
+    write(&i2c, IC_TAR, 0x36);
+    write(&i2c, IC_DATA_CMD, 0x30);
+    write(&i2c, IC_DATA_CMD, 0x0A);
+    write(&i2c, IC_DATA_CMD, DATA_CMD_READ | DATA_CMD_STOP);
+    assert_eq!(read(&i2c, IC_STATUS) & STATUS_RFNE, 0);
+    assert_eq!(read(&i2c, IC_RAW_INTR_STAT) & RAW_STOP_DET, 0);
+    assert_eq!(read(&i2c, IC_DATA_CMD), 0);
+    // Enabling afterwards executes transfers normally.
+    write(&i2c, IC_ENABLE, 1);
+    write(&i2c, IC_TAR, 0x36);
+    write(&i2c, IC_DATA_CMD, 0x30);
+    write(&i2c, IC_DATA_CMD, 0x0A);
+    write(&i2c, IC_DATA_CMD, DATA_CMD_READ | DATA_CMD_STOP);
+    assert_eq!(read(&i2c, IC_DATA_CMD), 0x56);
+}
+
+#[test]
+fn class_typed_config_rejects_unknown_keys_and_devices() {
+    let class = i2c_class().unwrap();
+    assert!(class
+        .validate_config_value(&serde_json::json!({
+            "base": 0x9140_5000u64,
+            "devices": [{"address": 0x36, "model": "ov5647", "stream_unit": "isp0"}]
+        }))
+        .is_ok());
+    assert!(class
+        .validate_config_value(&serde_json::json!({"bass": 0x9140_5000u64}))
+        .is_err());
+    assert!(class
+        .validate_config_value(&serde_json::json!({
+            "devices": [{"address": 0x80, "model": "ov5647"}]
+        }))
+        .is_err());
+    assert!(class
+        .validate_config_value(&serde_json::json!({
+            "devices": [{"address": 0x36, "model": "unknown"}]
+        }))
+        .is_err());
+}

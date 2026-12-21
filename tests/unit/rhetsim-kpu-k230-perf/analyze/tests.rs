@@ -264,6 +264,73 @@ fn pdp_maxpool_replay_counts_elements_and_store_traffic() {
 }
 
 #[test]
+fn pdp_channel_count_scales_work_counters() {
+    let bytes = program(&[
+        ("ADDI", &[("rd", 1), ("rs", 0), ("imm", 1)]),
+        ("ADDI", &[("rd", 2), ("rs", 0), ("imm", 2)]),
+        ("ADDI", &[("rd", 3), ("rs", 0), ("imm", 2)]),
+        ("ADDI", &[("rd", 5), ("rs", 0), ("imm", 2)]),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 5), ("rh", 2), ("rw", 3), ("rss", 1)],
+        ),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 1), ("rh", 1), ("rw", 1), ("rss", 2)],
+        ),
+        ("PU_PDP0_W_CONF", &[("kernel_h", 2), ("kernel_w", 2)]),
+        ("PU_PDP0_MODE_CONF", &[("mode", 2)]),
+        ("PU_PDP0_FETCHIF_CONF1", &[("stride_w", 2), ("stride_h", 2)]),
+        ("PU_PDP0_FETCHIF_CONF3", &[("rshape", 1)]),
+        ("PU_PDP0_FETCHIF_CONF4", &[("sspad", 0)]),
+        ("PU_PDP0_OF_CONF", &[("rshape_d", 2)]),
+        (
+            "ACT0_COMPUTE",
+            &[("channel", 1), ("target", 1), ("dest_datatype", 0)],
+        ),
+        ("PU_PDP0_COMPUTE", &[("tcu_id", 0)]),
+        ("END", &[("rs", 0)]),
+    ]);
+    let replay = replay_job(0, &bytes, &table(), 0x100, 0x1000, 64).expect("replay");
+    assert_eq!(replay.work.pdp_elements, 8, "2 channels x 4 taps");
+    assert_eq!(replay.work.act0_elements, 2);
+
+    let bytes = program(&[
+        ("ADDI", &[("rd", 1), ("rs", 0), ("imm", 1)]),
+        ("ADDI", &[("rd", 2), ("rs", 0), ("imm", 2)]),
+        ("ADDI", &[("rd", 3), ("rs", 0), ("imm", 2)]),
+        ("ADDI", &[("rd", 5), ("rs", 0), ("imm", 2)]),
+        ("ADDI", &[("rd", 6), ("rs", 0), ("imm", 4)]),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 5), ("rh", 2), ("rw", 3), ("rss", 1)],
+        ),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 1), ("rh", 1), ("rw", 1), ("rss", 2)],
+        ),
+        (
+            "DM_LOAD_W_CONF",
+            &[("kernel_h", 2), ("kernel_w", 2), ("rstride_oc", 6)],
+        ),
+        ("PU_PDP0_W_CONF", &[("kernel_h", 2), ("kernel_w", 2)]),
+        ("PU_PDP0_MODE_CONF", &[("mode", 0)]),
+        ("PU_PDP0_FETCHIF_CONF1", &[("stride_w", 2), ("stride_h", 2)]),
+        ("PU_PDP0_FETCHIF_CONF3", &[("rshape", 1)]),
+        ("PU_PDP0_OF_CONF", &[("rshape_d", 2)]),
+        (
+            "ACT0_COMPUTE",
+            &[("channel", 1), ("target", 1), ("dest_datatype", 0)],
+        ),
+        ("PU_PDP0_COMPUTE", &[("tcu_id", 0)]),
+        ("END", &[("rs", 0)]),
+    ]);
+    let replay = replay_job(0, &bytes, &table(), 0x100, 0x1000, 64).expect("replay");
+    assert_eq!(replay.work.macs, 8, "2 channels x 4 taps");
+    assert_eq!(replay.work.pdp_elements, 0);
+}
+
+#[test]
 fn pdp_depthwise_replay_counts_macs_and_weight_reads() {
     let bytes = program(&[
         ("ADDI", &[("rd", 1), ("rs", 0), ("imm", 1)]),

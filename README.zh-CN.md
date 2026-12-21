@@ -388,7 +388,7 @@ rhetsim/
 ├── tests/                   # 单元/集成测试与 fixtures（rhetsim-tests）
 ├── platforms/               # 参考平台（cpu/device）
 ├── templates/               # 组件与插件作者模板
-├── tools/                   # 测试前端、KPU VM runner 与调试接口（rhetsim-test、rhetsim-kpu-vm-run、rhetsim-dbg）
+├── tools/                   # 测试前端与 KPU VM runner（rhetsim-test、rhetsim-kpu-vm-run）
 └── docs/                    # 技术文档
 ```
 

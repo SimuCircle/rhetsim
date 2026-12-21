@@ -723,13 +723,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhetsim-dbg"
-version = "0.1.0"
-dependencies = [
- "rhetsim-core",
-]
-
-[[package]]
 name = "rhetsim-disk-image"
 version = "0.1.0"
 dependencies = [
@@ -852,6 +845,7 @@ name = "rhetsim-io-i2c-dw"
 version = "0.1.0"
 dependencies = [
  "rhetsim-kit",
+ "serde",
  "tracing",
 ]
 
@@ -860,6 +854,7 @@ name = "rhetsim-io-k230-media"
 version = "0.1.0"
 dependencies = [
  "rhetsim-kit",
+ "serde",
  "tracing",
 ]
 
@@ -868,6 +863,7 @@ name = "rhetsim-io-mailbox"
 version = "0.1.0"
 dependencies = [
  "rhetsim-kit",
+ "serde",
 ]
 
 [[package]]
@@ -875,6 +871,7 @@ name = "rhetsim-io-rng"
 version = "0.1.0"
 dependencies = [
  "rhetsim-kit",
+ "serde",
 ]
 
 [[package]]
@@ -1064,6 +1061,7 @@ name = "rhetsim-misc-k230"
 version = "0.1.0"
 dependencies = [
  "rhetsim-kit",
+ "serde",
 ]
 
 [[package]]
@@ -1071,6 +1069,7 @@ name = "rhetsim-misc-sifive-test"
 version = "0.1.0"
 dependencies = [
  "rhetsim-kit",
+ "serde",
 ]
 
 [[package]]
@@ -1206,7 +1205,6 @@ dependencies = [
  "rhetsim-cpu-mock",
  "rhetsim-cpu-riscv",
  "rhetsim-cpu-x86",
- "rhetsim-dbg",
  "rhetsim-disk-image",
  "rhetsim-dpu-sapphire",
  "rhetsim-dtb",

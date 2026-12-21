@@ -304,18 +304,30 @@ impl MemTarget for Mailbox {
     }
 }
 
+/// Typed manifest configuration for the K230 mailbox.
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+pub struct MailboxConfig {
+    /// Legacy address hint; the memory map owns placement.
+    #[serde(default)]
+    pub base: Option<u64>,
+}
+
 /// Component class metadata and factory for the K230 mailbox.
 pub fn mailbox_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-mailbox", ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
         .unit_caps::<Mailbox>()
         .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
+        .fidelities(&[rhetsim_kit::backend::timing::FidelityLevel::Functional])
+        .models(&[rhetsim_kit::class::ModelDesc::new(
+            "functional",
+            rhetsim_kit::backend::timing::FidelityLevel::Functional,
+        )])
+        .config::<MailboxConfig>()
         .unit_factory(|ctx| {
-            let base = ctx
-                .config
-                .get("base")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0x9110_4000);
+            let config = ctx.config::<MailboxConfig>()?;
+            let base = config.base.unwrap_or(0x9110_4000);
             Ok(Box::new(Mailbox::new(ctx.id.as_str(), base)))
         })
         .build()

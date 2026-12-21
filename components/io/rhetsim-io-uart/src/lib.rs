@@ -99,6 +99,9 @@ pub struct Uart {
     wake_hook: Mutex<Option<WakeHook>>,
     console: AtomicBool,
     lsr: AtomicU8,
+    /// 16550 THRE interrupt latch: set when THR is empty and cleared by an
+    /// IIR read, then re-armed when a byte is written to THR.
+    thre_pending: AtomicBool,
     /// Register stride shift: 0 for byte-spaced 16550, 2 for the
     /// DesignWare APB UART's 32-bit-spaced register file (reg-shift=2).
     shift: u32,
@@ -122,6 +125,7 @@ impl Uart {
             wake_hook: Mutex::new(None),
             console: AtomicBool::new(false),
             lsr: AtomicU8::new(LSR_RESET),
+            thre_pending: AtomicBool::new(true),
             shift,
         }
     }
@@ -220,7 +224,7 @@ impl Uart {
         if ier & IER_RDI != 0 && self.has_input() {
             return true;
         }
-        if ier & IER_THRI != 0 && lsr & LSR_THRE != 0 {
+        if ier & IER_THRI != 0 && lsr & LSR_THRE != 0 && self.thre_pending.load(Ordering::Relaxed) {
             return true;
         }
         // Modem status interrupts are not modeled.
@@ -235,7 +239,10 @@ impl Uart {
             IIR_LSR
         } else if ier & IER_RDI != 0 && self.has_input() {
             IIR_RDA
-        } else if ier & IER_THRI != 0 && lsr & LSR_THRE != 0 {
+        } else if ier & IER_THRI != 0
+            && lsr & LSR_THRE != 0
+            && self.thre_pending.load(Ordering::Relaxed)
+        {
             IIR_THRE
         } else {
             IIR_NONE
@@ -307,6 +314,7 @@ impl Uart {
         self.input.lock_or_recover().clear();
         self.bank.lock_or_recover().reset();
         self.lsr.store(LSR_RESET, Ordering::Relaxed);
+        self.thre_pending.store(true, Ordering::Relaxed);
         self.update_irq();
     }
 }
@@ -433,7 +441,14 @@ impl MemTarget for Uart {
             }
             IER if dlab => Ok(u64::from(self.bank_read(DLM_INDEX))),
             IER => Ok(u64::from(self.bank_read(IER_INDEX))),
-            IIR => Ok(self.iir_value() as u64),
+            IIR => {
+                let value = self.iir_value();
+                if value == IIR_THRE {
+                    self.thre_pending.store(false, Ordering::Relaxed);
+                    self.update_irq();
+                }
+                Ok(u64::from(value))
+            }
             LCR => Ok(u64::from(self.bank_read(LCR_INDEX))),
             MCR => Ok(u64::from(self.bank_read(MCR_INDEX))),
             LSR => {
@@ -490,6 +505,10 @@ impl MemTarget for Uart {
                 } else {
                     self.output.lock_or_recover().push(v);
                 }
+                // The model transmits immediately, so THR is empty again and
+                // the THRE interrupt condition is re-armed.
+                self.thre_pending.store(true, Ordering::Relaxed);
+                self.update_irq();
             }
             IER if dlab => {
                 self.bank_write(DLM_INDEX, v);

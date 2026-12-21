@@ -28,3 +28,27 @@ fn reset_clears_readback_state() {
     Unit::reset(&mut regs).unwrap();
     assert_eq!(regs.read(0, MemAccessSize::U32).unwrap(), 0);
 }
+
+#[test]
+fn misc_k230_classes_use_typed_configs() {
+    for (class, good, bad) in [
+        (
+            rhetsim_misc_k230::gpio_class().unwrap(),
+            serde_json::json!({"base": 0x9140_B000u64}),
+            serde_json::json!({"bass": 0x9140_B000u64}),
+        ),
+        (
+            rhetsim_misc_k230::sysctl_class().unwrap(),
+            serde_json::json!({"base": 0x9110_0000u64}),
+            serde_json::json!({"bass": 0x9110_0000u64}),
+        ),
+        (
+            rhetsim_misc_k230::regs_class().unwrap(),
+            serde_json::json!({"base": 0, "size": 0x1000, "readback": true}),
+            serde_json::json!({"size": 0}),
+        ),
+    ] {
+        assert!(class.validate_config_value(&good).is_ok());
+        assert!(class.validate_config_value(&bad).is_err());
+    }
+}

@@ -27,6 +27,7 @@
 
 use crate::work_counters::Ai2dWorkCounters;
 use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::mem::MemAccessKind;
 use rhetsim_kit::security::SecurityWorld;
 
 /// Result of one successfully executed AI2D job.
@@ -253,6 +254,63 @@ pub(crate) fn plan_tile(cfg: &TileConfig) -> TilePlan {
         top_rows,
         bottom_rows,
     }
+}
+
+/// Validate every DMA range one tile would access without moving data.
+///
+/// The performance model uses this to report the same unsupported/DMA fault
+/// status as the functional model while keeping its count-only contract.
+pub fn validate_dma(
+    words: &[u32; 36],
+    bus: &MemBus,
+    initiator: u32,
+    world: SecurityWorld,
+) -> Result<(), &'static str> {
+    let cfg = decode(words)?;
+    let plan = plan_tile(&cfg);
+    let check = |addr: u64, len: usize, kind: MemAccessKind, reason: &'static str| {
+        bus.validate_bytes(addr, len, kind, initiator, world)
+            .map_err(|_| reason)
+    };
+    for ch in 0..cfg.channels {
+        let src_base = u64::from(cfg.src[ch]);
+        let dst_base = u64::from(cfg.dst[ch]);
+        for v in 0..cfg.tile_h {
+            let cy = plan.cy0 + v;
+            let sy = (cy as f64 + 0.5) * cfg.scale_y - 0.5;
+            let y0f = sy.floor();
+            let y0 = clamp_index(y0f as i64, cfg.src_h);
+            let y1 = clamp_index(y0f as i64 + 1, cfg.src_h);
+            check(
+                src_base + (y0 * cfg.src_w + plan.x_min) as u64,
+                plan.span,
+                MemAccessKind::Read,
+                "source read",
+            )?;
+            check(
+                src_base + (y1 * cfg.src_w + plan.x_min) as u64,
+                plan.span,
+                MemAccessKind::Read,
+                "source read",
+            )?;
+            let at = dst_base + ((plan.content_y + v) * cfg.dst_w + plan.content_x) as u64;
+            check(at, cfg.tile_w, MemAccessKind::Write, "destination write")?;
+        }
+        if plan.top_rows > 0 {
+            for y in 0..plan.top_rows {
+                let at = dst_base + (y * cfg.dst_w + plan.content_x) as u64;
+                check(at, cfg.tile_w, MemAccessKind::Write, "pad write")?;
+            }
+        }
+        if plan.bottom_rows > 0 {
+            for offset in 0..plan.bottom_rows {
+                let y = plan.content_y + cfg.tile_h + offset;
+                let at = dst_base + (y * cfg.dst_w + plan.content_x) as u64;
+                check(at, cfg.tile_w, MemAccessKind::Write, "pad write")?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Execute one AI2D tile from the register window words.

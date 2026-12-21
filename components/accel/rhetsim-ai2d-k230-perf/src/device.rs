@@ -23,6 +23,7 @@
 use crate::prepare::{prepare, Ai2dWorkCounters};
 use crate::timing::Ai2dTiming;
 use rhetsim_ai2d_k230_model_api::metrics::AI2D_METRICS;
+use rhetsim_ai2d_k230_model_api::validate_dma;
 use rhetsim_ai2d_k230_model_api::{
     INTR_EXCEPTION, INTR_OK, MMIO_SIZE, REG_CALC_ENABLE_WORD, REG_INTR_CLEAR, REG_INTR_NUM,
 };
@@ -34,6 +35,7 @@ use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::metrics::{sample as sample_metric, MetricDesc, MetricSample, MetricsSource};
 use rhetsim_kit::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::RwLockExt;
 use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use rhetsim_kit::Clock;
@@ -187,6 +189,7 @@ pub struct Ai2dPerf {
     base: u64,
     bus: RwLock<Option<Arc<MemBus>>>,
     initiator: u32,
+    world: SecurityWorld,
     state: RwLock<PerfState>,
     irq_line: Option<IrqLine>,
     /// Platform time source.
@@ -274,6 +277,7 @@ impl Ai2dPerf {
             base,
             bus: RwLock::new(bus),
             initiator: 3,
+            world: SecurityWorld::Normal,
             state: RwLock::new(PerfState::default()),
             irq_line: None,
             clock,
@@ -437,6 +441,12 @@ impl Ai2dPerf {
                 return;
             }
         };
+        if let Some(bus) = self.bus.read_or_recover().clone() {
+            if let Err(reason) = validate_dma(&words, &bus, self.initiator, self.world) {
+                self.fail_job(state, reason);
+                return;
+            }
+        }
         let queued = QueuedJob {
             work: job.work,
             duration_ns: self.timing.account(&job.work).duration_ns,
@@ -471,6 +481,7 @@ impl Unit for Ai2dPerf {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
+        self.world = ctx.world;
         if self.bus.read_or_recover().is_none() {
             *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }

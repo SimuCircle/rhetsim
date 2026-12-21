@@ -68,3 +68,14 @@ fn reads_as_zero() {
     assert_eq!(test.read(0, MemAccessSize::U32).unwrap(), 0);
     assert_eq!(test.size(), SIFIVE_TEST_SIZE);
 }
+
+#[test]
+fn class_typed_config_rejects_unknown_fields() {
+    let class = sifive_test_class().unwrap();
+    assert!(class
+        .validate_config_value(&serde_json::json!({"base": 0x100000}))
+        .is_ok());
+    assert!(class
+        .validate_config_value(&serde_json::json!({"bass": 0x100000}))
+        .is_err());
+}

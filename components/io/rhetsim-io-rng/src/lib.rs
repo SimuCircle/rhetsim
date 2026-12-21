@@ -95,18 +95,30 @@ impl MemTarget for Rng {
     }
 }
 
+/// Typed manifest configuration for the K230 TRNG.
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+pub struct RngConfig {
+    /// Legacy address hint; the memory map owns placement.
+    #[serde(default)]
+    pub base: Option<u64>,
+}
+
 /// Component class metadata and factory for the K230 TRNG.
 pub fn rng_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-rng", ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
         .unit_caps::<Rng>()
         .roles(&[ComponentRole::MmioDevice])
+        .fidelities(&[rhetsim_kit::backend::timing::FidelityLevel::Functional])
+        .models(&[rhetsim_kit::class::ModelDesc::new(
+            "functional",
+            rhetsim_kit::backend::timing::FidelityLevel::Functional,
+        )])
+        .config::<RngConfig>()
         .unit_factory(|ctx| {
-            let base = ctx
-                .config
-                .get("base")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0x9121_3000);
+            let config = ctx.config::<RngConfig>()?;
+            let base = config.base.unwrap_or(0x9121_3000);
             Ok(Box::new(Rng::new(ctx.id.as_str(), base)))
         })
         .build()

@@ -115,6 +115,28 @@ fn uart_irq_line_thre() {
 }
 
 #[test]
+fn thre_interrupt_clears_on_iir_read_and_rearms_on_thr_write() {
+    let uart = Uart::new("uart0");
+    let sink = Arc::new(MockSink::new());
+    uart.set_irq_line(IrqLine::new(sink.clone(), 10));
+
+    uart.write(IER, MemAccessSize::U8, IER_THRI as u64).unwrap();
+    assert!(sink.asserted.load(Ordering::Relaxed));
+    assert_eq!(uart.read(IIR, MemAccessSize::U8).unwrap(), IIR_THRE as u64);
+    assert!(
+        !sink.asserted.load(Ordering::Relaxed),
+        "reading IIR must clear the THRE interrupt"
+    );
+    assert_eq!(uart.read(IIR, MemAccessSize::U8).unwrap(), IIR_NONE as u64);
+
+    // Writing THR re-arms the THRE interrupt once the byte is sent.
+    uart.write(THR, MemAccessSize::U8, b'x' as u64).unwrap();
+    assert!(sink.asserted.load(Ordering::Relaxed));
+    assert_eq!(uart.read(IIR, MemAccessSize::U8).unwrap(), IIR_THRE as u64);
+    assert!(!sink.asserted.load(Ordering::Relaxed));
+}
+
+#[test]
 fn uart_wake_hook_fires_on_irq_change() {
     use std::sync::atomic::AtomicUsize;
 

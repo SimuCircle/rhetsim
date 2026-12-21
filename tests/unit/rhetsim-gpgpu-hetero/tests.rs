@@ -392,3 +392,18 @@ fn snapshot_reports_not_supported() {
         Err(RhetError::NotSupported(_))
     ));
 }
+
+#[test]
+fn unknown_accel_opcode_is_rejected() {
+    let mut gpu = Gpgpu::new("gpu0", 0x1000);
+    gpu.ctrl()
+        .write(0x08, MemAccessSize::U32, 0xDEADu64)
+        .unwrap();
+    gpu.ctrl().write(0x00, MemAccessSize::U32, 1).unwrap();
+    let error = gpu.exec(100).expect_err("unknown opcode must fail");
+    assert!(matches!(error, RhetError::NotSupported(_)), "{error:?}");
+    assert_eq!(
+        gpu.ctrl().read(0x04, MemAccessSize::U32).unwrap(),
+        cmd_proc::STATUS_IDLE as u64
+    );
+}

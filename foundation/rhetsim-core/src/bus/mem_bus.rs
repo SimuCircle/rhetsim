@@ -461,6 +461,37 @@ impl MemBus {
         Ok(())
     }
 
+    /// Validate a byte-range access as `initiator_id` in `world` without
+    /// touching the target.
+    ///
+    /// Uses the same mapping/security chunking rules as [`Self::read_bytes`]
+    /// and [`Self::write_bytes`], so models that account DMA analytically can
+    /// match the functional access contract (including read-only mappings and
+    /// unmapped holes) without reading or writing guest memory.
+    pub fn validate_bytes(
+        &self,
+        addr: u64,
+        len: usize,
+        kind: MemAccessKind,
+        initiator_id: u32,
+        world: SecurityWorld,
+    ) -> RhetResult<()> {
+        let mut done = 0usize;
+        while done < len {
+            let cur = addr
+                .checked_add(done as u64)
+                .ok_or(RhetError::AddressNotMapped(addr))?;
+            let mapping = self.find(cur, initiator_id)?;
+            self.check_access(cur, MemAccessSize::U8, kind, initiator_id)?;
+            self.check_security(cur, initiator_id, world)?;
+            let room = usize::try_from(mapping.base + mapping.size - cur)
+                .map_err(|_| RhetError::AddressNotMapped(cur))?;
+            let chunk = room.min(len - done);
+            done += chunk;
+        }
+        Ok(())
+    }
+
     /// 以指定发起者身份原子读取地址
     pub fn atomic_load(
         &self,

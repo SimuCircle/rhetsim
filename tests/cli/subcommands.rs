@@ -865,18 +865,3 @@ fn env_flag_parsing_treats_false_like_values_as_disabled() {
         assert!(support::parse_env_flag(value), "{value:?}");
     }
 }
-
-#[test]
-fn debug_tool_rejects_unsupported_arguments() {
-    let bin = support::build_workspace_bin("rhetsim-dbg", "rhetsim-dbg");
-    let help = Command::new(&bin).output().expect("run rhetsim-dbg");
-    assert_eq!(help.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&help.stderr).contains("rhetsim-dbg"));
-
-    let bad = Command::new(&bin)
-        .arg("--bogus")
-        .output()
-        .expect("run rhetsim-dbg");
-    assert_eq!(bad.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&bad.stderr).contains("unsupported argument"));
-}

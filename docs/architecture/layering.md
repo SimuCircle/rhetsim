@@ -41,9 +41,8 @@ rhetsim/
   （`rhetsim-tcg`、`rhetsim-cpu-riscv`、`rhetsim-cpu-arm`）与 inline
   `#[cfg(test)]` 单元测试（如 `rhetsim-core::capability`、
   `rhetsim-hotplug::ready`）。生产构建不启用测试模块或 test hooks。
-- **tools**：测试/CI 前端（`rhetsim-test`）、KPU VM 运行工具
-  （`rhetsim-kpu-vm-run`）与保留的交互调试接口（`rhetsim-dbg`，目前只有
-  帮助输出与 `DebugSession` 基础能力）。
+- **tools**：测试/CI 前端（`rhetsim-test`）与 KPU VM 运行工具
+  （`rhetsim-kpu-vm-run`）。
 - **platforms**：声明式 TOML 数据，不是 Rust crate。
 
 ## 2. 依赖规则
@@ -355,8 +354,7 @@ entry/
   不依赖具体组件。
 - 未来 monitor/GDB 前端也放 entry。
 - `tools/rhetsim-test` 是测试/CI 前端，共享 `rhetsim-control` 与
-  frontend 库；`tools/rhetsim-dbg` 是保留的交互调试客户端接口，当前只输出
-  帮助并包含 `DebugSession` 基础能力，尚未接入 QMP/运行会话。
+  frontend 库；独立交互调试器未交付，`DebugBackend` 契约保留在 core。
 
 ## 7. tests
 

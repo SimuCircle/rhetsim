@@ -5,7 +5,7 @@ use super::regs::{IRQ_DONE, IRQ_ERROR, IRQ_QUEUE_EMPTY, STATUS_BUSY, STATUS_ERRO
 use crate::desc::{completion, opcode, Descriptor, DESCRIPTOR_SIZE};
 use crate::timing::NpuTiming;
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::RhetResult;
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
@@ -377,12 +377,16 @@ impl Unit for Npu {
     fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         self.world = ctx.world;
         if self.dma.read_or_recover().is_none() {
-            let port_client = self
-                .dma_port
-                .as_deref()
-                .and_then(|port| DmaPortClient::from_ctx(ctx, port));
-            let transport = match port_client {
-                Some(client) => Some(NpuDma::Port(client)),
+            let transport = match self.dma_port.as_deref() {
+                Some(port) => {
+                    let client = DmaPortClient::from_ctx(ctx, port).ok_or_else(|| {
+                        RhetError::InvalidConfig(format!(
+                            "NPU '{}' declares dma_port '{}' but realize context exposes no DMA ports boundary",
+                            self.id, port
+                        ))
+                    })?;
+                    Some(NpuDma::Port(client))
+                }
                 None => DmaClient::from_ctx(ctx, 0).map(NpuDma::Local),
             };
             *self.dma.write_or_recover() = transport;

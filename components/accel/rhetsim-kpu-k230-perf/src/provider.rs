@@ -12,6 +12,15 @@ use rhetsim_kit::{
 use rhetsim_kpu_k230_model_api::{KpuConfig, KIND, KPU_METRICS};
 use std::sync::Arc;
 
+/// Map the selected model fidelity onto the scheduler timing kind.
+fn timing_kind_for(level: FidelityLevel) -> TimingKind {
+    match level {
+        FidelityLevel::Functional => TimingKind::Untimed,
+        FidelityLevel::Analytical | FidelityLevel::Loose => TimingKind::Loose,
+        FidelityLevel::Approximate | FidelityLevel::CycleAccurate => TimingKind::CycleAccurate,
+    }
+}
+
 fn build_kpu_perf(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> RhetResult<Box<dyn Unit>> {
     let config = ctx.config::<KpuConfig>()?;
     let base = config.base.unwrap_or(0x8040_0000);
@@ -30,7 +39,7 @@ fn build_kpu_perf(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> RhetResu
         timing,
         ctx.clock(),
         100,
-        TimingKind::Loose,
+        timing_kind_for(level),
     );
     kpu.set_initiator(initiator);
     kpu.set_trace(ctx.trace("rhetsim-kpu-k230"));
@@ -86,4 +95,30 @@ pub fn kpu_model_provider() -> Result<ModelProvider, ComponentError> {
         kind: KIND,
         entries,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timing_kind_tracks_fidelity() {
+        assert_eq!(
+            timing_kind_for(FidelityLevel::Functional),
+            TimingKind::Untimed
+        );
+        assert_eq!(
+            timing_kind_for(FidelityLevel::Analytical),
+            TimingKind::Loose
+        );
+        assert_eq!(timing_kind_for(FidelityLevel::Loose), TimingKind::Loose);
+        assert_eq!(
+            timing_kind_for(FidelityLevel::Approximate),
+            TimingKind::CycleAccurate
+        );
+        assert_eq!(
+            timing_kind_for(FidelityLevel::CycleAccurate),
+            TimingKind::CycleAccurate
+        );
+    }
 }

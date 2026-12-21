@@ -281,9 +281,10 @@ impl GpgpuCtrl {
 
     fn exec_accel(&self, opcode: u32, args: [u64; 4]) -> RhetResult<u64> {
         match opcode {
+            OP_NOP => Ok(0),
             OP_VECTOR_ADD => self.exec_vector_op(true, args[0], args[1], args[2], args[3]),
             OP_VECTOR_MUL => self.exec_vector_op(false, args[0], args[1], args[2], args[3]),
-            _ => Ok(0),
+            _ => Err(RhetError::NotSupported("unknown gpgpu accel opcode")),
         }
     }
 

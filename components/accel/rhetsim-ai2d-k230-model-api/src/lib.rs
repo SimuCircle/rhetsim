@@ -9,7 +9,7 @@ pub mod job;
 pub mod metrics;
 pub mod work_counters;
 
-pub use job::{decode, execute, Outcome, TileConfig};
+pub use job::{decode, execute, validate_dma, Outcome, TileConfig};
 pub use work_counters::{measure, Ai2dWorkCounters};
 
 /// Canonical manifest kind of the AI2D component class.

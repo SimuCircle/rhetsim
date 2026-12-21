@@ -13,6 +13,15 @@ use rhetsim_kit::{
 };
 use std::sync::Arc;
 
+/// Map the selected model fidelity onto the scheduler timing kind.
+fn timing_kind_for(level: FidelityLevel) -> TimingKind {
+    match level {
+        FidelityLevel::Functional => TimingKind::Untimed,
+        FidelityLevel::Analytical | FidelityLevel::Loose => TimingKind::Loose,
+        FidelityLevel::Approximate | FidelityLevel::CycleAccurate => TimingKind::CycleAccurate,
+    }
+}
+
 fn build_ai2d_perf(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> RhetResult<Box<dyn Unit>> {
     let config = ctx.config::<Ai2dConfig>()?;
     let base = config.base.unwrap_or(0x8040_0C00);
@@ -31,7 +40,7 @@ fn build_ai2d_perf(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> RhetRes
         timing,
         ctx.clock(),
         100,
-        TimingKind::Loose,
+        timing_kind_for(level),
     );
     ai2d.set_initiator(initiator);
     ai2d.set_trace(ctx.trace("rhetsim-k230-ai2d"));
@@ -87,4 +96,30 @@ pub fn ai2d_model_provider() -> Result<ModelProvider, ComponentError> {
         kind: KIND,
         entries,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timing_kind_tracks_fidelity() {
+        assert_eq!(
+            timing_kind_for(FidelityLevel::Functional),
+            TimingKind::Untimed
+        );
+        assert_eq!(
+            timing_kind_for(FidelityLevel::Analytical),
+            TimingKind::Loose
+        );
+        assert_eq!(timing_kind_for(FidelityLevel::Loose), TimingKind::Loose);
+        assert_eq!(
+            timing_kind_for(FidelityLevel::Approximate),
+            TimingKind::CycleAccurate
+        );
+        assert_eq!(
+            timing_kind_for(FidelityLevel::CycleAccurate),
+            TimingKind::CycleAccurate
+        );
+    }
 }

@@ -1361,24 +1361,26 @@ impl<'a> Replay<'a> {
             .saturating_add(store_bytes)
             .saturating_add(u64::from(c) * 14);
         self.work.l2_write_bytes = self.work.l2_write_bytes.saturating_add(store_bytes);
-        for oh in 0..h_out {
-            for ow in 0..w_out {
-                for kh in 0..cfg.kernel_h {
-                    let ih = (oh.saturating_mul(cfg.stride_h).saturating_add(kh)) as i64
-                        - i64::from(cfg.pad_top);
-                    if ih < 0 || ih >= i64::from(h_in) {
-                        continue;
-                    }
-                    for kw in 0..cfg.kernel_w {
-                        let iw = (ow.saturating_mul(cfg.stride_w).saturating_add(kw)) as i64
-                            - i64::from(cfg.pad_left);
-                        if iw < 0 || iw >= i64::from(w_in) {
+        for _oc in 0..c {
+            for oh in 0..h_out {
+                for ow in 0..w_out {
+                    for kh in 0..cfg.kernel_h {
+                        let ih = (oh.saturating_mul(cfg.stride_h).saturating_add(kh)) as i64
+                            - i64::from(cfg.pad_top);
+                        if ih < 0 || ih >= i64::from(h_in) {
                             continue;
                         }
-                        if cfg.mode == 2 {
-                            self.work.pdp_elements = self.work.pdp_elements.saturating_add(1);
-                        } else {
-                            self.work.macs = self.work.macs.saturating_add(1);
+                        for kw in 0..cfg.kernel_w {
+                            let iw = (ow.saturating_mul(cfg.stride_w).saturating_add(kw)) as i64
+                                - i64::from(cfg.pad_left);
+                            if iw < 0 || iw >= i64::from(w_in) {
+                                continue;
+                            }
+                            if cfg.mode == 2 {
+                                self.work.pdp_elements = self.work.pdp_elements.saturating_add(1);
+                            } else {
+                                self.work.macs = self.work.macs.saturating_add(1);
+                            }
                         }
                     }
                 }

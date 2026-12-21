@@ -34,3 +34,27 @@ fn timer_conformance() {
         .run()
         .assert_ok();
 }
+
+#[test]
+fn reset_restores_the_configured_period() {
+    use component_timer::{timer_regs, Timer};
+    use rhetsim_kit::prelude::{Clock, MemTarget, Trace, Unit};
+
+    let mut timer = Timer::new("timer0", 1234, Clock::manual(), Trace::new("test"));
+    timer
+        .write(timer_regs::PERIOD, MemAccessSize::U32, 9999)
+        .unwrap();
+    assert_eq!(
+        timer
+            .read(timer_regs::PERIOD, MemAccessSize::U32)
+            .unwrap(),
+        9999
+    );
+    Unit::reset(&mut timer).unwrap();
+    assert_eq!(
+        timer
+            .read(timer_regs::PERIOD, MemAccessSize::U32)
+            .unwrap(),
+        1234
+    );
+}

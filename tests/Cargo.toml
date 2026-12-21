@@ -76,7 +76,6 @@ rhetsim-io-sdhci = { path = "../components/storage/rhetsim-io-sdhci" }
 rhetsim-virtio-blk = { path = "../components/storage/rhetsim-virtio-blk" }
 rhetsim-builtin = { path = "../entry/rhetsim-builtin" }
 rhetsim-cli = { path = "../entry/rhetsim-cli" }
-rhetsim-dbg = { path = "../tools/rhetsim-dbg" }
 rhetsim-test = { path = "../tools/rhetsim-test" }
 
 [target.'cfg(target_arch = "x86_64")'.dev-dependencies]
@@ -1180,10 +1179,6 @@ path = "unit/rhetsim-cli/built_platform/tests.rs"
 [[test]]
 name = "unit-rhetsim-cli-options-tests"
 path = "unit/rhetsim-cli/options/tests.rs"
-
-[[test]]
-name = "unit-rhetsim-dbg-debugger-tests"
-path = "unit/rhetsim-dbg/debugger/tests.rs"
 
 [[test]]
 name = "components-guest_harden"

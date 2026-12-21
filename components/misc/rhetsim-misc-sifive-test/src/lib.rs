@@ -165,6 +165,15 @@ unit_capabilities! {
     }
 }
 
+/// Typed manifest configuration for the SiFive test finisher.
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+pub struct SifiveTestConfig {
+    /// Legacy address hint; the memory map owns placement.
+    #[serde(default)]
+    pub base: Option<u64>,
+}
+
 /// Component class metadata and factory for the SiFive test finisher.
 pub fn sifive_test_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-misc-sifive-test", ComponentCategory::Misc)
@@ -183,8 +192,15 @@ pub fn sifive_test_class() -> Result<ComponentClass, ComponentError> {
             ComponentRole::SystemDescriber,
             ComponentRole::ShutdownSink,
         ])
+        .fidelities(&[rhetsim_kit::backend::timing::FidelityLevel::Functional])
+        .models(&[rhetsim_kit::class::ModelDesc::new(
+            "functional",
+            rhetsim_kit::backend::timing::FidelityLevel::Functional,
+        )])
+        .config::<SifiveTestConfig>()
         .system_describer(system_desc::describer)
         .unit_factory(|ctx| {
+            let _config = ctx.config::<SifiveTestConfig>()?;
             Ok(Box::new(SiFiveTestUnit::new(
                 ctx.id.as_str(),
                 Arc::new(SiFiveTest::new()),
