@@ -1,23 +1,24 @@
 # Tests
 
-Test bodies primarily live under this package (`rhetsim-tests`) and reference
-the source crates through their public API. Small inline `#[cfg(test)]` unit
-tests (for example `rhetsim-core::capability`, `rhetsim-hotplug::ready`) and
-crate-local `tests/` seam-contract tests (`rhetsim-tcg`, `rhetsim-cpu-riscv`,
-`rhetsim-cpu-arm`) are allowed; production builds must not enable test modules
-or expose test hooks.
+All workspace test bodies live under this package (`rhetsim-tests`) and
+reference the source crates through their public API. Seam-contract tests for
+`rhetsim-tcg`, `rhetsim-cpu-riscv` and `rhetsim-cpu-arm` also live here.
+Workspace crates do not keep crate-local `tests/` directories or inline
+`#[cfg(test)]` test modules; production builds must not enable test modules or
+expose test hooks. Standalone author templates under `templates/` keep their
+own self-tests.
 
 ```text
 tests/
 ├── Cargo.toml          # rhetsim-tests；autotests = false，显式 [[test]]
-├── unit/               # unit tests moved out of crates (<package>/<module>/<tests>.rs)
+├── unit/               # unit/seam-contract tests moved out of crates (<package>/<module>/<tests>.rs)
 ├── support/            # shared helpers (repo root, CLI/test binary locator)
 ├── fixtures/           # mock CPU, hotplug and plugin-timer fixtures
 ├── manifest/           # manifest/expander/validator/realizer/domain/boundary tests
 ├── runtime/            # platform/runtime/boot/CPU/device tests
 ├── fdt/                # device-tree tests
 ├── cli/                # CLI/control-plane/hotplug/IP end-to-end tests
-├── components/         # component/ISA/conformance tests
+├── components/         # component/ISA/conformance/seam-contract tests
 ├── ip/                 # IP package/library/session tests
 └── plugin/             # plugin ABI/loader/static-dynamic parity tests
 ```

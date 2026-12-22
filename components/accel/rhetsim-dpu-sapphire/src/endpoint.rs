@@ -215,7 +215,7 @@ fn build_endpoint_functions(
 /// mandatory whenever a platform translation is configured, regardless of the
 /// negotiated `VIRTIO_F_ACCESS_PLATFORM` bit; device-writable descriptors use
 /// write permission and all others use read permission.
-fn translate_chain(
+pub fn translate_chain(
     chain: &[VirtioDesc],
     translation: Option<&(Arc<dyn rhetsim_kit::iommu::IommuProgram>, u32)>,
 ) -> RhetResult<Vec<crate::VirtioChainDesc>> {
@@ -322,94 +322,5 @@ impl VirtioBackend for InnerVirtioBlk {
 
     fn stats(&self) -> Option<rhetsim_virtio_api::BackendStats> {
         self.fallback.stats()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rhetsim_kit::iommu::{DomainId, IommuPerms, IommuProgram, TranslationState};
-
-    fn chain() -> Vec<VirtioDesc> {
-        vec![
-            VirtioDesc {
-                addr: 0x1000,
-                len: 16,
-                flags: 0,
-            },
-            VirtioDesc {
-                addr: 0x1100,
-                len: 8,
-                flags: VIRTQ_DESC_F_WRITE,
-            },
-        ]
-    }
-
-    fn map(
-        state: &TranslationState,
-        domain: DomainId,
-        start: u64,
-        end: u64,
-        phys: u64,
-        read: bool,
-        write: bool,
-    ) {
-        IommuProgram::map(state, domain, start, end, phys, IommuPerms { read, write }).unwrap();
-    }
-
-    #[test]
-    fn translate_chain_is_mandatory_and_direction_aware() {
-        let state = Arc::new(TranslationState::new());
-        state.attach(7, DomainId(1)).unwrap();
-        // Write-only mapping: the read descriptor must fail.
-        map(&state, DomainId(1), 0x1000, 0x2000, 0x8000, false, true);
-        let program: Arc<dyn IommuProgram> = state.clone();
-        let translation = (program, 7);
-        let error = translate_chain(&chain(), Some(&translation)).unwrap_err();
-        assert!(
-            matches!(error, RhetError::PermissionDenied(_)),
-            "read descriptor on write-only mapping must fail: {error:?}"
-        );
-
-        // Read+write mapping translates both descriptors and keeps flags.
-        map(&state, DomainId(2), 0x1000, 0x2000, 0xa000, true, true);
-        state.attach(7, DomainId(2)).unwrap();
-        let translated = translate_chain(&chain(), Some(&translation)).unwrap();
-        assert_eq!(translated[0].addr, 0xa000);
-        assert_eq!(translated[1].addr, 0xa100);
-        assert_eq!(translated[1].flags, u32::from(VIRTQ_DESC_F_WRITE));
-
-        // Without translation the helper keeps identity addresses.
-        let identity = translate_chain(&chain(), None).unwrap();
-        assert_eq!(identity[0].addr, 0x1000);
-        assert_eq!(identity[1].addr, 0x1100);
-    }
-
-    #[test]
-    fn translate_chain_requires_write_permission_for_writable_descriptor() {
-        let state = Arc::new(TranslationState::new());
-        state.attach(3, DomainId(2)).unwrap();
-        map(&state, DomainId(2), 0x4000, 0x5000, 0x9000, true, false);
-        let program: Arc<dyn IommuProgram> = state;
-        let translation = (program, 3);
-        let descs = vec![
-            VirtioDesc {
-                addr: 0x4000,
-                len: 8,
-                flags: 0,
-            },
-            VirtioDesc {
-                addr: 0x4010,
-                len: 8,
-                flags: VIRTQ_DESC_F_WRITE,
-            },
-        ];
-        let error = translate_chain(&descs, Some(&translation)).unwrap_err();
-        assert!(
-            matches!(error, RhetError::PermissionDenied(_)),
-            "writable descriptor on read-only mapping must fail: {error:?}"
-        );
-        let read_only = translate_chain(&descs[..1], Some(&translation)).unwrap();
-        assert_eq!(read_only[0].addr, 0x9000);
     }
 }

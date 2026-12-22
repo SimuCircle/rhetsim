@@ -818,3 +818,160 @@ fn pci_flr_and_status_zero_reset_all_device_selects() {
     assert_eq!(dev.common_read_byte(0x14), 0);
     assert_eq!(dev.common_read_byte(0x16), 0);
 }
+
+#[test]
+fn slot_detach_clears_asserted_intx_before_dropping_sender() {
+    use rhetsim_kit::bus::irq_bus::IrqRouter;
+    use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+    use rhetsim_kit::rhetsim_core::irq::IrqSink;
+    use rhetsim_kit::rhetsim_core::mem::{MemAttrs, MemTarget};
+    use rhetsim_kit::rhetsim_core::registry::UnitRegistry;
+    use rhetsim_kit::sync::MutexExt;
+    use rhetsim_kit::unit::{SlotBinding, SlotEndpointCapability, UnitPowerState};
+
+    struct SlotDetachBackend;
+
+    impl VirtioBackend for SlotDetachBackend {
+        fn device_type(&self) -> u16 {
+            2
+        }
+        fn class_code(&self) -> u32 {
+            0x0001_0000
+        }
+        fn features(&self) -> u64 {
+            VIRTIO_F_VERSION_1
+        }
+        fn num_queues(&self) -> u16 {
+            1
+        }
+        fn config_read(&self, _offset: u64) -> u8 {
+            0
+        }
+        fn handle(
+            &mut self,
+            _queue: u16,
+            _chain: &[VirtioDesc],
+            _mem: &dyn GuestMem,
+        ) -> RhetResult<Option<u32>> {
+            Ok(Some(0))
+        }
+        fn reset(&mut self) {}
+    }
+
+    #[derive(Default)]
+    struct SinkLog {
+        events: Mutex<Vec<(u32, bool)>>,
+    }
+
+    impl IrqSink for SinkLog {
+        fn raise(&self, irq_num: u32) -> RhetResult<()> {
+            self.events.lock_or_recover().push((irq_num, true));
+            Ok(())
+        }
+
+        fn lower(&self, irq_num: u32) -> RhetResult<()> {
+            self.events.lock_or_recover().push((irq_num, false));
+            Ok(())
+        }
+
+        fn irq_count(&self) -> u32 {
+            64
+        }
+    }
+
+    let ram = Arc::new(rhetsim_mem_dram::Dram::new("slot-ram", 0x4000));
+    let mut desc = Vec::with_capacity(16);
+    desc.extend_from_slice(&0x400u64.to_le_bytes());
+    desc.extend_from_slice(&16u32.to_le_bytes());
+    desc.extend_from_slice(&0u16.to_le_bytes());
+    desc.extend_from_slice(&0u16.to_le_bytes());
+    ram.write_bytes(0x100, &desc).unwrap();
+    ram.write_bytes(0x200, &[0u8; 8]).unwrap();
+    ram.write_bytes(0x202, &1u16.to_le_bytes()).unwrap();
+    ram.write_bytes(0x204, &0u16.to_le_bytes()).unwrap();
+    ram.write_bytes(0x300, &[0u8; 8]).unwrap();
+
+    let mut bus = MemBus::new("test-mem");
+    let target: Arc<dyn MemTarget> = ram;
+    bus.map(target, 0, MemAttrs::rw(), None).expect("map ram");
+    let mem_bus = Arc::new(bus);
+
+    let mut host = PciHost::with_ecam_base(0x3000_0000);
+    let sink = Arc::new(SinkLog::default());
+    host.set_endpoint_irq_sink(Arc::clone(&sink) as Arc<dyn IrqSink>);
+    let bdf = (1, 0, 0);
+    host.declare_slot(bdf, Some((0x4000_0000, 0x4000)), true)
+        .expect("declare slot");
+    let binding = SlotBinding {
+        bdf: Some(bdf),
+        intx: Some(32),
+        window: Some((0x4000_0000, 0x4000)),
+        guest_requests: true,
+    };
+    let registry = UnitRegistry::new();
+    let mut router = IrqRouter::new();
+    let mut ctx = RealizeCtx {
+        mem_bus: Some(mem_bus),
+        hart_id: None,
+        dma_ports: None,
+        translation_domains: None,
+        irq_domains: None,
+        irq_router: &mut router,
+        registry: &registry,
+        shared_providers: &[],
+        shared_timers: &[],
+        world: SecurityWorld::Normal,
+    };
+    let mut unit: Box<dyn Unit> = Box::new(VirtioPciUnit::new(
+        "dev0",
+        "rhetsim-io-virtio-blk-pci",
+        "ignored-in-slot-mode",
+        Box::new(SlotDetachBackend),
+    ));
+    unit.capability_mut::<SlotEndpointCapability>()
+        .expect("slot endpoint capability")
+        .prepare_slot(&binding)
+        .expect("prepare slot");
+    unit.realize(&mut ctx).expect("slot realize");
+    unit.capability_mut::<SlotEndpointCapability>()
+        .expect("slot endpoint capability")
+        .attach(&mut host, &binding)
+        .expect("slot attach");
+    unit.set_power(UnitPowerState::On).expect("unit power on");
+    unit.capability_mut::<SlotEndpointCapability>()
+        .expect("slot endpoint capability")
+        .set_power(&mut host, &binding, true)
+        .expect("slot power on");
+
+    let endpoint = 0x3000_0000 + (1 << 20);
+    assert!(host.ecam_write(endpoint + 0x10, &0x4000_0000u32.to_le_bytes()));
+    assert!(host.ecam_write(endpoint + 0x14, &0u32.to_le_bytes()));
+    assert!(host.ecam_write(endpoint + 0x04, &0x0002u16.to_le_bytes()));
+    let bar = 0x4000_0000;
+    assert!(host.mmio_write(bar + 0x16, &0u16.to_le_bytes()));
+    assert!(host.mmio_write(bar + 0x18, &8u16.to_le_bytes()));
+    assert!(host.mmio_write(bar + 0x20, &0x100u64.to_le_bytes()));
+    assert!(host.mmio_write(bar + 0x28, &0x200u64.to_le_bytes()));
+    assert!(host.mmio_write(bar + 0x30, &0x300u64.to_le_bytes()));
+    assert!(host.mmio_write(bar + 0x1c, &[1]));
+    assert!(host.mmio_write(bar + 0x08, &[1, 0, 0, 0]));
+    assert!(host.mmio_write(bar + 0x0c, &[1, 0, 0, 0]));
+    assert!(host.mmio_write(bar + 0x14, &[0x0f]));
+    assert!(host.mmio_write(bar + 0x1000, &0u16.to_le_bytes()));
+    assert_eq!(&*sink.events.lock_or_recover(), &[(32, true)]);
+
+    unit.capability_mut::<SlotEndpointCapability>()
+        .expect("slot endpoint capability")
+        .detach(&mut host, &binding)
+        .expect("slot detach");
+    assert_eq!(
+        &*sink.events.lock_or_recover(),
+        &[(32, true), (32, false)],
+        "detach must deassert INTx before the deferred sender is dropped"
+    );
+    unit.capability_mut::<SlotEndpointCapability>()
+        .expect("slot endpoint capability")
+        .detach(&mut host, &binding)
+        .expect("second slot detach");
+    assert_eq!(&*sink.events.lock_or_recover(), &[(32, true), (32, false)]);
+}

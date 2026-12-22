@@ -113,6 +113,27 @@ impl KvmCpu {
         Ok(u32::from_le_bytes(bytes))
     }
 
+    /// Read a vCPU's KVM MP state (debug helper).
+    pub fn vcpu_mp_state(&self, index: usize) -> RhetResult<u32> {
+        let vcpu = self
+            .vcpus
+            .get(index)
+            .ok_or_else(|| RhetError::Internal(format!("x86 vCPU{index} is missing")))?;
+        vcpu.get_mp_state()
+            .map(|state| state.mp_state)
+            .map_err(|e| kvm_err("get vCPU MP state", e))
+    }
+
+    /// Set a vCPU's KVM MP state (debug helper).
+    pub fn set_vcpu_mp_state(&mut self, index: usize, state: u32) -> RhetResult<()> {
+        let vcpu = self
+            .vcpus
+            .get(index)
+            .ok_or_else(|| RhetError::Internal(format!("x86 vCPU{index} is missing")))?;
+        vcpu.set_mp_state(kvm_mp_state { mp_state: state })
+            .map_err(|e| kvm_err("set vCPU MP state", e))
+    }
+
     /// Current guest RFLAGS (debug helper).
     pub fn rflags(&self) -> RhetResult<u64> {
         self.bsp()?
@@ -424,42 +445,5 @@ impl KvmCpu {
         self.console_filter = ConsoleFilter::new();
         self.host.reset_shared();
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use kvm_bindings::KVM_MP_STATE_RUNNABLE;
-
-    #[test]
-    fn smp_reset_returns_all_aps_to_wait_for_sipi() {
-        if !KvmCpu::available() {
-            return;
-        }
-        let mut cpu =
-            KvmCpu::new_with_irqchip_smp("cpu0", 16 * 1024 * 1024, CpuMode::Protected32, 2)
-                .expect("create 2-vCPU VM");
-        cpu.vcpus[1]
-            .set_mp_state(kvm_mp_state {
-                mp_state: KVM_MP_STATE_RUNNABLE,
-            })
-            .expect("make AP runnable");
-        cpu.reset_hart().expect("reset SMP VM");
-        assert_eq!(
-            cpu.vcpus[1].get_mp_state().expect("AP mp state").mp_state,
-            KVM_MP_STATE_INIT_RECEIVED
-        );
-    }
-
-    #[test]
-    fn missing_bsp_is_a_controlled_error() {
-        if !KvmCpu::available() {
-            return;
-        }
-        let mut cpu = KvmCpu::new("cpu0", 16 * 1024 * 1024).expect("create KVM CPU");
-        cpu.vcpus.clear();
-        assert!(matches!(cpu.rflags(), Err(RhetError::Internal(_))));
-        assert!(matches!(cpu.reset_hart(), Err(RhetError::Internal(_))));
     }
 }

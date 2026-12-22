@@ -28,7 +28,7 @@ pub use class::{
 };
 pub use device::RiscvSocDevice;
 pub(crate) use device::State;
-pub use endpoint::DpuEndpointUnit;
+pub use endpoint::{translate_chain, DpuEndpointUnit};
 pub use memory::DpuMemory;
 pub use options::{RiscvSocOptions, VfNetConfig};
 pub use regs::{

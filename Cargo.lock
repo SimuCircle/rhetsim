@@ -673,9 +673,7 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "goblin",
- "rhetsim-core",
  "rhetsim-kit",
- "rhetsim-mem-dram",
  "rhetsim-tcg",
  "serde",
  "serde_json",
@@ -696,9 +694,7 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "goblin",
- "object",
  "rhetsim-kit",
- "rhetsim-mem-dram",
  "rhetsim-riscv-isa",
  "rhetsim-tcg",
  "serde",
@@ -1189,7 +1185,10 @@ dependencies = [
 name = "rhetsim-tests"
 version = "0.1.0"
 dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
  "flate2",
+ "kvm-bindings",
  "object",
  "rhetsim-acpi",
  "rhetsim-ai2d-k230-model-api",
@@ -1245,6 +1244,7 @@ dependencies = [
  "rhetsim-realizer",
  "rhetsim-riscv-isa",
  "rhetsim-runtime",
+ "rhetsim-tcg",
  "rhetsim-test",
  "rhetsim-virtio",
  "rhetsim-virtio-api",

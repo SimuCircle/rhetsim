@@ -70,3 +70,35 @@ fn wake_latch_does_not_kick_after_worker_acknowledges() {
     assert!(latch.is_requested());
     assert!(!latch.needs_kick());
 }
+
+#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+#[test]
+fn smp_reset_returns_all_aps_to_wait_for_sipi() {
+    use kvm_bindings::{KVM_MP_STATE_INIT_RECEIVED, KVM_MP_STATE_RUNNABLE};
+    use rhetsim_cpu_x86::kvm::{CpuMode, KvmCpu};
+    use rhetsim_kit::unit::Unit;
+
+    if !KvmCpu::available() {
+        return;
+    }
+    let mut cpu = KvmCpu::new_with_irqchip_smp("cpu0", 16 * 1024 * 1024, CpuMode::Protected32, 2)
+        .expect("create 2-vCPU VM");
+    cpu.set_vcpu_mp_state(1, KVM_MP_STATE_RUNNABLE)
+        .expect("make AP runnable");
+    Unit::reset(&mut cpu).expect("reset SMP VM");
+    assert_eq!(
+        cpu.vcpu_mp_state(1).expect("AP mp state"),
+        KVM_MP_STATE_INIT_RECEIVED
+    );
+}
+
+#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+#[test]
+fn invalid_vcpu_count_is_a_controlled_error() {
+    use rhetsim_cpu_x86::kvm::{CpuMode, KvmCpu};
+
+    let error = KvmCpu::new_with_irqchip_smp("cpu0", 16 * 1024 * 1024, CpuMode::Protected32, 0)
+        .err()
+        .expect("zero vCPUs must be rejected");
+    assert!(matches!(error, RhetError::InvalidConfig(_)), "{error}");
+}

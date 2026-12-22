@@ -11,6 +11,9 @@ kvm = []
 
 [dev-dependencies]
 flate2 = { workspace = true }
+cranelift-codegen = "0.138"
+cranelift-frontend = "0.138"
+rhetsim-tcg = { workspace = true }
 rhetsim-core = { path = "../foundation/rhetsim-core", features = ["serde"] }
 rhetsim-kit = { path = "../foundation/rhetsim-kit" }
 rhetsim-component-conformance = { path = "../simulator/rhetsim-component-conformance" }
@@ -80,6 +83,7 @@ rhetsim-test = { path = "../tools/rhetsim-test" }
 
 [target.'cfg(target_arch = "x86_64")'.dev-dependencies]
 rhetsim-cpu-x86 = { path = "../components/cpu/rhetsim-cpu-x86", features = ["kvm"] }
+kvm-bindings = { workspace = true }
 
 [[test]]
 name = "cli-cli_ux"
@@ -181,13 +185,21 @@ path = "components/cpu-arm/arm_boot.rs"
 name = "components-cpu-arm-conformance"
 path = "components/cpu-arm/conformance.rs"
 
+[[test]]
+name = "components-cpu-arm-tcg_contract"
+path = "components/cpu-arm/tcg_contract.rs"
 
 [[test]]
 name = "components-cpu-riscv-cross_page"
 path = "components/cpu-riscv/cross_page.rs"
+
 [[test]]
 name = "components-cpu-riscv-conformance"
 path = "components/cpu-riscv/conformance.rs"
+
+[[test]]
+name = "components-cpu-riscv-tcg_contract"
+path = "components/cpu-riscv/tcg_contract.rs"
 
 [[test]]
 name = "components-cpu-riscv-isa_compliance"
@@ -497,8 +509,20 @@ name = "runtime-vertical_slice"
 path = "runtime/vertical_slice.rs"
 
 [[test]]
+name = "unit-rhetsim-tcg-engine_cache-tests"
+path = "unit/rhetsim-tcg/engine_cache/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-tcg-host_backend-tests"
+path = "unit/rhetsim-tcg/host_backend/tests.rs"
+
+[[test]]
 name = "unit-rhetsim-fdt-tests"
 path = "unit/rhetsim-fdt/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-capability-tests"
+path = "unit/rhetsim-core/capability/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-core-checker-tests"
@@ -725,6 +749,10 @@ name = "unit-rhetsim-hotplug-tests"
 path = "unit/rhetsim-hotplug/tests.rs"
 
 [[test]]
+name = "unit-rhetsim-hotplug-ready-tests"
+path = "unit/rhetsim-hotplug/ready/tests.rs"
+
+[[test]]
 name = "unit-rhetsim-ip-tests"
 path = "unit/rhetsim-ip/tests.rs"
 
@@ -849,6 +877,10 @@ name = "unit-rhetsim-ai2d-k230-perf-device-tests"
 path = "unit/rhetsim-ai2d-k230-perf/device/tests.rs"
 
 [[test]]
+name = "unit-rhetsim-ai2d-k230-perf-provider-tests"
+path = "unit/rhetsim-ai2d-k230-perf/provider/tests.rs"
+
+[[test]]
 name = "unit-rhetsim-ai2d-k230-perf-report-tests"
 path = "unit/rhetsim-ai2d-k230-perf/report/tests.rs"
 
@@ -867,6 +899,10 @@ path = "unit/rhetsim-kpu-k230-perf/analyze/tests.rs"
 [[test]]
 name = "unit-rhetsim-kpu-k230-perf-device-tests"
 path = "unit/rhetsim-kpu-k230-perf/device/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kpu-k230-perf-provider-tests"
+path = "unit/rhetsim-kpu-k230-perf/provider/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-kpu-k230-perf-report-tests"
