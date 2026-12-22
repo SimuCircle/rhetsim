@@ -594,4 +594,12 @@ impl DmaPortLookup for DmaPortRegistry {
         port.set_stream(stream);
         Ok(())
     }
+
+    fn has_port(&self, port: &str) -> bool {
+        self.ports.contains_key(port)
+    }
+
+    fn has_ports(&self) -> bool {
+        !self.ports.is_empty()
+    }
 }

@@ -193,6 +193,9 @@ host API 与 IP package。本节不重复维护 ABI 细节；早期 ABI v0.1 草
   `replayable = false`，只保证 canonical 控制/拓扑事件与不变量检查；
 - 插件加载/卸载、实例 add/del 都是**拓扑事件**，写入统一时间线，可 replay；
 - IP 必须声明它触碰的能力（MMIO/IRQ/DMA/时间/外部 IO），checker 据此归因；
+  DMA 能力同时要求 class 声明 `DMA_INITIATOR` 角色，运行时按
+  [`component-kit-abi.md`](component-kit-abi.md) §10 绑定 `<unit-id>.dma`
+  boundary port，存在翻译/DMA 边界但无匹配 port 时 fail-closed；
 - 每个 IP 必须通过 Component Kit conformance 的自动用例（metadata、models、
   config、realize、reset、unrealize、fidelity 切换、多实例）；MMIO/IRQ/DMA
   与错误路径由组件作者在仓库测试中通过 `.case(...)` / `.cross_model(...)`

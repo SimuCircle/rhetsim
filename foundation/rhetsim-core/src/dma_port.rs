@@ -93,6 +93,20 @@ pub trait DmaPortLookup: Send + Sync {
     fn dma_set_stream(&self, _port: &str, _stream: u32) -> Result<(), DmaFault> {
         Err(DmaFault::NotSupported)
     }
+
+    /// Whether a DMA port registered under `port` exists.
+    ///
+    /// Implementations without registry introspection keep the default
+    /// `false`; callers must treat `false` as fail-closed when deciding
+    /// whether a unit can bind a boundary DMA port.
+    fn has_port(&self, _port: &str) -> bool {
+        false
+    }
+
+    /// Whether this lookup owns any registered DMA port.
+    fn has_ports(&self) -> bool {
+        false
+    }
 }
 
 /// `GuestMem` view over a boundary-owned DMA port.

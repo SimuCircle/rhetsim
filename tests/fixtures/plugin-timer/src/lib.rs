@@ -13,7 +13,7 @@ use rhetsim_plugin::{
 };
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Timer control register offset.
 pub const TIMER_CTRL: u64 = 0x00;
@@ -163,9 +163,11 @@ fn parse_config_value(value: &serde_json::Value) -> PluginResult<TimerConfig> {
 
 // ── Static Component API wrapper ───────────────────────────────────────
 
+use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::prelude::*;
+use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;
 use rhetsim_kit::rhetsim_core::irq::IrqKind;
-use rhetsim_kit::{ComponentClass, ProfileDescriptor};
+use rhetsim_kit::{ComponentClass, ProfileDescriptor, Trace};
 
 struct StaticTimerUnit {
     id: UnitId,
@@ -300,6 +302,192 @@ pub fn static_timer_class() -> Result<ComponentClass, rhetsim_kit::ComponentErro
                 model: Mutex::new(TimerModel::new(config.period_ns)),
                 clock: ctx.clock(),
                 irq: IrqOutput::default(),
+            }))
+        })
+        .build()
+}
+
+// ── Static DMA wrapper (parity with the dynamic DMA fixture) ────────────
+
+#[derive(Debug, Clone, Copy, Default)]
+struct StaticDmaState {
+    src: u64,
+    dst: u64,
+    len: u32,
+    status: u32,
+}
+
+struct StaticDmaUnit {
+    id: UnitId,
+    state: Mutex<StaticDmaState>,
+    dma_mem: Option<DmaPortGuestMem>,
+    trace: Trace,
+}
+
+impl StaticDmaUnit {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, StaticDmaState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn run_copy(&self) {
+        let (src, dst, len) = {
+            let state = self.lock_state();
+            (state.src, state.dst, state.len)
+        };
+        let result = match self.dma_mem.as_ref() {
+            Some(memory) => memory
+                .read_guest(src, len as usize)
+                .and_then(|data| memory.write_guest(dst, &data)),
+            None => Err(RhetError::InvalidState(
+                "DMA is not available (no DMA memory bound to this unit)".to_string(),
+            )),
+        };
+        let mut state = self.lock_state();
+        match result {
+            Ok(()) => {
+                state.status = 1;
+                self.trace.event("dma", "copy completed");
+            }
+            Err(error) => {
+                state.status = 3;
+                self.trace.event("dma", format!("copy failed: {error}"));
+            }
+        }
+    }
+}
+
+impl Unit for StaticDmaUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        DMA_KIND
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
+        let dma_mem = if ctx
+            .dma_ports
+            .as_ref()
+            .is_some_and(|lookup| lookup.has_ports())
+            || ctx
+                .translation_domains
+                .as_ref()
+                .is_some_and(|lookup| lookup.has_translation_domains())
+        {
+            let port_id = format!("{}.dma", self.id);
+            let lookup = ctx
+                .dma_ports
+                .as_ref()
+                .filter(|lookup| lookup.has_port(&port_id))
+                .ok_or_else(|| {
+                    RhetError::InvalidConfig(format!(
+                        "unit '{}' (kind '{}'): DMA_INITIATOR requires boundary DMA port '{}' when the platform declares DMA ports or translation domains",
+                        self.id, DMA_KIND, port_id
+                    ))
+                })?;
+            Some(DmaPortGuestMem::new(Arc::clone(lookup), port_id, ctx.world))
+        } else {
+            ctx.mem_bus
+                .clone()
+                .map(|bus| DmaPortGuestMem::from_mem_bus(bus, ctx.world))
+        };
+        self.dma_mem = dma_mem;
+        Ok(())
+    }
+
+    fn reset(&mut self) -> RhetResult<()> {
+        *self.lock_state() = StaticDmaState::default();
+        Ok(())
+    }
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    StaticDmaUnit {
+        mem_target: |this| {
+            Some(this)
+        },
+    }
+}
+
+impl MemTarget for StaticDmaUnit {
+    fn target_id(&self) -> u32 {
+        0x444d_4153
+    }
+
+    fn base(&self) -> u64 {
+        0
+    }
+
+    fn size(&self) -> u64 {
+        0x100
+    }
+
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
+        let state = self.lock_state();
+        let value = match offset {
+            DMA_SRC => state.src,
+            DMA_DST => state.dst,
+            DMA_LEN => u64::from(state.len),
+            DMA_STATUS => u64::from(state.status),
+            DMA_GO => 0,
+            _ => 0,
+        };
+        let size = size_bytes(size)?;
+        mask_value(value, size).map_err(RhetError::InvalidConfig)
+    }
+
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
+        let size = size_bytes(size)?;
+        let value = mask_value(value, size).map_err(RhetError::InvalidConfig)?;
+        let execute = offset == DMA_GO && value & 1 != 0;
+        {
+            let mut state = self.lock_state();
+            match offset {
+                DMA_SRC => state.src = value,
+                DMA_DST => state.dst = value,
+                DMA_LEN => {
+                    if value > 65_536 {
+                        return Err(RhetError::InvalidConfig("DMA length too large".into()));
+                    }
+                    state.len = value as u32;
+                }
+                _ => {}
+            }
+        }
+        if execute {
+            self.run_copy();
+        }
+        Ok(())
+    }
+}
+
+/// Build the static Component API class mirroring the dynamic DMA fixture.
+pub fn static_dma_class() -> Result<ComponentClass, rhetsim_kit::ComponentError> {
+    ComponentClass::builder(DMA_KIND, ComponentCategory::Io)
+        .version(env!("CARGO_PKG_VERSION"))
+        .explicit_caps(UnitCaps::ADDRESSABLE)
+        .roles(&[ComponentRole::MmioDevice, ComponentRole::DmaInitiator])
+        .fidelities(&[FidelityLevel::Functional])
+        .models(&[ModelDesc::new("functional", FidelityLevel::Functional)])
+        .config_validator(|value| {
+            if value.is_null() {
+                return Ok(());
+            }
+            match value.as_object() {
+                Some(object) if object.is_empty() => Ok(()),
+                Some(_) => Err("DMA fixture config has no fields".to_string()),
+                None => Err("config must be a JSON object".to_string()),
+            }
+        })
+        .unit_factory(|ctx| {
+            Ok(Box::new(StaticDmaUnit {
+                id: ctx.id.clone(),
+                state: Mutex::new(StaticDmaState::default()),
+                dma_mem: None,
+                trace: ctx.trace(DMA_KIND),
             }))
         })
         .build()

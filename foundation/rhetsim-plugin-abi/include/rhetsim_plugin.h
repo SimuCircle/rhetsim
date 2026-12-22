@@ -121,6 +121,10 @@ typedef struct RhHostUnitV1 {
     void *userdata;
     uint64_t (*now_ns)(void *userdata);
     void (*trace_emit)(void *userdata, RhStr category, RhStr message);
+    /* DMA callbacks require class role RH_ROLE_DMA_INITIATOR. The host binds a
+     * boundary DmaPort named "<qualified-unit-id>.dma" when present; if any DMA
+     * port or translation domain exists without a matching port, realize fails
+     * closed. Identity MemBus fallback is allowed only without such boundaries. */
     int32_t (*dma_read)(void *userdata, uint64_t addr, uint8_t *buf, size_t len, RhErrorV1 *err);
     int32_t (*dma_write)(void *userdata, uint64_t addr, const uint8_t *data, size_t len, RhErrorV1 *err);
     int32_t (*irq_set)(void *userdata, uint32_t line, uint32_t level, RhErrorV1 *err);

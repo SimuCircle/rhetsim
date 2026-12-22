@@ -460,6 +460,11 @@ pub trait IommuProgram: Send + Sync {
 pub trait TranslationDomainLookup: Send + Sync {
     /// Programming handle for the TranslationDomain boundary `id`.
     fn translation_domain(&self, id: &str) -> Option<Arc<dyn IommuProgram>>;
+
+    /// Whether any TranslationDomain boundary is registered.
+    fn has_translation_domains(&self) -> bool {
+        false
+    }
 }
 
 /// Stream attachment table over the core [`Iommu`], owned by a

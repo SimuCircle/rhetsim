@@ -205,6 +205,7 @@ pub(super) fn convert_class(
     })?;
     let category = parse_category(desc.category).map_err(|error| invalid(display, error))?;
     let roles = parse_roles(desc.roles).map_err(|error| invalid(display, error))?;
+    let dma_initiator = roles.contains(&ComponentRole::DmaInitiator);
     let caps = parse_caps(desc.caps).map_err(|error| invalid(display, error))?;
     let fidelities = parse_fidelities(desc.fidelities).map_err(|error| invalid(display, error))?;
     if desc.singleton > 1 {
@@ -288,6 +289,7 @@ pub(super) fn convert_class(
                 ops,
                 irq_for_factory.clone(),
                 caps,
+                dma_initiator,
                 Arc::clone(&library_for_factory),
             )
         });

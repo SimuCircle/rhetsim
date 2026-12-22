@@ -221,10 +221,15 @@ validator：
 ### Component Kit
 
 - 外部插件仍是受信任 native 代码（CK-SEC1），不是安全沙箱；
-- 插件通过 host API 访问 MemBus 时使用组件绑定 world（`HostEnv` 在
-  realize 时注入）；Normal-world 插件对 Secure/Realm mapping 的 DMA 被
-  MemBus 拒绝；组件级 initiator id 绑定为后续项（当前 host DMA 的
-  initiator 为 0）；
+- 动态插件 DMA 必须声明 `RH_ROLE_DMA_INITIATOR`；未声明的 class 调用 DMA
+  回调被 host 拒绝（`RH_ERR_NOT_SUPPORTED`）；
+- host 在 realize 时把插件 DMA 绑定到边界 DMA port `<qualified-unit-id>.dma`：
+  经 `DmaPortGuestMem` 执行翻译、stream/权限、QoS 与目标检查，并以组件
+  world 检查 MemBus；平台声明了 `DmaPort` 或 `TranslationDomain` 而 unit
+  没有匹配 port 时 realize fail-closed，禁止回退到裸 MemBus；
+- 仅当平台没有 boundary DMA/翻译域时才允许 identity 回退（域内 MemBus +
+  组件绑定 world）；此时 host DMA 的 initiator 仍为 0，Normal-world 插件
+  对 Secure/Realm mapping 的访问被 MemBus 拒绝；
 - `ip install/load` 是 dev 动作，与 guest world 模型无关。
 
 ### Control plane

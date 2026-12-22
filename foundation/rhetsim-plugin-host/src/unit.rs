@@ -3,6 +3,7 @@
 use super::error::{catch_panic, take_error};
 use super::host::{enter_error_context, HostEnv};
 use super::library::PluginLibrary;
+use rhetsim_core::dma_port::DmaPortGuestMem;
 use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::irq::{IrqKind, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
@@ -79,6 +80,7 @@ struct PluginUnit {
     env: Arc<HostEnv>,
     irq_descs: Vec<IrqSourceDesc>,
     caps: UnitCaps,
+    dma_initiator: bool,
     _library: Arc<PluginLibrary>,
 }
 
@@ -113,6 +115,7 @@ pub(super) fn create_plugin_unit(
     ops: UnitOps,
     irq_ports: Vec<String>,
     caps: UnitCaps,
+    dma_initiator: bool,
     library: Arc<PluginLibrary>,
 ) -> RhetResult<Box<dyn Unit>> {
     let clock = ctx.clock();
@@ -121,9 +124,9 @@ pub(super) fn create_plugin_unit(
         kind,
         ctx.id.as_str(),
         clock,
-        ctx.world,
         ctx.trace_sink.clone(),
         irq_descs.len(),
+        dma_initiator,
     );
     let config_json = if ctx.config.is_null() {
         "{}".to_string()
@@ -185,6 +188,7 @@ pub(super) fn create_plugin_unit(
         env,
         irq_descs,
         caps,
+        dma_initiator,
         _library: library,
     }))
 }
@@ -256,9 +260,38 @@ impl Unit for PluginUnit {
                 })?;
             irq_lines.push(Some(line));
         }
+        let dma_mem = if self.dma_initiator {
+            let port_id = format!("{}.dma", self.id);
+            if let Some(lookup) = ctx
+                .dma_ports
+                .as_ref()
+                .filter(|lookup| lookup.has_port(&port_id))
+            {
+                Some(DmaPortGuestMem::new(Arc::clone(lookup), port_id, ctx.world))
+            } else if ctx
+                .dma_ports
+                .as_ref()
+                .is_some_and(|lookup| lookup.has_ports())
+                || ctx
+                    .translation_domains
+                    .as_ref()
+                    .is_some_and(|lookup| lookup.has_translation_domains())
+            {
+                return Err(RhetError::InvalidConfig(format!(
+                    "unit '{}' (plugin kind '{}'): DMA_INITIATOR requires boundary DMA port '{}' when the platform declares DMA ports or translation domains",
+                    self.id, self.kind, port_id
+                )));
+            } else {
+                ctx.mem_bus
+                    .clone()
+                    .map(|bus| DmaPortGuestMem::from_mem_bus(bus, ctx.world))
+            }
+        } else {
+            None
+        };
         {
             let mut state = self.env.state.lock_or_recover();
-            state.mem_bus = ctx.mem_bus.clone();
+            state.dma_mem = dma_mem;
             state.irq_lines = irq_lines;
         }
         if let Some(realize) = self.ops.realize {

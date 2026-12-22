@@ -172,6 +172,15 @@ ABI v1 的 host API：
   当前 host 调用安装的 buffer 时才写入，伪造/任意指针只返回错误码；
 - 声明 IRQ_SOURCE 的插件在 realize 时要求所有 `irq_ports` 已连接；
   缺失连接 fail-closed，未连接 line 的 `irq_set` 返回 `RH_ERR_IRQ`；
+- DMA 回调只对声明 `RH_ROLE_DMA_INITIATOR` 的 class 开放；未声明的 class
+  调用 `dma_read`/`dma_write` 返回 `RH_ERR_NOT_SUPPORTED`；
+- DMA 绑定契约（v1）：host 在 realize 时按 `<qualified-unit-id>.dma` 查找
+  boundary `DmaPort`；命中时回调绑定到该 port 的 `DmaPortGuestMem`，地址为
+  port 的 IOVA/PA，完整应用 TranslationDomain、stream、权限、security
+  world 与 QoS；平台声明了任何 `DmaPort` 或 `TranslationDomain` 但该 unit
+  没有匹配 port 时 realize fail-closed；平台没有任何 boundary DMA/翻译域
+  时才允许 identity 回退（经域内 MemBus + 组件 world）。v1 不向插件暴露
+  TranslationDomain 编程句柄（IOMMU 设备本身由内置/后续 ABI 提供）；
 - config/schema：host 先按 class 在 `RhClassDescV1` 中声明的 schema 校验
   JSON，再把 config bytes 传给 `create`/`validate_config`。
 

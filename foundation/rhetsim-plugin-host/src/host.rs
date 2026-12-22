@@ -1,7 +1,8 @@
 //! Host environment and ABI callbacks exposed to plugins.
 
-use rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_core::dma_port::DmaPortGuestMem;
 use rhetsim_core::irq::IrqLine;
+use rhetsim_core::mem::GuestMem;
 use rhetsim_core::sync::MutexExt;
 use rhetsim_kit::Clock;
 use rhetsim_plugin_abi::*;
@@ -71,7 +72,7 @@ pub(super) unsafe extern "C" fn host_log(level: u32, message: RhStr) {
 }
 
 pub(super) struct HostState {
-    pub(super) mem_bus: Option<Arc<MemBus>>,
+    pub(super) dma_mem: Option<DmaPortGuestMem>,
     pub(super) irq_lines: Vec<Option<IrqLine>>,
 }
 
@@ -80,8 +81,9 @@ pub(super) struct HostEnv {
     kind: String,
     unit: String,
     clock: Clock,
-    /// Security world the host unit was realized in; enforced on DMA.
-    world: rhetsim_kit::security::SecurityWorld,
+    /// Whether the class declared `DMA_INITIATOR`; non-DMA classes are
+    /// rejected by the host DMA callbacks.
+    dma_initiator: bool,
     trace_sink: Option<Arc<dyn rhetsim_kit::TraceSink>>,
     pub(super) state: Mutex<HostState>,
 }
@@ -98,9 +100,9 @@ impl HostEnv {
         kind: &'static str,
         unit: &str,
         clock: Clock,
-        world: rhetsim_kit::security::SecurityWorld,
         trace_sink: Option<Arc<dyn rhetsim_kit::TraceSink>>,
         irq_ports: usize,
+        dma_initiator: bool,
     ) -> Arc<Self> {
         let mut env = Arc::new(Self {
             api: RhHostUnitV1 {
@@ -117,10 +119,10 @@ impl HostEnv {
             kind: kind.to_string(),
             unit: unit.to_string(),
             clock,
-            world,
+            dma_initiator,
             trace_sink,
             state: Mutex::new(HostState {
-                mem_bus: None,
+                dma_mem: None,
                 irq_lines: vec![None; irq_ports],
             }),
         });
@@ -227,6 +229,13 @@ unsafe extern "C" fn host_dma_read(
     let Some(env) = lookup_env(userdata) else {
         return set_error(error, RH_ERR_INVALID_ARG, "invalid host userdata");
     };
+    if !env.dma_initiator {
+        return set_error(
+            error,
+            RH_ERR_NOT_SUPPORTED,
+            "DMA is not available: class did not declare RH_ROLE_DMA_INITIATOR",
+        );
+    }
     if len > RH_MAX_DMA_BYTES {
         return set_error(
             error,
@@ -243,14 +252,14 @@ unsafe extern "C" fn host_dma_read(
     if addr.checked_add(len as u64).is_none() {
         return set_error(error, RH_ERR_ADDRESS, "DMA read address overflows");
     }
-    let Some(bus) = env.state.lock_or_recover().mem_bus.clone() else {
+    let Some(memory) = env.state.lock_or_recover().dma_mem.clone() else {
         return set_error(
             error,
             RH_ERR_DMA,
-            "DMA is not available (no memory bus bound to this unit)",
+            "DMA is not available (no DMA memory bound to this unit)",
         );
     };
-    match bus.read_bytes(addr, len, 0, env.world) {
+    match memory.read_guest(addr, len) {
         Ok(bytes) => {
             if bytes.len() < len {
                 return set_error(error, RH_ERR_DMA, "DMA read returned a short buffer");
@@ -279,6 +288,13 @@ unsafe extern "C" fn host_dma_write(
     let Some(env) = lookup_env(userdata) else {
         return set_error(error, RH_ERR_INVALID_ARG, "invalid host userdata");
     };
+    if !env.dma_initiator {
+        return set_error(
+            error,
+            RH_ERR_NOT_SUPPORTED,
+            "DMA is not available: class did not declare RH_ROLE_DMA_INITIATOR",
+        );
+    }
     if len > RH_MAX_DMA_BYTES {
         return set_error(
             error,
@@ -295,11 +311,11 @@ unsafe extern "C" fn host_dma_write(
     if addr.checked_add(len as u64).is_none() {
         return set_error(error, RH_ERR_ADDRESS, "DMA write address overflows");
     }
-    let Some(bus) = env.state.lock_or_recover().mem_bus.clone() else {
+    let Some(memory) = env.state.lock_or_recover().dma_mem.clone() else {
         return set_error(
             error,
             RH_ERR_DMA,
-            "DMA is not available (no memory bus bound to this unit)",
+            "DMA is not available (no DMA memory bound to this unit)",
         );
     };
     let bytes = if len == 0 {
@@ -309,7 +325,7 @@ unsafe extern "C" fn host_dma_write(
         // readable for `len` bytes per the host callback contract.
         unsafe { std::slice::from_raw_parts(data, len) }
     };
-    match bus.write_bytes(addr, bytes, 0, env.world) {
+    match memory.write_guest(addr, bytes) {
         Ok(()) => RH_OK,
         Err(failure) => set_error(error, RH_ERR_DMA, &failure.to_string()),
     }

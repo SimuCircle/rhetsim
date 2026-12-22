@@ -445,6 +445,12 @@ pub struct RhHostUnitV1 {
     /// Emit a trace event.
     pub trace_emit: unsafe extern "C" fn(userdata: *mut c_void, category: RhStr, message: RhStr),
     /// DMA read from guest memory into `buf`.
+    ///
+    /// Only classes declaring `RH_ROLE_DMA_INITIATOR` may use this callback.
+    /// The host binds the unit to boundary DMA port `<qualified-unit-id>.dma`
+    /// when present; platforms with DMA ports or translation domains fail
+    /// closed when that port is missing, and identity MemBus fallback is used
+    /// only when no such boundaries exist.
     pub dma_read: unsafe extern "C" fn(
         userdata: *mut c_void,
         addr: u64,
@@ -453,6 +459,8 @@ pub struct RhHostUnitV1 {
         err: *mut RhErrorV1,
     ) -> i32,
     /// DMA write from `data` to guest memory.
+    ///
+    /// Follows the same role and boundary-port binding rules as `dma_read`.
     pub dma_write: unsafe extern "C" fn(
         userdata: *mut c_void,
         addr: u64,

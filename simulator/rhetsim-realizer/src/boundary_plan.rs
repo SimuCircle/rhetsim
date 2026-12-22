@@ -65,6 +65,10 @@ impl TranslationDomainLookup for TranslationDomainRegistry {
             .get(id)
             .map(|state| Arc::clone(state) as Arc<dyn IommuProgram>)
     }
+
+    fn has_translation_domains(&self) -> bool {
+        !self.domains.is_empty()
+    }
 }
 
 /// Boundary-owned IrqDomain MSI routing handles keyed by boundary id.

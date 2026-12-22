@@ -3,10 +3,31 @@
 #[path = "../support/mod.rs"]
 mod support;
 use rhetsim_component_conformance::{Conformance, TestPlatform};
+use rhetsim_core::backend::execution::BackendKind;
+use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
+use rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_core::registry::UnitRegistry;
+use rhetsim_core::security::{MemSecurity, SecurityWorld};
+use rhetsim_core::service::SharedServices;
+use rhetsim_core::unit::{RealizeCtx, Unit, UnitId};
+use rhetsim_kit::bus::irq_bus::IrqRouter;
 use rhetsim_kit::class::ComponentSource;
-use rhetsim_kit::unit::UnitCaps;
+use rhetsim_kit::unit::{MemTargetCapability, UnitCaps};
+use rhetsim_kit::{
+    Clock, ComponentBuildCtx, ComponentCatalog, ComponentClass, ComponentFactory, DomainPath,
+    ExecutionBinding,
+};
+use rhetsim_manifest::{
+    BoundaryDesc, BoundaryKind, BoundaryOwner, BoundarySideDesc, BoundarySideId, BoundarySync,
+    BusDesc, DmaPortDesc, DomainDesc, ExpandedManifest, ExpandedUnit, IommuPermsDesc,
+    MemTargetDesc, StreamDesc, TranslationDomainDesc, TranslationMapDesc, EXPANDED_SCHEMA_VERSION,
+};
 use rhetsim_plugin_host::{load_plugin, PluginError};
+use rhetsim_realizer::Realizer;
 use serde_json::json;
+use std::path::Path;
+use std::sync::Arc;
 
 fn fixture_library() -> std::path::PathBuf {
     support::build_workspace_cdylib(
@@ -677,7 +698,7 @@ static const RhClassDescV1 CLASS = {
     .kind = { "hostcb-plugin", sizeof("hostcb-plugin") - 1 },
     .version = { "0.1.0", sizeof("0.1.0") - 1 },
     .category = RH_CATEGORY_MISC,
-    .roles = RH_ROLE_MMIO_DEVICE,
+    .roles = RH_ROLE_MMIO_DEVICE | RH_ROLE_DMA_INITIATOR,
     .caps = 0,
     .fidelities = RH_FIDELITY_FUNCTIONAL,
     .singleton = 0,
@@ -706,6 +727,77 @@ const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
     assert!(
         report.passed(),
         "host callback plugin conformance failed:\n{}",
+        report.to_json()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn host_dma_requires_dma_initiator_role() {
+    let dir = std::env::temp_dir().join(format!("rhetsim-plugin-dma-role-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
+    let src = r#"
+#include "rhetsim_plugin.h"
+
+static void *mmio_create(RhStr id, RhStr config, const RhHostUnitV1 *host, RhErrorV1 *err) {
+    (void)id;
+    (void)config;
+    (void)err;
+    static int unit;
+    RhErrorV1 scratch = {0};
+    uint8_t byte = 0;
+    if (host->dma_read(host->userdata, 0, &byte, 1, &scratch) != RH_ERR_NOT_SUPPORTED) {
+        return NULL;
+    }
+    if (host->dma_write(host->userdata, 0, &byte, 1, &scratch) != RH_ERR_NOT_SUPPORTED) {
+        return NULL;
+    }
+    return &unit;
+}
+static void mmio_destroy(void *unit) { (void)unit; }
+static const RhUnitOpsV1 OPS = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = mmio_create,
+    .destroy = mmio_destroy,
+};
+static const RhClassDescV1 CLASS = {
+    .struct_size = (uint32_t)sizeof(RhClassDescV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .kind = { "mmio-only-plugin", sizeof("mmio-only-plugin") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .category = RH_CATEGORY_MISC,
+    .roles = RH_ROLE_MMIO_DEVICE,
+    .caps = 0,
+    .fidelities = RH_FIDELITY_FUNCTIONAL,
+    .singleton = 0,
+    .concurrency = RH_CONCURRENCY_HOST_LOCKED,
+    .ops = &OPS,
+};
+static const RhPluginV1 PLUGIN = {
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = { "mmio-only-plugin", sizeof("mmio-only-plugin") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .class_count = 1,
+    .classes = &CLASS,
+};
+const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
+    (void)host;
+    (void)err;
+    return &PLUGIN;
+}
+"#;
+    let lib = compile_c(src, &include, &dir, "mmio_only_plugin");
+    let loaded = load_plugin(&lib).expect("load MMIO-only plugin");
+    let class = loaded.class("mmio-only-plugin").expect("class").clone();
+    let report = Conformance::new(class).config(json!({})).run();
+    assert!(
+        report.passed(),
+        "MMIO-only plugin should load and reject DMA callbacks:\n{}",
         report.to_json()
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1186,7 +1278,7 @@ static const RhClassDescV1 CLASS = {
     .kind = { "hostcb-limits-plugin", sizeof("hostcb-limits-plugin") - 1 },
     .version = { "0.1.0", sizeof("0.1.0") - 1 },
     .category = RH_CATEGORY_MISC,
-    .roles = RH_ROLE_MMIO_DEVICE,
+    .roles = RH_ROLE_MMIO_DEVICE | RH_ROLE_DMA_INITIATOR,
     .caps = 0,
     .fidelities = RH_FIDELITY_FUNCTIONAL,
     .singleton = 0,
@@ -1289,7 +1381,7 @@ static const RhClassDescV1 CLASS = {
     .kind = { "opaque-hostcb-plugin", sizeof("opaque-hostcb-plugin") - 1 },
     .version = { "0.1.0", sizeof("0.1.0") - 1 },
     .category = RH_CATEGORY_MISC,
-    .roles = RH_ROLE_MMIO_DEVICE | RH_ROLE_IRQ_SOURCE,
+    .roles = RH_ROLE_MMIO_DEVICE | RH_ROLE_IRQ_SOURCE | RH_ROLE_DMA_INITIATOR,
     .caps = RH_CAP_IRQ_SOURCE,
     .fidelities = RH_FIDELITY_FUNCTIONAL,
     .singleton = 0,
@@ -1566,4 +1658,357 @@ const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
         reset.detail
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── Boundary DMA port binding, role enforcement and static/dynamic parity ──
+
+fn dma_test_manifest(port_id: &str) -> ExpandedManifest {
+    let unit = |id: &str, kind: &str, config: serde_json::Value| ExpandedUnit {
+        id: id.to_string(),
+        kind: kind.to_string(),
+        backend: BackendKind::default(),
+        timing: TimingKind::default(),
+        fidelity: None,
+        config,
+        execution: None,
+        depends_on: Vec::new(),
+    };
+    let side = |domain: &str| BoundarySideDesc {
+        domain: domain.to_string(),
+        view: None,
+        bus: None,
+        window_base: 0,
+        window_size: 0,
+        irq: None,
+        irq_sink: None,
+    };
+    let root = DomainDesc {
+        id: "root".to_string(),
+        parent: None,
+        execution: ExecutionBinding::Inherit,
+        always_on: false,
+        boot: None,
+        units: vec![unit(
+            "dram0",
+            "rhetsim-mem-dram",
+            json!({"size": 4096, "base": 0x8000_0000u64}),
+        )],
+        buses: vec![BusDesc::Mem {
+            id: "sys".to_string(),
+            overlap: false,
+            initiators: Vec::new(),
+            targets: vec![MemTargetDesc {
+                unit: "dram0".to_string(),
+                base: 0x8000_0000,
+                size: None,
+                visible_to: None,
+            }],
+        }],
+        initial_power: Default::default(),
+        wake: Vec::new(),
+        shared_devices: None,
+        clock: None,
+    };
+    let dev0 = DomainDesc {
+        id: "dev0".to_string(),
+        parent: Some("root".to_string()),
+        execution: ExecutionBinding::Passive,
+        always_on: false,
+        boot: None,
+        units: vec![unit("dma0", "fixture-plugin-dma", json!({}))],
+        buses: Vec::new(),
+        initial_power: Default::default(),
+        wake: Vec::new(),
+        shared_devices: None,
+        clock: None,
+    };
+    let translation = BoundaryDesc {
+        id: "smmu0".to_string(),
+        kind: BoundaryKind::TranslationDomain,
+        owner: BoundaryOwner::Platform,
+        sync: BoundarySync::default(),
+        declarative: false,
+        sides: vec![side("root"), side("dev0")],
+        dma_ports: vec![DmaPortDesc {
+            id: port_id.to_string(),
+            requester_side: BoundarySideId::B,
+            target_side: BoundarySideId::A,
+            stream_id: 7,
+            target_bus: Some("sys".to_string()),
+            translation: Some("smmu0".to_string()),
+            identity: false,
+            priority: None,
+        }],
+        translation: Some(TranslationDomainDesc {
+            streams: vec![StreamDesc {
+                id: 7,
+                domain: Some("dev0".to_string()),
+            }],
+            mappings: vec![TranslationMapDesc {
+                stream: 7,
+                iova_start: 0x1000,
+                iova_end: 0x2000,
+                pa_start: 0x8000_0000,
+                perms: IommuPermsDesc::Rw,
+            }],
+            default_domain: None,
+            ats: false,
+            pri: false,
+        }),
+        ..BoundaryDesc::default()
+    };
+    ExpandedManifest {
+        schema_version: EXPANDED_SCHEMA_VERSION,
+        name: "plugin-dma-port".to_string(),
+        boot: Default::default(),
+        domains: vec![root, dev0],
+        boundaries: vec![translation],
+        power_grants: Vec::new(),
+        profile: None,
+        slots: Vec::new(),
+        slot_templates: Vec::new(),
+        domain_templates: Vec::new(),
+    }
+}
+
+fn realize_dma_platform(
+    port_id: &str,
+    dma_class: ComponentClass,
+) -> Result<rhetsim_realizer::Platform, String> {
+    let mut catalog = ComponentCatalog::new();
+    catalog
+        .insert(rhetsim_mem_dram::dram_class().expect("dram class"))
+        .expect("insert dram class");
+    catalog.insert(dma_class).expect("insert dma class");
+    Realizer::with_catalog(Arc::new(catalog))
+        .realize_expanded(&dma_test_manifest(port_id), Path::new("."))
+        .map_err(|error| error.to_string())
+}
+
+fn unit_mmio_write(unit: &dyn Unit, offset: u64, value: u64, size: MemAccessSize) {
+    let target = unit
+        .capability::<MemTargetCapability>()
+        .expect("unit memory target");
+    target
+        .write(offset, size, value)
+        .unwrap_or_else(|error| panic!("MMIO write at {offset:#x}: {error}"));
+}
+
+fn unit_mmio_read(unit: &dyn Unit, offset: u64, size: MemAccessSize) -> u64 {
+    let target = unit
+        .capability::<MemTargetCapability>()
+        .expect("unit memory target");
+    target
+        .read(offset, size)
+        .unwrap_or_else(|error| panic!("MMIO read at {offset:#x}: {error}"))
+}
+
+#[test]
+fn plugin_dma_binds_translated_boundary_port_and_matches_static_class() {
+    let library = fixture_library();
+    let plugin = load_plugin(&library).expect("load fixture plugin");
+    let dynamic = plugin
+        .class("fixture-plugin-dma")
+        .expect("dynamic DMA class")
+        .clone();
+    let static_class = rhetsim_plugin_timer_fixture::static_dma_class().expect("static DMA class");
+
+    let mut outcomes = Vec::new();
+    for (label, class) in [("dynamic", dynamic), ("static", static_class)] {
+        let platform = realize_dma_platform("dev0.dma0.dma", class)
+            .unwrap_or_else(|error| panic!("{label}: realize failed: {error}"));
+        let unit = platform
+            .unit(&UnitId::new("dev0.dma0"))
+            .expect("dev0.dma0 unit");
+        let dram = platform.host_memory("dram0").expect("dram0 host memory");
+        dram.write_bytes(0, &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88])
+            .expect("seed source");
+        dram.write_bytes(0x100, &[0u8; 8])
+            .expect("clear destination");
+
+        {
+            let guard = unit.lock().unwrap_or_else(|poison| poison.into_inner());
+            unit_mmio_write(&**guard, 0x00, 0x1000, MemAccessSize::U64);
+            unit_mmio_write(&**guard, 0x08, 0x1100, MemAccessSize::U64);
+            unit_mmio_write(&**guard, 0x10, 8, MemAccessSize::U32);
+            unit_mmio_write(&**guard, 0x14, 1, MemAccessSize::U32);
+        }
+        let copied_status = {
+            let guard = unit.lock().unwrap_or_else(|poison| poison.into_inner());
+            unit_mmio_read(&**guard, 0x18, MemAccessSize::U32) as u32
+        };
+        let mut copied = [0u8; 8];
+        dram.read_bytes(0x100, &mut copied)
+            .expect("read destination");
+
+        {
+            let guard = unit.lock().unwrap_or_else(|poison| poison.into_inner());
+            unit_mmio_write(&**guard, 0x08, 0x3000, MemAccessSize::U64);
+            unit_mmio_write(&**guard, 0x10, 4, MemAccessSize::U32);
+            unit_mmio_write(&**guard, 0x14, 1, MemAccessSize::U32);
+        }
+        let fault_status = {
+            let guard = unit.lock().unwrap_or_else(|poison| poison.into_inner());
+            unit_mmio_read(&**guard, 0x18, MemAccessSize::U32) as u32
+        };
+        let mut after_fault = [0u8; 8];
+        dram.read_bytes(0x100, &mut after_fault)
+            .expect("read destination after fault");
+        let stats = platform
+            .dma_ports
+            .get("dev0.dma0.dma")
+            .expect("boundary DMA port")
+            .stats();
+        assert_eq!(copied_status, 1, "{label}: translated DMA copy");
+        assert_eq!(
+            copied,
+            [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+            "{label}: copied bytes"
+        );
+        assert_eq!(fault_status, 3, "{label}: unmapped IOVA must fault");
+        assert_eq!(after_fault, copied, "{label}: faulted write must not land");
+        assert!(
+            stats.reads >= 1 && stats.writes >= 1 && stats.faults >= 1,
+            "{label}: DMA must use the boundary port stats={stats:?}"
+        );
+        outcomes.push((copied_status, copied, fault_status, after_fault, stats));
+    }
+    assert_eq!(outcomes[0], outcomes[1], "static/dynamic DMA port parity");
+}
+
+#[test]
+fn plugin_dma_fails_closed_when_boundary_ports_exist_without_match() {
+    let library = fixture_library();
+    let plugin = load_plugin(&library).expect("load fixture plugin");
+    let dynamic = plugin
+        .class("fixture-plugin-dma")
+        .expect("dynamic DMA class")
+        .clone();
+    let static_class = rhetsim_plugin_timer_fixture::static_dma_class().expect("static DMA class");
+    for (label, class) in [("dynamic", dynamic), ("static", static_class)] {
+        let error = match realize_dma_platform("other.dma", class) {
+            Ok(_) => panic!("{label}: missing matching port must fail realize"),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("DMA_INITIATOR requires boundary DMA port 'dev0.dma0.dma'"),
+            "{label}: {error}"
+        );
+    }
+}
+
+fn instantiate_dma_unit(
+    class: &ComponentClass,
+    id: &str,
+    world: SecurityWorld,
+    bus: Arc<MemBus>,
+) -> Box<dyn Unit> {
+    let ComponentFactory::Unit(factory) = class.factory_for(FidelityLevel::Functional) else {
+        panic!("DMA class must have a unit factory");
+    };
+    let unit_id = UnitId::new(id);
+    let domain = DomainPath::new("root");
+    let config = json!({});
+    let build_ctx = ComponentBuildCtx {
+        id: &unit_id,
+        domain: &domain,
+        kind: &class.kind,
+        config: &config,
+        backend: BackendKind::default(),
+        timing: TimingKind::default(),
+        fidelity: FidelityLevel::Functional,
+        manifest_dir: Path::new("."),
+        boot: None,
+        mem_bus: Some(Arc::clone(&bus)),
+        world,
+        function_reset: None,
+        clock: Some(Clock::manual()),
+        timeline: None,
+        trace_sink: None,
+        services: SharedServices::new(),
+    };
+    let mut unit = factory(&build_ctx).expect("create DMA unit");
+    let mut irq_router = IrqRouter::new();
+    let unit_registry = UnitRegistry::new();
+    let mut realize_ctx = RealizeCtx {
+        mem_bus: Some(bus),
+        dma_ports: None,
+        translation_domains: None,
+        irq_domains: None,
+        irq_router: &mut irq_router,
+        registry: &unit_registry,
+        shared_providers: &[],
+        shared_timers: &[],
+        hart_id: None,
+        world,
+    };
+    unit.realize(&mut realize_ctx).expect("realize DMA unit");
+    unit
+}
+
+#[test]
+fn plugin_dma_identity_security_world_matches_static_class() {
+    let library = fixture_library();
+    let plugin = load_plugin(&library).expect("load fixture plugin");
+    let dynamic = plugin
+        .class("fixture-plugin-dma")
+        .expect("dynamic DMA class")
+        .clone();
+    let static_class = rhetsim_plugin_timer_fixture::static_dma_class().expect("static DMA class");
+
+    for (world, expect_ok) in [
+        (SecurityWorld::Normal, false),
+        (SecurityWorld::Secure, true),
+    ] {
+        let mut outcomes = Vec::new();
+        for (label, class) in [("dynamic", &dynamic), ("static", &static_class)] {
+            let dram = Arc::new(rhetsim_mem_dram::Dram::new("ram0", 0x100));
+            let mut bus = MemBus::new("sys");
+            let mut attrs = MemAttrs::rw();
+            attrs.security = MemSecurity::Secure;
+            bus.map(
+                Arc::clone(&dram) as Arc<dyn MemTarget>,
+                0x8000_0000,
+                attrs,
+                None,
+            )
+            .expect("map secure RAM");
+            let bus = Arc::new(bus);
+            dram.write_bytes(0, &[0xaa, 0xbb, 0xcc, 0xdd])
+                .expect("seed source");
+            dram.write_bytes(0x10, &[0u8; 4])
+                .expect("clear destination");
+            let unit = instantiate_dma_unit(class, "dma0", world, Arc::clone(&bus));
+            unit_mmio_write(&*unit, 0x00, 0x8000_0000, MemAccessSize::U64);
+            unit_mmio_write(&*unit, 0x08, 0x8000_0010, MemAccessSize::U64);
+            unit_mmio_write(&*unit, 0x10, 4, MemAccessSize::U32);
+            unit_mmio_write(&*unit, 0x14, 1, MemAccessSize::U32);
+            let status = unit_mmio_read(&*unit, 0x18, MemAccessSize::U32) as u32;
+            let mut destination = [0u8; 4];
+            dram.read_bytes(0x10, &mut destination)
+                .expect("read destination");
+            let expected_status = if expect_ok { 1 } else { 3 };
+            assert_eq!(
+                status, expected_status,
+                "{label}: world={world:?} DMA status"
+            );
+            if expect_ok {
+                assert_eq!(
+                    destination,
+                    [0xaa, 0xbb, 0xcc, 0xdd],
+                    "{label}: Secure world copy must land"
+                );
+            } else {
+                assert_eq!(
+                    destination, [0u8; 4],
+                    "{label}: Normal world DMA into Secure RAM must not land"
+                );
+            }
+            outcomes.push((status, destination));
+        }
+        assert_eq!(
+            outcomes[0], outcomes[1],
+            "static/dynamic security world parity ({world:?})"
+        );
+    }
 }
