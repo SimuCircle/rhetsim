@@ -1249,6 +1249,10 @@ name = "unit-rhetsim-cli-built_platform-tests"
 path = "unit/rhetsim-cli/built_platform/tests.rs"
 
 [[test]]
+name = "unit-rhetsim-cli-composition-tests"
+path = "unit/rhetsim-cli/composition/tests.rs"
+
+[[test]]
 name = "unit-rhetsim-cli-options-tests"
 path = "unit/rhetsim-cli/options/tests.rs"
 

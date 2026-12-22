@@ -3,18 +3,18 @@
 use rhetsim_core::sync::MutexExt;
 use rhetsim_kit::ComponentClass;
 use std::collections::BTreeSet;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 /// Extra classes registered by embedding frontends or test harnesses.
 ///
 /// Production CLI runs never register anything here; fixture crates use this
-/// hook so they are not linked into `rhetsim-builtin`.
-static EXTRA_CLASSES: OnceLock<Mutex<Vec<ComponentClass>>> = OnceLock::new();
+/// hook so they are not linked into `rhetsim-builtin`. The set is clearable
+/// through [`super::reset_process_state`] for repeated in-process runs.
+static EXTRA_CLASSES: Mutex<Vec<ComponentClass>> = Mutex::new(Vec::new());
 
 /// Register an extra component class for this process.
 pub(crate) fn register_extra_class(class: ComponentClass) -> Result<(), String> {
-    let classes = EXTRA_CLASSES.get_or_init(|| Mutex::new(Vec::new()));
-    let mut classes = classes.lock_or_recover();
+    let mut classes = EXTRA_CLASSES.lock_or_recover();
     if classes.iter().any(|existing| existing.kind == class.kind) {
         return Err(format!("duplicate extra component kind '{}'", class.kind));
     }
@@ -23,10 +23,7 @@ pub(crate) fn register_extra_class(class: ComponentClass) -> Result<(), String> 
 }
 
 fn insert_extra_into(catalog: &mut rhetsim_kit::ComponentCatalog) -> Result<(), String> {
-    let Some(classes) = EXTRA_CLASSES.get() else {
-        return Ok(());
-    };
-    let classes = classes.lock_or_recover();
+    let classes = EXTRA_CLASSES.lock_or_recover();
     for class in classes.iter() {
         if catalog.get(&class.kind).is_none() {
             catalog
@@ -35,6 +32,11 @@ fn insert_extra_into(catalog: &mut rhetsim_kit::ComponentCatalog) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Clear extra classes registered for this process.
+pub(crate) fn reset_extra_classes() {
+    EXTRA_CLASSES.lock_or_recover().clear();
 }
 
 fn base_catalog() -> Result<rhetsim_kit::ComponentCatalog, String> {

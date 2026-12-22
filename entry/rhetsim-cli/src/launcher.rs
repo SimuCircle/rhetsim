@@ -53,6 +53,14 @@ pub fn register_extra_component_class(class: rhetsim_kit::ComponentClass) -> Res
     crate::composition::catalog::register_extra_class(class)
 }
 
+/// Clear process-scoped startup plugins/IPs and extra component classes
+/// (embedding/test hook). Drop all catalogs and sessions that reference the
+/// previous composition before calling this.
+#[doc(hidden)]
+pub fn reset_composition_state() {
+    crate::composition::reset_process_state();
+}
+
 /// Print a CLI error in the unified `program: kind: message` or JSON form.
 pub fn report_cli_error(error: &cli::CliError, program: &str, error_json: bool) {
     if error_json {

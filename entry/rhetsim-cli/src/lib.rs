@@ -39,7 +39,7 @@ pub(crate) use checker::report_checker;
 pub use composition::catalog::catalog;
 pub use launcher::{
     dispatch, interactive_enabled, raw_args_request_error_json, register_extra_component_class,
-    report_cli_error, run_cli, run_cli_with_args,
+    report_cli_error, reset_composition_state, run_cli, run_cli_with_args,
 };
 pub(crate) use memory_dump::{
     dump_guest_memory, dump_guest_memory_bin, parse_mem_bin_dumps, parse_mem_dumps,

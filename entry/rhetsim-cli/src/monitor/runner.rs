@@ -91,8 +91,7 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
     let shared_catalog = built.catalog.clone();
     let executed = !built.exec_units.is_empty() || !built.free_running.is_empty();
     let checker = built.checker.clone();
-    let catalog = crate::catalog().ok();
-    let console = find_console(&built.platform, catalog.as_ref());
+    let console = find_console(&built.platform, crate::catalog().ok().as_ref());
 
     let session_id = format!("{}-{}", document.name(), std::process::id());
     let run_dir = match parsed.str("--run-dir") {
