@@ -293,7 +293,7 @@ impl Unit for Clint {
     }
 
     fn kind(&self) -> &'static str {
-        "riscv-clint"
+        "rhetsim-intc-clint"
     }
 
     fn reset(&mut self) -> RhetResult<()> {

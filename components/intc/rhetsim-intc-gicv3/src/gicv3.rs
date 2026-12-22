@@ -329,7 +329,7 @@ impl Unit for Gicv3 {
     }
 
     fn kind(&self) -> &'static str {
-        "arm-gicv3"
+        "rhetsim-intc-gicv3"
     }
 
     fn reset(&mut self) -> RhetResult<()> {

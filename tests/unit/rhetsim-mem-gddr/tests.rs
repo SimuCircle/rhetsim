@@ -77,7 +77,7 @@ fn test_gddr_default_timing() {
 #[test]
 fn test_gddr_kind() {
     let gddr = Gddr::new("g0", 1024);
-    assert_eq!(gddr.kind(), "gddr");
+    assert_eq!(gddr.kind(), "rhetsim-mem-gddr");
 }
 
 #[test]

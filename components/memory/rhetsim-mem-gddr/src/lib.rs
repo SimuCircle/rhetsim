@@ -65,7 +65,7 @@ impl Unit for Gddr {
     }
 
     fn kind(&self) -> &'static str {
-        "gddr"
+        "rhetsim-mem-gddr"
     }
 
     fn reset(&mut self) -> RhetResult<()> {
