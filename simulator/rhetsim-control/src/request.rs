@@ -279,4 +279,6 @@ pub struct X86Overrides {
     pub riscv_soc_iommu: bool,
     /// Inner SoC vDPA.
     pub riscv_soc_vdpa: bool,
+    /// Virtio-net backend for the endpoint's SR-IOV VFs.
+    pub riscv_soc_vf_net: Option<String>,
 }

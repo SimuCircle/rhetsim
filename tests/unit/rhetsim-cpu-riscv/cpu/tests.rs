@@ -25,3 +25,4 @@ mod vector;
 mod vector_fixed;
 mod vector_fp;
 mod vector_memory;
+mod wrap;

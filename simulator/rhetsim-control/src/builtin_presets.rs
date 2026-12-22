@@ -691,6 +691,13 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
     } else {
         &x86.virtio_blk
     };
+    if let Some(value) = x86.riscv_soc_vf_net.as_deref() {
+        if rhetsim_virtio_api::NetBackendKind::parse(value).is_none() {
+            return Err(format!(
+                "x86-kvm: invalid vf_net '{value}' (null, loopback, user/slirp, tap, socket-*)"
+            ));
+        }
+    }
     let dpu_enabled = x86.riscv_soc
         || x86.riscv_soc_inner_os.is_some()
         || x86.riscv_soc_inner_uart_log.is_some()
@@ -699,7 +706,8 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
         || x86.riscv_soc_virtio_blk
         || x86.riscv_soc_virtio_inner
         || x86.riscv_soc_iommu
-        || x86.riscv_soc_vdpa;
+        || x86.riscv_soc_vdpa
+        || x86.riscv_soc_vf_net.is_some();
     let dpu_vdpa = x86.riscv_soc_vdpa;
     let dpu_inner = x86.riscv_soc_virtio_inner || dpu_vdpa;
     let dpu_blk = x86.riscv_soc_virtio_blk || dpu_inner;
@@ -796,6 +804,9 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
         }
         if dpu_iommu {
             entries.push(("iommu", json!(iommu_id.clone().unwrap_or_default())));
+        }
+        if let Some(vf_net) = x86.riscv_soc_vf_net.as_deref() {
+            entries.push(("vf_net", json!(vf_net)));
         }
         manifest.units.push(unit(
             "dpu",

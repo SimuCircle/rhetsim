@@ -51,6 +51,8 @@ pub struct QuickConfig {
     /// Put the endpoint on the host Linux vDPA subsystem (implies the inner
     /// service and virtio-iommu).
     pub riscv_soc_vdpa: bool,
+    /// Virtio-net backend for the endpoint's SR-IOV VFs.
+    pub riscv_soc_vf_net: Option<String>,
 }
 
 impl Default for QuickConfig {
@@ -81,6 +83,7 @@ impl Default for QuickConfig {
             riscv_soc_virtio_inner: false,
             riscv_soc_iommu: false,
             riscv_soc_vdpa: false,
+            riscv_soc_vf_net: None,
         }
     }
 }
@@ -194,6 +197,9 @@ fn parse_parsed(parsed: &ParsedArgs) -> Result<QuickConfig, String> {
     config.riscv_soc_virtio_inner = parsed.flag("--riscv-soc-virtio-inner");
     config.riscv_soc_iommu = parsed.flag("--riscv-soc-iommu");
     config.riscv_soc_vdpa = parsed.flag("--riscv-soc-vdpa");
+    if let Some(value) = parsed.str_last("--riscv-soc-vf-net") {
+        config.riscv_soc_vf_net = Some(value);
+    }
     Ok(config)
 }
 
@@ -508,6 +514,7 @@ fn x86_overrides(
         riscv_soc_virtio_inner: config.riscv_soc_virtio_inner,
         riscv_soc_iommu: config.riscv_soc_iommu,
         riscv_soc_vdpa: config.riscv_soc_vdpa,
+        riscv_soc_vf_net: config.riscv_soc_vf_net.clone(),
     })
 }
 

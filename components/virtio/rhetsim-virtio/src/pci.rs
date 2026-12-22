@@ -9,7 +9,6 @@ use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;
 use rhetsim_kit::rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
-use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{
     unit_capabilities, QuiesceStatus, RealizeCtx, SlotBinding, SlotEndpoint, Unit, UnitId,
@@ -989,7 +988,7 @@ impl Unit for VirtioPciUnit {
                 Some(DmaPortGuestMem::new(
                     lookup,
                     format!("{}.dma", self.id),
-                    SecurityWorld::Normal,
+                    ctx.world,
                 ))
             } else {
                 None

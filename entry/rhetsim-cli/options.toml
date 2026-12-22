@@ -638,6 +638,14 @@ help_section = "x86"
 help = "Give the endpoint to host vDPA (implies --riscv-soc-virtio-inner and --riscv-soc-iommu)"
 
 [[option]]
+name = "--riscv-soc-vf-net"
+arg = "<backend>"
+selects_quick = true
+audience = "user"
+help_section = "x86"
+help = "Virtio-net backend for the endpoint SR-IOV VFs (null, loopback, user/slirp, tap, socket-*)"
+
+[[option]]
 name = "--boot-timeout"
 arg = "<s>"
 audience = "user"

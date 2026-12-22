@@ -241,7 +241,7 @@ impl ArchState {
             self.csr.vstart = 0;
             self.mark_vector_dirty();
             self.mark_fp_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -264,7 +264,7 @@ impl ArchState {
             self.csr.vstart = 0;
             self.mark_vector_dirty();
             self.mark_fp_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -314,7 +314,7 @@ impl ArchState {
             self.csr.vstart = 0;
             self.mark_vector_dirty();
             self.mark_fp_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -348,7 +348,7 @@ impl ArchState {
             self.csr.vstart = 0;
             self.mark_vector_dirty();
             self.mark_fp_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -365,7 +365,7 @@ impl ArchState {
             self.csr.vstart = 0;
             self.mark_vector_dirty();
             self.mark_fp_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -391,7 +391,7 @@ impl ArchState {
             self.csr.vstart = 0;
             self.mark_vector_dirty();
             self.mark_fp_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -464,7 +464,7 @@ impl ArchState {
             self.csr.vstart = 0;
             self.mark_vector_dirty();
             self.mark_fp_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -516,7 +516,7 @@ impl ArchState {
             self.csr.vstart = 0;
             self.mark_vector_dirty();
             self.mark_fp_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -554,7 +554,7 @@ impl ArchState {
             self.csr.vstart = 0;
             self.mark_vector_dirty();
             self.mark_fp_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -586,7 +586,7 @@ impl ArchState {
             self.csr.vstart = 0;
             self.mark_vector_dirty();
             self.mark_fp_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -668,7 +668,7 @@ impl ArchState {
             self.csr.vstart = 0;
             self.mark_vector_dirty();
             self.mark_fp_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -767,7 +767,7 @@ impl ArchState {
             self.csr.vstart = 0;
             self.mark_vector_dirty();
             self.mark_fp_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -865,7 +865,7 @@ impl ArchState {
         self.csr.vstart = 0;
         self.mark_vector_dirty();
         self.mark_fp_dirty();
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
         true
     }
     /// Widening FP add/sub/mul/macc and the wide reductions. Sources are
@@ -929,7 +929,7 @@ impl ArchState {
             self.csr.vstart = 0;
             self.mark_vector_dirty();
             self.mark_fp_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -990,7 +990,7 @@ impl ArchState {
         self.csr.vstart = 0;
         self.mark_vector_dirty();
         self.mark_fp_dirty();
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
         true
     }
 }

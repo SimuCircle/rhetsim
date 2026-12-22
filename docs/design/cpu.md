@@ -196,7 +196,12 @@ harts = 1
   `misa.C` 若会导致下一条取指非对齐则按 WARL 忽略；IALIGN=32 下
   JAL/JALR/taken branch 的非对齐目标触发 instruction-address-misaligned
   （cause 0，tval 为目标地址）；写 FCSR/FFLAGS/FRM 将 `mstatus.FS` 置
-  Dirty；使能中断的 CSR 写在下一条指令边界轮询生效。
+  Dirty；使能中断的 CSR 写在下一条指令边界轮询生效。顺序 PC 推进与
+  JAL/JALR 的链接地址使用 64 位环绕加法，位于地址空间顶端的取指/执行不因
+  普通 `+` 溢出 panic。
+- RISC-V FP 的宿主舍入/异常环境按目标提供：Linux x86_64 与 aarch64
+  使用各自 glibc `fenv` 常量，其他目标不启用宿主 `fenv`（不误用 x86_64
+  常量），RISC-V `fflags` 与整数转换/NaN 语义仍由 `fp_math` 软件路径处理。
 - 执行后端在预算耗尽、WFI、halt 或 fatal fault 时返回；per-hart 状态
   （Running/WFI/Halted 等）由 CPU 组件内部维护。
 - `PoweredOff` 归 domain power，不是 hart 执行状态。

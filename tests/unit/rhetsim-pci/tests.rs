@@ -792,3 +792,73 @@ fn pci_host_commits_64bit_bar_at_high_dword_and_rejects_out_of_window() {
     assert!(host.ecam_read(endpoint + 0x14, &mut value));
     assert_eq!(u32::from_le_bytes(value), 0);
 }
+
+#[test]
+fn legacy_cf8_cfc_partial_width_accesses_are_byte_accurate() {
+    let mut host = PciHost::new();
+    let bdf = host.next_bdf().expect("root port");
+    host.add_device(Box::new(TestEndpoint::new(bdf))).unwrap();
+    assert_eq!(bdf, (1, 0, 0));
+
+    // Address register reads expose the addressed byte lane.
+    assert!(host.io_write(0xcf8, &0x8001_0000u32.to_le_bytes()));
+    let mut byte = [0u8; 1];
+    for (port, expected) in [(0xcf8, 0x00), (0xcf9, 0x00), (0xcfa, 0x01), (0xcfb, 0x80)] {
+        assert!(host.io_read(port, &mut byte), "read {port:#x}");
+        assert_eq!(byte[0], expected, "byte lane at {port:#x}");
+    }
+
+    // Partial address writes preserve untouched bytes and clear reserved bits.
+    assert!(host.io_write(0xcfa, &[0x05]));
+    let mut address = [0u8; 4];
+    assert!(host.io_read(0xcf8, &mut address));
+    assert_eq!(u32::from_le_bytes(address), 0x8005_0000);
+    assert!(host.io_write(0xcfa, &[0x01]));
+    assert!(host.io_write(0xcf8, &[0xff, 0xff, 0x00, 0x80]));
+    assert!(host.io_read(0xcf8, &mut address));
+    assert_eq!(
+        u32::from_le_bytes(address) & 0x3,
+        0,
+        "reserved bits stay zero"
+    );
+
+    // Data register reads/writes honor the port byte offset (1/2/4 widths).
+    assert!(host.io_write(0xcf8, &0x8001_0000u32.to_le_bytes()));
+    let mut word = [0u8; 4];
+    assert!(host.io_read(0xcfc, &mut word));
+    assert_eq!(u32::from_le_bytes(word), 0x5678_1234);
+    assert!(host.io_read(0xcfd, &mut byte));
+    assert_eq!(
+        byte[0], 0x12,
+        "byte read at CFC+1 must select vendor high byte"
+    );
+    let mut half = [0u8; 2];
+    assert!(host.io_read(0xcfe, &mut half));
+    assert_eq!(u16::from_le_bytes(half), 0x5678);
+
+    // Command register at 0x04: update low/high bytes independently.
+    assert!(host.io_write(0xcf8, &0x8001_0004u32.to_le_bytes()));
+    assert!(host.io_write(0xcfc, &[0x02]));
+    let mut command = [0u8; 2];
+    assert!(host.io_read(0xcfc, &mut command));
+    assert_eq!(u16::from_le_bytes(command), 0x0002);
+    assert!(host.io_write(0xcfd, &[0x04]));
+    assert!(host.io_read(0xcfc, &mut command));
+    assert_eq!(u16::from_le_bytes(command), 0x0402);
+    assert!(host.io_write(0xcfe, &[0xff, 0xff]));
+    // High byte write at CFF is out of alignment for a 2-byte command write;
+    // use a byte write at CFF (register 0x05) to clear it.
+    assert!(host.io_write(0xcff, &[0x00]));
+    assert!(host.io_read(0xcfc, &mut command));
+    assert_eq!(u16::from_le_bytes(command), 0x0402);
+
+    // Disabled config-address bit reads all-ones from the data window.
+    assert!(host.io_write(0xcfb, &[0x00]));
+    assert!(host.io_read(0xcfc, &mut word));
+    assert_eq!(u32::from_le_bytes(word), 0xffff_ffff);
+
+    // Accesses outside CF8h-CFFh or crossing the window end are not claimed.
+    assert!(!host.io_read(0xcf7, &mut word));
+    assert!(!host.io_read(0xcfd, &mut [0u8; 4]));
+    assert!(!host.io_write(0xcf7, &[0]));
+}

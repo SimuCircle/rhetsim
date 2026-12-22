@@ -21,7 +21,7 @@ impl RiscvCpu {
             return Some(half as u32);
         }
         let hi_pa = if pc & 0xfff == 0xffe {
-            ops.translate(arch, pc + 2, mmu::AccessType::Fetch, 2)
+            ops.translate(arch, pc.wrapping_add(2), mmu::AccessType::Fetch, 2)
                 .ok()?
         } else {
             pa.checked_add(2)?
@@ -63,7 +63,7 @@ impl RiscvCpu {
             // translation for the second halfword; physical pages are not
             // guaranteed to be contiguous.
             let hi_pa = if pc & 0xfff == 0xffe {
-                match ops.translate(arch, pc + 2, mmu::AccessType::Fetch, 2) {
+                match ops.translate(arch, pc.wrapping_add(2), mmu::AccessType::Fetch, 2) {
                     Ok(pa) => pa,
                     Err(fault) => {
                         let _ = arch.take_trap(fault.cause, fault.tval);

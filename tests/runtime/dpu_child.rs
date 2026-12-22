@@ -606,3 +606,51 @@ inner_uart_log = "{}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dpu_vf_virtio_net_sets_endpoint_interrupt_line() {
+    let dir = std::env::temp_dir().join(format!("rhetsim-dpu-vf-intx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let firmware = dir.join("loop.bin");
+    std::fs::write(&firmware, [0x6f, 0x00, 0x00, 0x00]).expect("write firmware");
+    let manifest = format!(
+        r#"name = "dpu-vf-intx"
+
+[[units]]
+id = "host0"
+kind = "test-pci-host"
+
+[[units]]
+id = "dpu"
+kind = "rhetsim-dpu-sapphire"
+[units.config]
+host = "host0"
+firmware = "{}"
+vf_net = "null"
+"#,
+        firmware.display()
+    );
+    let manifest = load_from_str(&manifest).expect("parse manifest");
+    let host = TestPciHost::new();
+    let _built = rhetsim_control::execute::build_platform(
+        &ManifestDocument::Author(manifest),
+        &dir,
+        rhetsim_core::checker::CheckerMode::Off,
+        None,
+        catalog(Arc::clone(&host)),
+        None,
+        None,
+    )
+    .expect("build platform");
+    let mut functions = host.functions.lock().unwrap();
+    let pf = functions.first_mut().expect("DPU PF function");
+    pf.config_write(0x110, 2, 1); // NumVFs
+    pf.config_write(0x108, 2, 1); // VF Enable
+    assert_eq!(pf.sriov_vf_bdf(0), Some((1, 0, 2)));
+    assert_eq!(
+        pf.sriov_vf_config_read(0, 0x3c, 1),
+        16,
+        "VF virtio-net must load the endpoint INTx line"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

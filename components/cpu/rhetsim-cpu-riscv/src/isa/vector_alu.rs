@@ -176,7 +176,7 @@ impl ArchState {
                 }
             }
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -208,7 +208,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -230,7 +230,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -269,7 +269,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -301,7 +301,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -380,7 +380,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -415,7 +415,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -455,7 +455,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -489,7 +489,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -533,7 +533,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -582,7 +582,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -600,7 +600,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -613,7 +613,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -664,7 +664,7 @@ impl ArchState {
             self.vreg_write_elem(vd, 0, sew, acc & mask);
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -684,7 +684,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -720,7 +720,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -773,7 +773,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -851,7 +851,7 @@ impl ArchState {
             }
             self.csr.vstart = 0;
             self.mark_vector_dirty();
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return true;
         }
 
@@ -953,7 +953,7 @@ impl ArchState {
         }
         self.csr.vstart = 0;
         self.mark_vector_dirty();
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
         true
     }
 }

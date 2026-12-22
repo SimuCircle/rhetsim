@@ -176,7 +176,9 @@ endpoint 的 manifest IRQ line 以 pulse 投递。x86 KVM host 仍走
   （`mmio64_base`/`mmio64_size`，flag `0x43000000`）；
 - PCIe config 的 Interrupt Pin/Line 和 swizzle 功能可用；Interrupt Line
   （0x3c）只是 guest 可写的信息字段，INTx 路由始终使用 host 在 attach 时
-  分配的不可变 GSI/slot line，不读取 guest 写入的 config 值；
+  分配的不可变 GSI/slot line，不读取 guest 写入的 config 值；virtio-pci
+  与 DPU VF virtio-net 函数在 attach/创建时装载该 host-assigned line，使
+  MSI-X 未 Enable 时可回落 INTx；
 - 通用 PCI host 仅当 `COMMAND.MEMORY_ENABLE`（0x04 bit1）置位时解码 BAR
   MMIO（VF BAR 同样检查 VF command），BAR 偏移使用 checked 运算；
 - DT 单元的多条 IRQ 连接全部输出，同一 parent 用 `interrupts`、混合

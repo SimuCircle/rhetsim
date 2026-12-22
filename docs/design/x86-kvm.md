@@ -131,7 +131,7 @@ x86 machine 设备全部是 `ComponentClass` 单元，由 expanded manifest 显�
 | `rhetsim-x86-reset` | FADT reset（`0xCF9`）与键盘复位端口（`0x64`） | 各 1 字节 |
 | `rhetsim-x86-fw-cfg` | QEMU fw_cfg 端口并注册到 host | `0x510`×2 |
 | `rhetsim-x86-kvm-service` | KVM 内核服务边界（in-kernel PIC/IOAPIC/LAPIC 与 PIT 的 `irqchip`/`pit` 配置） | 无 |
-| `rhetsim-bus-pci` | PCI host bridge；发布共享 `PciHost` 服务并挂 legacy CF8/CFC | `0xCF8`×8 |
+| `rhetsim-bus-pci` | PCI host bridge；发布共享 `PciHost` 服务并挂 legacy CF8/CFC（地址/数据窗口支持 1/2/4 字节部分宽度与字节 lane） | `0xCF8`×8 |
 
 - 单元 config 的 `host` 指向 machine core unit id。设备单元在 `realize`
   时经 `SharedServices` 中的 `pio.host:<host>` / `kvm.host:<host>` /
@@ -202,7 +202,10 @@ describer 从 pci unit 配置（或显式 windows）生成 ECAM/MCFG、总线范
 - inner SoC / DPU 是 x86 域里的一个 **composite PCIe endpoint 组件**：
   - `rhetsim-dpu-sapphire` ComponentClass 声明在 host/root domain；config 包含
     `host`、`firmware`、`inner_os`、`inner_uart_*`、`virtio_blk`、
-    `virtio_inner`、`vdpa`、`iommu`、`vf_net`；
+    `virtio_inner`、`vdpa`、`iommu`、`vf_net`；quick 入口
+    `--riscv-soc-vf-net <backend>` 透传到该字段，VF virtio-net 在 MSI-X 关闭
+    时使用 endpoint 分配的固定 INTx line（写入 Interrupt Line 寄存器但不作为
+    路由权威）；endpoint/virtio DMA 使用 `RealizeCtx.world`，不硬编码 Normal；
   - composite factory 根据 `DpuConfig` 生成 child domain（`execution = local
     free_running`）和 `<id>.pf` `pcie_function` boundary（side b view 仍为
     `soc0`）。子域包含真实 units：`cpu0..3`（`rhetsim-cpu-riscv`）、

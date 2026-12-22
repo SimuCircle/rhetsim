@@ -214,7 +214,7 @@ impl ArchState {
             self.fregs[rd as usize] = raw;
         }
         self.mark_fp_dirty();
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
     }
     pub(crate) fn execute_fp_store(
         &mut self,
@@ -235,7 +235,7 @@ impl ArchState {
             return;
         }
         self.mark_fp_dirty();
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
     }
     pub(crate) fn execute_fp_op(&mut self, funct7: u8, funct3: u8, rd: u8, rs1: u8, rs2: u8) {
         let is_double = funct7 & 1 != 0;
@@ -394,7 +394,7 @@ impl ArchState {
             }
         }
         self.mark_fp_dirty();
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
     }
     pub(crate) fn execute_fp_fma(&mut self, op: FpFmaOp) {
         let FpFmaOp {
@@ -437,6 +437,6 @@ impl ArchState {
             self.fregs[rd as usize] = fp_math::nan_box(fp_math::canonical_f32(value).to_bits());
         }
         self.mark_fp_dirty();
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
     }
 }

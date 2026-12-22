@@ -464,83 +464,110 @@ impl PciHost {
     }
 
     /// Handle a legacy config-space I/O read.
+    ///
+    /// Mechanism #1 exposes the address register at CF8h-CFBh and the data
+    /// register at CFCh-CFFh. Partial-width accesses are byte-lane accurate in
+    /// both windows; writes to CF8h-CFBh update only the addressed address
+    /// bytes and clear reserved bits.
     pub fn io_read(&mut self, port: u16, data: &mut [u8]) -> bool {
-        if (0xcf8..=0xcff).contains(&port) {
-            let debug = std::env::var_os("RHETSIM_X86_DEBUG").is_some();
-            if debug {
-                eprintln!(
-                    "pci io_read port={port:#x} size={} addr={:#010x}",
-                    data.len(),
-                    self.config_address
-                );
-            }
-            let mut value = 0xffff_ffff;
-            if port < 0xcfc {
-                value = self.config_address;
-            } else if let Some((bus, device, function, register)) = self.decode_address() {
-                let direct = self
-                    .device((bus, device, function))
-                    .map(|dev| dev.config_read(register + (port as usize - 0xcfc), data.len()));
-                value = match direct {
-                    Some(value) => value,
-                    None => {
-                        self.sriov_vf((bus, device, function))
-                            .map_or(0xffff_ffff, |(pf, index)| {
-                                pf.sriov_vf_config_read(
-                                    index,
-                                    register + (port as usize - 0xcfc),
-                                    data.len(),
-                                )
-                            })
-                    }
-                };
-            }
-            if debug {
-                eprintln!("  -> value={value:#010x}");
-            }
-            for (index, byte) in data.iter_mut().enumerate() {
-                *byte = (value >> (8 * index.min(3))) as u8;
-            }
+        if !(0xcf8..=0xcff).contains(&port) || usize::from(port).saturating_add(data.len()) > 0xd00
+        {
+            return false;
+        }
+        if data.is_empty() {
             return true;
         }
-        false
+        let debug = std::env::var_os("RHETSIM_X86_DEBUG").is_some();
+        if debug {
+            eprintln!(
+                "pci io_read port={port:#x} size={} addr={:#010x}",
+                data.len(),
+                self.config_address
+            );
+        }
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let current = usize::from(port) + offset;
+            if current < 0xcfc {
+                let len = (data.len() - offset).min(0xcfc - current);
+                let start = current - 0xcf8;
+                let address = self.config_address.to_le_bytes();
+                data[offset..offset + len].copy_from_slice(&address[start..start + len]);
+                offset += len;
+                continue;
+            }
+            let len = data.len() - offset;
+            let Some((bus, device, function, register)) = self.decode_address() else {
+                data[offset..offset + len].fill(0xff);
+                offset += len;
+                continue;
+            };
+            let config_offset = register + (current - 0xcfc);
+            let bdf = (bus, device, function);
+            let value = if let Some(dev) = self.device(bdf) {
+                dev.config_read(config_offset, len)
+            } else if let Some((pf, index)) = self.sriov_vf(bdf) {
+                pf.sriov_vf_config_read(index, config_offset, len)
+            } else {
+                0xffff_ffff
+            };
+            for (index, byte) in data[offset..offset + len].iter_mut().enumerate() {
+                *byte = (value >> (8 * index.min(3))) as u8;
+            }
+            offset += len;
+        }
+        if debug {
+            eprintln!("  -> data={data:02x?}");
+        }
+        true
     }
 
     /// Handle a legacy config-space I/O write.
     pub fn io_write(&mut self, port: u16, data: &[u8]) -> bool {
-        if (0xcf8..=0xcff).contains(&port) {
-            let debug = std::env::var_os("RHETSIM_X86_DEBUG").is_some();
-            if debug {
-                eprintln!("pci io_write port={port:#x} data={data:02x?}");
-            }
-            let mut value = 0u32;
-            for (index, byte) in data.iter().enumerate().take(4) {
-                value |= (*byte as u32) << (8 * index);
-            }
-            if port < 0xcfc {
-                let shift = (port as usize - 0xcf8) * 8;
-                if data.len() == 4 {
-                    self.config_address = value;
-                } else {
-                    let mask = !(0xffu32 << shift);
-                    self.config_address = (self.config_address & mask) | (value << shift);
+        if !(0xcf8..=0xcff).contains(&port) || usize::from(port).saturating_add(data.len()) > 0xd00
+        {
+            return false;
+        }
+        if data.is_empty() {
+            return true;
+        }
+        let debug = std::env::var_os("RHETSIM_X86_DEBUG").is_some();
+        if debug {
+            eprintln!("pci io_write port={port:#x} data={data:02x?}");
+        }
+        const ADDRESS_MASK: u32 = 0x80ff_fffc;
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let current = usize::from(port) + offset;
+            if current < 0xcfc {
+                let len = (data.len() - offset).min(0xcfc - current);
+                let start = current - 0xcf8;
+                for index in 0..len {
+                    let shift = 8 * (start + index);
+                    let mask = 0xffu32 << shift;
+                    let byte = u32::from(data[offset + index]);
+                    self.config_address = (self.config_address & !mask) | (byte << shift);
                 }
+                self.config_address &= ADDRESS_MASK;
                 if debug {
                     eprintln!("  config_address -> {:#010x}", self.config_address);
                 }
-            } else if let Some((bus, device, function, register)) = self.decode_address() {
-                if debug {
-                    eprintln!(
-                        "  write {bus:02x}:{device:02x}.{function} reg={register:#x} value={value:#010x}"
-                    );
+                offset += len;
+                continue;
+            }
+            let len = data.len() - offset;
+            if let Some((bus, device, function, register)) = self.decode_address() {
+                let mut value = 0u32;
+                for (index, byte) in data[offset..offset + len].iter().enumerate() {
+                    value |= u32::from(*byte) << (8 * index.min(3));
                 }
+                let config_offset = register + (current - 0xcfc);
                 let bdf = (bus, device, function);
-                let offset = register + (port as usize - 0xcfc);
                 let mut handled = false;
                 if bdf.0 == 0 && bdf.2 == 0 {
                     if let Some(port_index) = self.root_port_index_by_device(bdf.1) {
                         if self.root_ports[port_index].slot.is_some()
-                            && self.write_slot_register(port_index, offset, data.len(), value)
+                            && self.write_slot_register(port_index, config_offset, len, value)
                         {
                             handled = true;
                         }
@@ -548,18 +575,18 @@ impl PciHost {
                 }
                 if !handled {
                     if let Some(dev) = self.device(bdf) {
-                        dev.config_write(offset, data.len(), value);
+                        dev.config_write(config_offset, len, value);
                     } else if let Some((pf, index)) = self.sriov_vf(bdf) {
-                        pf.sriov_vf_config_write(index, offset, data.len(), value);
+                        pf.sriov_vf_config_write(index, config_offset, len, value);
                     }
                 }
                 if bdf.0 != 0 {
-                    self.enforce_bar_windows(bdf, offset, data.len());
+                    self.enforce_bar_windows(bdf, config_offset, len);
                 }
             }
-            return true;
+            offset += len;
         }
-        false
+        true
     }
 
     pub fn mmio_read(&mut self, addr: u64, data: &mut [u8]) -> bool {

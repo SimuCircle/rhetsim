@@ -15,7 +15,7 @@ impl ArchState {
             0 => {
                 // XTheadCmo cache maintenance is a no-op for this model.
                 if rd == 0 && (raw >> 25) & 0x7F <= 1 {
-                    self.pc += self.insn_size;
+                    self.pc = self.pc.wrapping_add(self.insn_size);
                 } else {
                     self.illegal_insn();
                 }
@@ -137,7 +137,7 @@ impl ArchState {
                 }
             }
         }
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
     }
     /// th.ext / th.extu bitfield extraction.
     pub(crate) fn execute_thead_extract(&mut self, raw: u32, rd: u8, rs1: u8, signed: bool) {
@@ -158,7 +158,7 @@ impl ArchState {
             val |= !mask;
         }
         self.set_rd(rd, val);
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
     }
     pub(crate) fn thead_load_val(
         &mut self,
@@ -267,7 +267,7 @@ impl ArchState {
                 }
                 self.regs[rs1 as usize] = base.wrapping_add(inc_imm);
             }
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return;
         }
 
@@ -311,7 +311,7 @@ impl ArchState {
                     return;
                 }
             }
-            self.pc += self.insn_size;
+            self.pc = self.pc.wrapping_add(self.insn_size);
             return;
         }
 
@@ -356,7 +356,7 @@ impl ArchState {
                 return;
             }
         }
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
     }
     /// XTheadFMemIdx floating-point indexed loads and stores.
     pub(crate) fn execute_thead_fmem(
@@ -436,6 +436,6 @@ impl ArchState {
                 return;
             }
         }
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
     }
 }

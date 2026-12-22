@@ -27,9 +27,13 @@ pub fn effective_rm(rm: u8, frm: u8) -> u8 {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod host {
-    // glibc x86_64 fenv values.
+    // glibc fenv exception bits are shared by x86_64 and aarch64, while
+    // the rounding-mode constants are architecture-specific.
     pub const FE_INVALID: i32 = 0x01;
     pub const FE_DIVBYZERO: i32 = 0x04;
     pub const FE_OVERFLOW: i32 = 0x08;
@@ -37,9 +41,20 @@ mod host {
     pub const FE_INEXACT: i32 = 0x20;
     pub const FE_ALL: i32 = FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | FE_INEXACT;
     pub const FE_TONEAREST: i32 = 0x000;
+
+    #[cfg(target_arch = "x86_64")]
     pub const FE_DOWNWARD: i32 = 0x400;
+    #[cfg(target_arch = "x86_64")]
     pub const FE_UPWARD: i32 = 0x800;
+    #[cfg(target_arch = "x86_64")]
     pub const FE_TOWARDZERO: i32 = 0xC00;
+
+    #[cfg(target_arch = "aarch64")]
+    pub const FE_UPWARD: i32 = 0x40_0000;
+    #[cfg(target_arch = "aarch64")]
+    pub const FE_DOWNWARD: i32 = 0x80_0000;
+    #[cfg(target_arch = "aarch64")]
+    pub const FE_TOWARDZERO: i32 = 0xC0_0000;
 
     extern "C" {
         pub fn feclearexcept(excepts: i32) -> i32;
@@ -53,7 +68,10 @@ mod host {
 /// RMM (rm=4) has no host equivalent and is approximated by round-to-nearest;
 /// no selected riscv-tests case depends on it.
 pub fn begin(rm: u8, frm: u8) {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     // SAFETY: libc fenv functions take plain integer constants and mutate
     // only the calling thread's floating-point environment.
     unsafe {
@@ -66,7 +84,10 @@ pub fn begin(rm: u8, frm: u8) {
         host::fesetround(mode);
         host::feclearexcept(host::FE_ALL);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
     {
         let _ = (rm, frm);
     }
@@ -75,7 +96,10 @@ pub fn begin(rm: u8, frm: u8) {
 /// Read the host exceptions raised since [`begin`], clear them and restore
 /// round-to-nearest.
 pub fn end() -> u32 {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     // SAFETY: libc fenv query/update calls operate on the calling thread's
     // floating-point environment with valid flag constants.
     unsafe {
@@ -100,7 +124,10 @@ pub fn end() -> u32 {
         }
         flags
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
     {
         0
     }
@@ -108,7 +135,10 @@ pub fn end() -> u32 {
 
 /// Restore round-to-nearest and clear pending exceptions without reporting.
 pub fn reset_host() {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     // SAFETY: libc fenv reset calls operate on the calling thread's
     // floating-point environment with valid constants.
     unsafe {

@@ -222,7 +222,7 @@ impl RiscvFrontend {
             }
 
             insns.push((insn, pc, size, raw as u32));
-            pc += size;
+            pc = pc.wrapping_add(size);
 
             if is_block_end || insns.len() >= max_insns {
                 break;

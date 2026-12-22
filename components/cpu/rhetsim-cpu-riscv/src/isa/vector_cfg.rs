@@ -160,7 +160,7 @@ impl ArchState {
         let vl = self.csr.vl;
         self.set_rd(rd, vl);
         self.mark_vector_dirty();
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
         true
     }
     /// Vector instructions are illegal unless the CPU profile implements V

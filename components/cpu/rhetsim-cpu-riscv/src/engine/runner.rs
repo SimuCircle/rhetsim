@@ -229,7 +229,7 @@ impl RiscvCpu {
                 // translation for the second halfword; physical pages are not
                 // guaranteed to be contiguous.
                 let hi_pa = if pc & 0xfff == 0xffe {
-                    match cpu.translate(pc + 2, mmu::AccessType::Fetch, 2) {
+                    match cpu.translate(pc.wrapping_add(2), mmu::AccessType::Fetch, 2) {
                         Ok(hi_pa) => hi_pa,
                         Err(fault) => return Err((fault.cause, fault.tval)),
                     }
@@ -358,7 +358,7 @@ impl RiscvCpu {
                 } else {
                     self.wfi = true;
                     self.wfi_pulse = true;
-                    self.pc += 4; // WFI is always 4 bytes
+                    self.pc = self.pc.wrapping_add(4); // WFI is always 4 bytes
                 }
             }
             8 => {
@@ -375,7 +375,7 @@ impl RiscvCpu {
                     self.cur_raw = state.raw_insn as u32;
                     self.illegal_insn();
                 } else {
-                    self.pc += 4;
+                    self.pc = self.pc.wrapping_add(4);
                     self.sfence_count += 1;
                     self.tlb.flush();
                     self.flush_fast_tlb();
@@ -390,7 +390,7 @@ impl RiscvCpu {
                 // FENCE.I
                 self.pc = state.exit_pc;
                 self.cur_raw = state.raw_insn as u32;
-                self.pc += 4;
+                self.pc = self.pc.wrapping_add(4);
                 self.insn_count += 1;
                 self.fence_i();
             }
@@ -415,7 +415,7 @@ impl RiscvCpu {
                 self.pc = state.exit_pc;
                 self.cur_raw = state.raw_insn as u32;
                 self.insn_count += 1;
-                self.pc += 4;
+                self.pc = self.pc.wrapping_add(4);
                 std::sync::atomic::fence(Ordering::SeqCst);
             }
             _ => {

@@ -553,3 +553,34 @@ fn quick_topology_matches_reference_machines() {
         }
     }
 }
+
+#[test]
+fn x86_manifest_plumbs_dpu_vf_net_and_enables_endpoint() {
+    let overrides = Overrides {
+        x86: Some(X86Overrides {
+            payload: Some("/tmp/hello.bin".into()),
+            riscv_soc_vf_net: Some("user".to_string()),
+            ..X86Overrides::default()
+        }),
+        ..Overrides::default()
+    };
+    let manifest = build_x86_manifest(&overrides, false).unwrap();
+    let dpu = manifest
+        .units
+        .iter()
+        .find(|unit| unit.kind == "rhetsim-dpu-sapphire")
+        .expect("vf_net must enable the DPU endpoint");
+    assert_eq!(dpu.config["vf_net"], "user");
+    assert_eq!(dpu.config["host"], "cpu0");
+
+    let bad = Overrides {
+        x86: Some(X86Overrides {
+            payload: Some("/tmp/hello.bin".into()),
+            riscv_soc_vf_net: Some("bogus".to_string()),
+            ..X86Overrides::default()
+        }),
+        ..Overrides::default()
+    };
+    let error = build_x86_manifest(&bad, false).expect_err("invalid vf_net backend");
+    assert!(error.contains("invalid vf_net"), "{error}");
+}

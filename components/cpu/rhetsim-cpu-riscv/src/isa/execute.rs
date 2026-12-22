@@ -38,11 +38,11 @@ impl ArchState {
         match insn {
             Instruction::Lui { rd, imm } => {
                 self.set_rd(rd, imm as u64);
-                self.pc += self.insn_size;
+                self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::Auipc { rd, imm } => {
                 self.set_rd(rd, self.pc.wrapping_add(imm as u64));
-                self.pc += self.insn_size;
+                self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::Jal { rd, offset } => {
                 let target = self.pc.wrapping_add(offset as u64);
@@ -50,7 +50,7 @@ impl ArchState {
                     let _ = self.take_trap(0, target);
                     return;
                 }
-                self.set_rd(rd, self.pc + self.insn_size);
+                self.set_rd(rd, self.pc.wrapping_add(self.insn_size));
                 self.pc = target;
             }
             Instruction::Jalr { rd, rs1, offset } => {
@@ -59,7 +59,7 @@ impl ArchState {
                     let _ = self.take_trap(0, target);
                     return;
                 }
-                self.set_rd(rd, self.pc + self.insn_size);
+                self.set_rd(rd, self.pc.wrapping_add(self.insn_size));
                 self.pc = target;
             }
             Instruction::Branch {
@@ -87,7 +87,7 @@ impl ArchState {
                     }
                     self.pc = target;
                 } else {
-                    self.pc += self.insn_size;
+                    self.pc = self.pc.wrapping_add(self.insn_size);
                 }
             }
             Instruction::Load {
@@ -121,7 +121,7 @@ impl ArchState {
                     _ => 0,
                 };
                 self.set_rd(rd, val);
-                self.pc += self.insn_size;
+                self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::Store {
                 funct3,
@@ -141,7 +141,7 @@ impl ArchState {
                     let _ = self.take_trap(fault.cause, fault.tval);
                     return;
                 }
-                self.pc += self.insn_size;
+                self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::FpLoad {
                 width,
@@ -236,7 +236,7 @@ impl ArchState {
                     // th.sync orders memory and devices; model it as a full
                     // host barrier just like FENCE in an SMP build.
                     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-                    self.pc += self.insn_size;
+                    self.pc = self.pc.wrapping_add(self.insn_size);
                 } else {
                     let _ = self.illegal_insn();
                 }
@@ -275,7 +275,7 @@ impl ArchState {
                     _ => 0,
                 };
                 self.set_rd(rd, val);
-                self.pc += self.insn_size;
+                self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::Op {
                 funct3,
@@ -308,7 +308,7 @@ impl ArchState {
                     }
                 };
                 self.set_rd(rd, val);
-                self.pc += self.insn_size;
+                self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::OpImm32 {
                 funct3,
@@ -332,7 +332,7 @@ impl ArchState {
                     _ => 0,
                 };
                 self.set_rd(rd, val as i32 as i64 as u64);
-                self.pc += self.insn_size;
+                self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::Op32 {
                 funct3,
@@ -360,7 +360,7 @@ impl ArchState {
                     }
                 };
                 self.set_rd(rd, val as i32 as i64 as u64);
-                self.pc += self.insn_size;
+                self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::Csr {
                 funct3,
@@ -483,7 +483,7 @@ impl ArchState {
                         _ => {}
                     }
                 }
-                self.pc += self.insn_size;
+                self.pc = self.pc.wrapping_add(self.insn_size);
                 // Enabling interrupts must be visible at the next instruction
                 // boundary. The exec loop polls every 1024 instructions, but
                 // the Linux idle loop is much shorter: `csrsi sstatus,2`
@@ -533,7 +533,7 @@ impl ArchState {
                 }
                 self.wfi = true;
                 self.wfi_pulse = true;
-                self.pc += self.insn_size;
+                self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::SfenceVma { .. } => {
                 if self.priv_mode < csr::PRV_S
@@ -544,7 +544,7 @@ impl ArchState {
                 }
                 self.tlb.flush();
                 self.flush_fast_tlb();
-                self.pc += self.insn_size;
+                self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::Amo {
                 funct5,
@@ -590,7 +590,7 @@ impl ArchState {
                     let _ = self.take_trap(cause, va);
                     return;
                 }
-                self.pc += self.insn_size;
+                self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::Ecall => {
                 let cause = match self.priv_mode {
@@ -607,14 +607,14 @@ impl ArchState {
             }
             Instruction::Fence => {
                 mem.fence();
-                self.pc += self.insn_size;
+                self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::FenceI => {
                 // A cold interpreted FENCE.I must flush this hart's JIT cache
                 // too (the compiled exit does); MTTCG additionally bumps the
                 // shared epoch so remote harts drop stale blocks.
                 mem.fence_i();
-                self.pc += self.insn_size;
+                self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::Vector { raw } => {
                 self.execute_vector(mem, raw);
@@ -730,6 +730,6 @@ impl ArchState {
                 return;
             }
         }
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
     }
 }

@@ -424,3 +424,18 @@ fn arch_selects_default_machine_and_checks_compatibility() {
     .expect_err("unknown arch");
     assert!(error.contains("unknown architecture"), "{error}");
 }
+
+#[test]
+fn parses_riscv_soc_vf_net() {
+    let args = vec![
+        "rhetsim".to_string(),
+        "-machine".to_string(),
+        "x86-kvm".to_string(),
+        "-kernel".to_string(),
+        "bzImage".to_string(),
+        "--riscv-soc-vf-net".to_string(),
+        "user".to_string(),
+    ];
+    let config = parse(&args).expect("parse");
+    assert_eq!(config.riscv_soc_vf_net.as_deref(), Some("user"));
+}

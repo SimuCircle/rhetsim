@@ -129,7 +129,7 @@ impl ArchState {
             }
         };
         self.set_rd(rd, value);
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
     }
     pub fn clmul(a: u64, b: u64) -> (u64, u64) {
         let mut lo = 0u64;
@@ -217,6 +217,6 @@ impl ArchState {
             return;
         };
         self.set_rd(rd, value);
-        self.pc += self.insn_size;
+        self.pc = self.pc.wrapping_add(self.insn_size);
     }
 }

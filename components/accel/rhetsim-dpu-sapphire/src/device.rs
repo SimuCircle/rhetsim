@@ -75,6 +75,8 @@ struct BuildContext {
     virtio_sram: Arc<DpuMemory>,
     bridge: Option<Arc<DpuBridge>>,
     timeline: Option<TimelineHandle>,
+    /// Host-assigned INTx line for the endpoint's functions (VFs included).
+    interrupt_line: Option<u32>,
 }
 
 impl RiscvSocDevice {
@@ -126,6 +128,7 @@ impl RiscvSocDevice {
             virtio_sram,
             bridge: None,
             timeline: None,
+            interrupt_line: None,
         })
     }
 
@@ -154,6 +157,7 @@ impl RiscvSocDevice {
             virtio_sram,
             bridge: Some(Arc::clone(&bridge)),
             timeline,
+            interrupt_line: Some(context.interrupt_line),
         })?;
         bridge.set_guest(guest_mem, context.guest_size);
         if let Some(timeline) = device.timeline.take() {
@@ -172,6 +176,7 @@ impl RiscvSocDevice {
             virtio_sram,
             bridge,
             timeline,
+            interrupt_line,
         } = args;
         let mut config = PciConfig::new_64(VENDOR_ID, DEVICE_ID, 1, CLASS_CODE, BAR_SIZE);
         let msix_table = MsixTable::new(MSIX_VECTORS, MSIX_TABLE_OFFSET, MSIX_PBA_OFFSET);
@@ -209,6 +214,14 @@ impl RiscvSocDevice {
         if sriov_vfs > 0 {
             config.enable_sriov_with_layout(bdf, sriov_vfs, vf_device_id, VF_BAR0_SIZE, 2, 2)?;
         }
+        let vf_interrupt_line = match interrupt_line {
+            Some(line) => Some(u8::try_from(line).map_err(|_| {
+                rhetsim_kit::error::RhetError::InvalidConfig(format!(
+                    "PCIe endpoint interrupt line {line} exceeds 255"
+                ))
+            })?),
+            None => None,
+        };
         let mut vf_virtio: [Option<Box<dyn VirtioPciFunction>>; MAX_VFS] =
             std::array::from_fn(|_| None);
         if let (Some(vf_net), Some(mem)) = (vf_net.as_ref(), guest_mem.as_ref()) {
@@ -218,12 +231,12 @@ impl RiscvSocDevice {
                 };
                 let mac = [0x52, 0x54, 0x00, 0x01, 0x00, (index + 1) as u8];
                 let backend = net_backend(mac, &vf_net.kind, Arc::clone(&vf_net.kicker))?;
-                *slot = Some(virtio_function(
-                    vf_bdf,
-                    backend,
-                    Arc::clone(mem),
-                    Arc::clone(&msi),
-                )?);
+                let mut function =
+                    virtio_function(vf_bdf, backend, Arc::clone(mem), Arc::clone(&msi))?;
+                if let Some(line) = vf_interrupt_line {
+                    function.set_interrupt_line(line);
+                }
+                *slot = Some(function);
             }
         }
         let dma_inner_size = if os_mode {
