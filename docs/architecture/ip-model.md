@@ -171,7 +171,7 @@ load（注册） → select（选择） → instantiate（实例化） → unloa
 | 阶段 | 发生什么 | 不做什么 |
 |---|---|---|
 | **load** | 插件入口把 `ComponentClass`/`ComponentDescriptor` + 工厂注册进 `ComponentCatalog`；`--list-units` 可见并标注来源（builtin/external） | 不创建实例、不占地址、不接 IRQ |
-| **select** | manifest 的 `kind` 引用或控制面 `add` 命令选中该 IP；按 schema 校验配置 | 不产生副作用 |
+| **select** | manifest 的 `kind` 引用或控制面 `add` 命令选中该 IP；按 class 的 `validate_config`（若提供）校验配置 | 不产生副作用 |
 | **instantiate** | Realizer 创建 Unit、映射地址窗口、接 IRQ/DMA、调用 `realize` | — |
 | **unload** | 引用计数为零时卸载插件；有活实例则拒绝（`busy`） | 不允许带走活实例 |
 

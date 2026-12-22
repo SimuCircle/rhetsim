@@ -804,6 +804,106 @@ const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
 }
 
 #[test]
+fn schema_without_validator_is_discovery_only_and_conformance_rejects_strict_schema() {
+    let dir =
+        std::env::temp_dir().join(format!("rhetsim-plugin-schema-only-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
+    let src = r#"
+#include "rhetsim_plugin.h"
+#define RH_STR_LITERAL(value) { (value), sizeof(value) - 1 }
+static int dummy_unit;
+static void *create_unit(RhStr id, RhStr config, const RhHostUnitV1 *host, RhErrorV1 *err) {
+    (void)id;
+    (void)config;
+    (void)host;
+    (void)err;
+    return &dummy_unit;
+}
+static void destroy_unit(void *unit) { (void)unit; }
+static const RhUnitOpsV1 OPS = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = create_unit,
+    .destroy = destroy_unit,
+};
+static const char SCHEMA[] =
+    "{\"$schema\":\"http://json-schema.org/draft-07/schema#\","
+    "\"type\":\"object\","
+    "\"properties\":{\"period_ns\":{\"type\":\"integer\"}},"
+    "\"additionalProperties\":false}";
+static const RhClassDescV1 CLASS = {
+    .struct_size = (uint32_t)sizeof(RhClassDescV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .kind = RH_STR_LITERAL("schema-only-plugin"),
+    .version = RH_STR_LITERAL("0.1.0"),
+    .category = RH_CATEGORY_MISC,
+    .roles = RH_ROLE_MMIO_DEVICE,
+    .caps = 0,
+    .fidelities = RH_FIDELITY_FUNCTIONAL,
+    .singleton = 0,
+    .concurrency = RH_CONCURRENCY_HOST_LOCKED,
+    .config_schema = RH_STR_LITERAL(SCHEMA),
+    .ops = &OPS,
+};
+static const RhPluginV1 PLUGIN = {
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = RH_STR_LITERAL("schema-only-plugin"),
+    .version = RH_STR_LITERAL("0.1.0"),
+    .class_count = 1,
+    .classes = &CLASS,
+};
+const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
+    (void)host;
+    (void)err;
+    return &PLUGIN;
+}
+"#;
+    let lib = compile_c(src, &include, &dir, "schema_only_plugin");
+    let loaded = load_plugin(&lib).expect("schema-only plugin loads");
+    let class = loaded.class("schema-only-plugin").expect("class").clone();
+    assert!(class
+        .schema_json
+        .as_ref()
+        .is_some_and(|schema| schema["additionalProperties"] == json!(false)));
+    // Without validate_config the host only checks JSON object shape; the
+    // schema is discovery/conformance metadata, not a host-run validator.
+    assert!(
+        class.validate_config_value(&json!({"unknown": 1})).is_ok(),
+        "host must not execute JSON Schema when validate_config is absent"
+    );
+    let shape_error = class
+        .validate_config_value(&json!(["not", "an", "object"]))
+        .expect_err("non-object config shape rejected");
+    assert!(
+        shape_error.contains("config must be a JSON object"),
+        "{shape_error}"
+    );
+    let report = Conformance::new(class).config(json!({"unknown": 1})).run();
+    assert!(
+        !report.passed(),
+        "strict schema without validate_config must fail conformance:\n{}",
+        report.to_json()
+    );
+    let config_case = report
+        .cases
+        .iter()
+        .find(|case| case.name == "config")
+        .expect("config case");
+    assert!(
+        config_case
+            .detail
+            .contains("unknown config field was accepted"),
+        "{}",
+        config_case.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn analytical_fidelity_plugin_is_rejected_at_load() {
     let dir =
         std::env::temp_dir().join(format!("rhetsim-plugin-analytical-{}", std::process::id()));

@@ -78,7 +78,12 @@ DPU Gen1/Gen2a、Corundum NIC、Sagora GPGPU、ARM/RISC-V CPU 等 v1.0 首批
   设备描述，realizer 对声明 `ADDRESSABLE`/`IRQ_SOURCE` 且无
   `SystemDescriber` 的外部 class 输出 warning 并跳过（`DEC-007`）；
 - config 用 **JSON bytes + schema**，不把每个组件的 typed config 映射成
-  C struct；
+  C struct；其中 `config_schema` 是发现/工具元数据与 conformance 的未知字段
+  探针，host 不执行通用 JSON Schema 校验。实际配置校验由插件的
+  `validate_config` 回调完成；未提供时 host 只保证 JSON object/null 形态。
+  `ip install` 的 conformance 会对 `additionalProperties: false` 的 schema
+  做未知字段探针，而 `--plugin` 直接加载不运行 conformance，因此插件作者
+  应提供 `validate_config` 才能在所有入口拒绝非法配置；
 - unit 用 opaque handle + `RhUnitOpsV1` vtable；
 - 资源由 host 以 opaque handle + callback vtable 注入：`RhHostApiV1` 提供
   log/error，`RhHostUnitV1` 提供 clock、trace、DMA read/write 与 IRQ set；
@@ -102,7 +107,8 @@ DPU Gen1/Gen2a、Corundum NIC、Sagora GPGPU、ARM/RISC-V CPU 等 v1.0 首批
 - `mmio_read` / `mmio_write` / `mmio_size`；
 - 通过 `RhHostUnitV1` 回调访问 clock/time、trace、DMA read/write 与
   IRQ set；
-- config 是 JSON（由 host 先按 class schema 校验后传入）。
+- config 是 JSON；host 先做 object/null 形态检查并调用插件声明的
+  `validate_config`（若提供），再把 config bytes 传给 `create`。
 
 Simple memory vtable：
 
@@ -213,8 +219,13 @@ ABI v1 的 host API：
   没有匹配 port 时 realize fail-closed；平台没有任何 boundary DMA/翻译域
   时才允许 identity 回退（经域内 MemBus + 组件 world）。v1 不向插件暴露
   TranslationDomain 编程句柄（IOMMU 设备本身由内置/后续 ABI 提供）；
-- config/schema：host 先按 class 在 `RhClassDescV1` 中声明的 schema 校验
-  JSON，再把 config bytes 传给 `create`/`validate_config`。
+- config/schema：host 对 config 只保证 JSON object/null 形态，并在
+  `validate_config_value` 阶段调用插件声明的 `validate_config` 回调（若
+  提供）；`RhClassDescV1` 的 `config_schema` 用于工具/发现和 conformance
+  的 `additionalProperties` 探针，host 不执行通用 JSON Schema 校验。未提供
+  `validate_config` 时 `--plugin` 直接加载会接受任意 object 配置；`ip
+  install` 的 conformance 会拒绝 schema 严格但缺少 validator 的插件，因此
+  插件作者应提供 `validate_config`。
 
 不提供：
 
@@ -242,7 +253,8 @@ package/ABI/class/library/version/license；`ip install`/`ip load` 只接受
   - descriptor 字符串生命周期；
   - unload 有实例时拒绝；
   - thread safety（并发 MMIO）；
-  - schema 校验；
+  - config schema/validator 契约（schema 用于发现/conformance 探针，
+    `validate_config` 执行实际校验）；
   - malformed descriptor 安全拒绝（struct_size 截断、null `classes`/`ops`/
     create/destroy、非法 UTF-8、重复 class、超大 class_count、非法 profiles
     JSON）与 host 回调 null/越界参数；

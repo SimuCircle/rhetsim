@@ -869,6 +869,13 @@ pub fn cross_model_applied_rules(observations: &[CrossModelObservation]) -> Vec<
     rules
 }
 
+/// Check a representative config through the class validator, then probe
+/// unknown fields when the schema declares `additionalProperties: false`.
+///
+/// The schema is discovery metadata, not a general JSON Schema validator;
+/// the probe relies on the class validator rejecting the injected
+/// `conformance_unknown` field. Without a validator the probe fails, so
+/// strict schemas require `validate_config` to pass conformance.
 pub fn check_config(class: &ComponentClass, config: &Value) -> Result<(), String> {
     let empty = Value::Object(serde_json::Map::new());
     let config = if config.is_null() { &empty } else { config };
