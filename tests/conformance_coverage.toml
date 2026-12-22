@@ -12,6 +12,10 @@
 # Enforced by tests/components/conformance_inventory.rs.
 
 [[covered]]
+kind = "rhetsim-bus-pci"
+suite = "components/bus-pci/conformance.rs"
+
+[[covered]]
 kind = "rhetsim-cpu-arm"
 suite = "components/cpu-arm/conformance.rs"
 
@@ -40,6 +44,34 @@ kind = "rhetsim-io-uart"
 suite = "components/io-uart/conformance.rs"
 
 [[covered]]
+kind = "rhetsim-io-virtio-blk"
+suite = "components/virtio/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-io-virtio-blk-pci"
+suite = "components/virtio/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-io-virtio-console-pci"
+suite = "components/virtio/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-io-virtio-iommu-pci"
+suite = "components/virtio/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-io-virtio-net"
+suite = "components/virtio/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-io-virtio-net-pci"
+suite = "components/virtio/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-io-virtio-rng-pci"
+suite = "components/virtio/conformance.rs"
+
+[[covered]]
 kind = "rhetsim-k230-ai2d"
 suite = "components/perf-ai2d/conformance.rs"
 
@@ -62,10 +94,6 @@ suite = "components/memory/conformance.rs"
 [[covered]]
 kind = "rhetsim-npu-selfdef"
 suite = "components/accel-npu/conformance.rs"
-
-[[waived]]
-kind = "rhetsim-bus-pci"
-reason = "priority follow-up: covered by PCI host/IOMMU/MSI runtime tests; Conformance suite pending"
 
 [[waived]]
 kind = "rhetsim-cpu-x86"
@@ -130,34 +158,6 @@ reason = "baseline waiver: component unit/integration tests cover behavior; Conf
 [[waived]]
 kind = "rhetsim-io-sdhci"
 reason = "baseline waiver: component unit/integration tests cover behavior; Conformance suite pending"
-
-[[waived]]
-kind = "rhetsim-io-virtio-blk"
-reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
-
-[[waived]]
-kind = "rhetsim-io-virtio-blk-pci"
-reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
-
-[[waived]]
-kind = "rhetsim-io-virtio-console-pci"
-reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
-
-[[waived]]
-kind = "rhetsim-io-virtio-iommu-pci"
-reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
-
-[[waived]]
-kind = "rhetsim-io-virtio-net"
-reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
-
-[[waived]]
-kind = "rhetsim-io-virtio-net-pci"
-reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
-
-[[waived]]
-kind = "rhetsim-io-virtio-rng-pci"
-reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
 
 [[waived]]
 kind = "rhetsim-misc-composite-npu"

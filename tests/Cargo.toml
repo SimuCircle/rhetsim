@@ -162,6 +162,10 @@ name = "components-accel-ai2d-functional"
 path = "components/accel-ai2d/functional.rs"
 
 [[test]]
+name = "components-bus-pci-conformance"
+path = "components/bus-pci/conformance.rs"
+
+[[test]]
 name = "components-accel-kpu-functional"
 path = "components/accel-kpu/functional.rs"
 
@@ -291,6 +295,10 @@ path = "components/perf-ai2d/conformance.rs"
 [[test]]
 name = "components-perf-kpu-conformance"
 path = "components/perf-kpu/conformance.rs"
+
+[[test]]
+name = "components-virtio-conformance"
+path = "components/virtio/conformance.rs"
 
 [[test]]
 name = "components-conformance-inventory"
