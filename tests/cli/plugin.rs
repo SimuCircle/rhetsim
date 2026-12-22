@@ -165,7 +165,7 @@ fn cli_rejects_plugin_without_model_evidence() {
     );
     assert!(
         stderr(&output).contains(
-            "models are empty but declared fidelity 'analytical' requires a model declaration with evidence"
+            "ABI v1 supports only functional fidelity (declared 'analytical'); non-functional models require ABI v2"
         ),
         "{}",
         stderr(&output)

@@ -16,6 +16,11 @@
 | **不需要知道** | 插件 ABI、Domain/Boundary、注册表、总线映射 | 场景怎么用、guest 怎么启动 |
 | **成功标准** | 选一个 demo 场景就能跑，不写平台代码 | 一个 crate/IP 包，不改核心/CLI，conformance 通过 |
 
+> 外部动态 IP 在 ABI v1 仅覆盖简单设备（显式 `ip.toml`、MMIO/IRQ/DMA/简单
+> memory、`Functional` fidelity）；DPU/GPGPU/Corundum/CPU 等首版为内置
+> `ComponentClass` 参考模型，完整外部 IP 能力属 ABI v2（post-v1.0，
+> `DEC-007`）。详见 `component-kit-abi.md` §2.1 与 §16。
+
 **硬规则：软件用户的默认路径上不出现 plugin、ABI、registry、domain、
 boundary 这些词。** 复杂度只能出现在组件开发者入口或显式的开发者通道里。
 

@@ -1,6 +1,6 @@
 # Component Kit ABI（A7）设计决策
 
-> 状态：ABI v1 决策与接口契约 · 2026-12-15
+> 状态：ABI v1 决策与接口契约 · 2026-12-15（2026-12-22 增补外部 IP 边界 DEC-007）
 >
 > 本文记录 **Component Kit ABI v1** 的边界、决策与接口契约；C 结构体/函数
 > 声明以 `foundation/rhetsim-plugin-abi/include/rhetsim_plugin.h` 为准。
@@ -15,6 +15,14 @@ A7 的目标：让组件/IP 可以被外部作者编写、打包、安装、加�
 模拟器核心/CLI。
 
 v1 只做**设备类组件**的动态 ABI；CPU/exec/boundary 仍保持内置。
+
+**外部 IP 边界（`DEC-007`，2026-12-22）**：ABI v1 的外部动态 IP 范围冻结为
+简单设备（显式 manifest + MMIO/IRQ/DMA/简单 memory + `Functional`
+fidelity）。DPU/GPGPU/Corundum/CPU 等复杂/平台内 IP 在 v1.0 以内置
+`ComponentClass` 参考模型交付；完整外部 IP（`ComponentBehavior`/
+`SystemDescriber`、`ModelDesc`/evidence/metrics、timer/async/生命周期、
+PCIe endpoint/composite/executable 等）作为 ABI v2 的 post-v1.0 触发式
+工作流，不在 v1.0 范围内。
 
 ## 2. 覆盖范围（A1）
 
@@ -33,6 +41,23 @@ v1 不做：
 builtin 和 external 共用同一个 `ComponentClass` 模型，只差链接时刻；
 外部动态来源标 `ComponentSource::External`。
 
+### 2.1 外部 IP 能力矩阵（DEC-007）
+
+| 能力 | 内置 `ComponentClass` | ABI v1 外部插件 | ABI v2（post-v1.0，`DEC-007` 触发） |
+|---|---|---|---|
+| MMIO / IRQ / DMA / 简单 memory | ✅ | ✅ 显式 `ip.toml`、Session `ip load/unload`、`<unit-id>.dma` `DmaPort`/`TranslationDomain` 绑定 | 扩展显式 `DmaPort`/IOMMU 句柄与翻译域交互 |
+| `ComponentBehavior` / `SystemDescriber` / DT/ACPI | ✅ | ✗ 动态描述符不携带；realizer 跳过并告警 | 目标能力（外部设备 DT/ACPI） |
+| `ModelDesc` / `ModelEvidence` / metrics | ✅ | ✗ 仅 `Functional`；非 `Functional` 在 load 阶段拒绝 | 目标能力（跨 ABI 模型证据/metrics） |
+| timer / async / tick | ✅ 内置实现 | ✗ 仅 host clock 回调，无调度契约 | 目标能力 |
+| quiesce / shutdown / power / snapshot / metrics / trace 专用入口 | ✅ 内置生命周期 | ✗ 仅通用 vtable | 目标能力 |
+| PCIe endpoint / composite / executable / CPU | ✅ 内置 | ✗ | 按需求扩展 |
+| boundary / IOMMU / fabric 插件 | ✅ 平台机制内置 | ✗ | 仍按平台机制评估，不作为普通 IP 插件 |
+
+DPU Gen1/Gen2a、Corundum NIC、Sagora GPGPU、ARM/RISC-V CPU 等 v1.0 首批
+复杂 IP 以内置 `ComponentClass`/参考模型交付；外部作者在 ABI v1 可交付
+简单设备。ABI v2 的完整范围与触发条件见
+`rhetsim-dev-platform:docs/plans/decisions.md` `DEC-007`。
+
 ## 3. ABI 边界（B1）
 
 - 插件导出 `rh_plugin_entry_v1(const RhHostApiV1*, RhErrorV1*) ->
@@ -49,7 +74,9 @@ builtin 和 external 共用同一个 `ComponentClass` 模型，只差链接时�
   `system_description`、`companions` 等）；动态插件 class 的 behavior 保持
   空默认值。roles、caps、fidelities 与 profiles 作为发现/展示元数据跨
   plugin/IP 边界保留；需要 behavior 编排的组件使用静态 `ComponentClass`，
-  后续 ABI 版本如需支持可追加字段；
+  后续 ABI 版本如需支持可追加字段；ABI v1 外部 class 不参与 DT/ACPI
+  设备描述，realizer 对声明 `ADDRESSABLE`/`IRQ_SOURCE` 且无
+  `SystemDescriber` 的外部 class 输出 warning 并跳过（`DEC-007`）；
 - config 用 **JSON bytes + schema**，不把每个组件的 typed config 映射成
   C struct；
 - unit 用 opaque handle + `RhUnitOpsV1` vtable；
@@ -61,7 +88,9 @@ builtin 和 external 共用同一个 `ComponentClass` 模型，只差链接时�
 - v1 支持的 roles/caps 以头文件 `RH_ROLES_SUPPORTED_V1` /
   `RH_CAPS_SUPPORTED_V1` 为准：roles 仅接受 MMIO device、IRQ source、
   DMA initiator、memory；caps 仅接受 addressable、IRQ source；
-  executable、IRQ sink、composite、timing model 等位保留给后续扩展。
+  executable、IRQ sink、composite、timing model 等位保留给后续扩展；
+  v1 loader 仅接受 `RH_FIDELITY_FUNCTIONAL`，非 Functional fidelity 在
+  load 阶段以 `PluginError::Invalid` 拒绝（`DEC-007`）。
   C 头常量与 `rhetsim-plugin-abi` Rust 常量由单元测试逐项校验一致。
 
 ## 4. Unit / memory vtable（VP1）
@@ -80,11 +109,14 @@ Simple memory vtable：
 - v1 的 memory 类组件同样走 Unit vtable + `ADDRESSABLE` capability（MMIO
   window）；独立的 `HostMemory`/simple-memory 专用 vtable 留后续扩展。
 
-不做（留 v2/后续）：
+不做（留 ABI v2，`DEC-007`）：
 
 - executable / `ExecutionBackend`；
-- IRQ sink、quiesce/shutdown、metrics/snapshot 专用 vtable 入口；
-- PCIe root complex / endpoint / composite。
+- IRQ sink、quiesce/shutdown/power、metrics/trace/snapshot 专用 vtable 入口；
+- timer/async/tick 专用契约（v1 仅通过 host clock 读取时间）；
+- PCIe root complex / endpoint / composite；
+- `SystemDescriber`/`ComponentBehavior`/`ModelDesc`/evidence 跨 ABI；
+- 显式 `DmaPort`/IOMMU 编程句柄（v1 仅按 `<unit-id>.dma` 自动绑定）。
 
 ## 5. 注册 / 加载 / 卸载（L1）
 
@@ -273,15 +305,23 @@ canonical Session event，有 live unit 时 unload 拒绝（`busy`）。
   Linux x86_64 验证；其他宿主平台后续补齐；
 - `ModelDesc`/`ModelEvidence`/`RegisterMap`/metrics 的跨 ABI 表示
   （v1 descriptor 只带 fidelities/config schema/IRQ ports，完整模型元数据
-  留后续）。因此 v1 动态插件只能声明 `RH_FIDELITY_FUNCTIONAL`；声明
-  `analytical` 及以上 fidelity 时，class 构造门禁
-  （`ComponentClassBuilder::build` 统一执行 `check_models`）在
-  `load_plugin` 阶段即以 `PluginError::Invalid` 拒绝——`--plugin` 与
-  `ip install` 都无法把该 class 带入注册表，IP install 不会落库；内置与
-  model-provider 类的证据仍由 `models` conformance 用例复核。ABI v2 引入
-  模型证据字段前，非 Functional 动态 IP 不能通过门禁；
+  留 ABI v2）。因此 v1 动态插件只能声明 `RH_FIDELITY_FUNCTIONAL`：loader
+  在 `convert_class` 阶段即对非 Functional fidelity 返回
+  `PluginError::Invalid`；`ComponentClassBuilder::build` 的 `check_models`
+  仍作为兜底门禁，`--plugin` 与 `ip install` 都无法把该 class 带入注册表，
+  IP install 不会落库；内置与 model-provider 类的证据仍由 `models`
+  conformance 用例复核；
 - simple-memory/HostMemory 专用 vtable 与 snapshot 可选 ABI；
-- ABI v2 扩展：IRQ sink、quiesce/shutdown、metrics/trace 专用入口；
+- **ABI v2（post-v1.0 触发式工作流，`DEC-007`；不阻塞 v1.0/`REL-M8`）**：
+  - `ComponentBehavior`/`SystemDescriber` 描述符扩展与外部设备 DT/ACPI；
+  - `ModelDesc`/`ModelEvidence`/metrics/trace 跨 ABI；
+  - 显式 `DmaPort`/IOMMU 绑定与 TranslationDomain 交互；
+  - timer/async/tick 调度与 quiesce/shutdown/reset/FLR/power/snapshot
+    生命周期；
+  - 必要的 PCIe endpoint/composite/executable/CPU 扩展与更广
+    conformance；
+  - 版本兼容策略与里程碑在启动时单列决策；触发条件见
+    `rhetsim-dev-platform:docs/plans/decisions.md` `DEC-007`；
 - IP package 签名/远程 registry；
 - CPU/exec ABI（当前仍为内置）；
 - 进程隔离/WASM 插件；
@@ -304,3 +344,4 @@ canonical Session event，有 live unit 时 unload 拒绝（`busy`）。
 | CK-CT1 | 复用 conformance + ABI 专项 + static/dynamic parity |
 | CK-SEC1 | native plugin 受信任，无沙箱 |
 | CK-IPM1 | IP 管理是 dev 控制面子系统（install/remove/list/load/unload） |
+| CK-ABI1 | ABI v1 外部 IP 仅简单设备（MMIO/IRQ/DMA/简单 memory、Functional）；DPU/GPGPU/Corundum/CPU 首版内置；ABI v2 post-v1.0 触发（DEC-007） |

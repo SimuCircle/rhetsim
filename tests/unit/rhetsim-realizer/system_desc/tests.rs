@@ -587,6 +587,42 @@ kind = "test-virtual-cpu"
 }
 
 #[test]
+fn external_plugin_mmio_without_describer_is_skipped_without_error() {
+    let mut catalog = rhetsim_kit::ComponentCatalog::new();
+    catalog.insert(virtual_class()).expect("insert class");
+    let external = ComponentClass::builder("test-external-mmio", ComponentCategory::Io)
+        .explicit_caps(rhetsim_kit::unit::UnitCaps::ADDRESSABLE)
+        .roles(&[ComponentRole::MmioDevice])
+        .source(rhetsim_kit::ComponentSource::External)
+        .unit_factory(|_ctx| {
+            Err(rhetsim_kit::error::RhetError::InvalidConfig(
+                "virtual test class does not instantiate units".to_string(),
+            ))
+        })
+        .build()
+        .expect("external class");
+    catalog.insert(external).expect("insert external class");
+    let manifest: Manifest = toml::from_str(
+        r#"
+name = "virtual"
+[[units]]
+id = "vcpu0"
+kind = "test-virtual-cpu"
+
+[[units]]
+id = "ext0"
+kind = "test-external-mmio"
+[units.config]
+base = 0x1000
+"#,
+    )
+    .expect("manifest");
+    let tree = generate_dtb_tree(&manifest, &catalog, &options("virtual,board"))
+        .expect("external class without describer must be skipped, not fail");
+    assert!(tree.find("/soc/ext@1000").is_none());
+}
+
+#[test]
 fn arm_platform_describer_emits_cpu_gic_and_timer_nodes() {
     let manifest: Manifest = toml::from_str(
         r#"

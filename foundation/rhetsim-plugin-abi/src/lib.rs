@@ -136,15 +136,15 @@ pub const RH_CAP_TIMED: u32 = 1 << 8;
 /// Caps accepted by ABI v1.
 pub const RH_CAPS_SUPPORTED_V1: u32 = RH_CAP_ADDRESSABLE | RH_CAP_IRQ_SOURCE;
 
-/// Fidelity bit: functional (L0).
+/// Fidelity bit: functional (L0). The only fidelity accepted by ABI v1.
 pub const RH_FIDELITY_FUNCTIONAL: u32 = 1 << 0;
-/// Fidelity bit: analytical (L1).
+/// Fidelity bit: analytical (L1). Reserved for ABI v2; rejected by ABI v1.
 pub const RH_FIDELITY_ANALYTICAL: u32 = 1 << 1;
-/// Fidelity bit: loose (L2).
+/// Fidelity bit: loose (L2). Reserved for ABI v2; rejected by ABI v1.
 pub const RH_FIDELITY_LOOSE: u32 = 1 << 2;
-/// Fidelity bit: approximate (L3).
+/// Fidelity bit: approximate (L3). Reserved for ABI v2; rejected by ABI v1.
 pub const RH_FIDELITY_APPROXIMATE: u32 = 1 << 3;
-/// Fidelity bit: cycle accurate (L4).
+/// Fidelity bit: cycle accurate (L4). Reserved for ABI v2; rejected by ABI v1.
 pub const RH_FIDELITY_CYCLE_ACCURATE: u32 = 1 << 4;
 
 /// Concurrency declaration: all entry points are internally synchronized.

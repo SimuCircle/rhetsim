@@ -140,14 +140,27 @@ path = "lib/libacme_uart16550.so"
   `calibrated`/`rtl_cosim`/`silicon`；
 - 动态 ABI v1 描述符只携带 fidelity 位掩码，不携带 `ModelDesc`/evidence，
   因此 v1 动态插件只能声明 `Functional`；声明更高 fidelity 会在加载时被
-  class 构造门禁拒绝（`ComponentClassBuilder::build` 统一执行 `check_models`，
-  `load_plugin` 返回 Invalid，`--plugin` 与 `ip install` 同样无法进入注册表；
-  见 `component-kit-abi.md` §16）；
+  loader 直接拒绝（`rhetsim-plugin-host` 在 `convert_class` 返回
+  `PluginError::Invalid`，`ComponentClassBuilder::build` 的 `check_models`
+  仍作兜底，`--plugin` 与 `ip install` 同样无法进入注册表；见
+  `component-kit-abi.md` §16）；
 - `--print-models` 人类输出显示 `evidence=<kind>/<confidence>`，JSON 输出
   包含完整 `ModelEvidence`；
 - 非 invariant metric 的跨 fidelity 偏差用 `ModelDesc.tolerances`
   （`ModelTolerance`）声明式约束，规则见
   `docs/design/cross-validation.md`（`A2-CV1`）。
+
+### 3.2 外部 IP 范围（ABI v1，DEC-007）
+
+ABI v1 的外部动态 IP 只覆盖简单设备：显式 `ip.toml`、MMIO/IRQ/DMA/简单
+memory、`Functional` fidelity；经 `--plugin`/`--ip`/Session
+`ip load|unload` 注册与管理，DMA 经 `<unit-id>.dma` boundary
+`DmaPort`/`TranslationDomain` 绑定，非 Functional fidelity 在 load 被拒绝。
+`ComponentBehavior`/`SystemDescriber`（DT/ACPI）、`ModelDesc`/evidence/
+metrics、timer/async/生命周期与 PCIe endpoint/composite/executable 等
+完整外部 IP 能力留 ABI v2（post-v1.0，`DEC-007` 触发式工作流）；v1.0 的
+DPU/GPGPU/Corundum/CPU 等以内置 `ComponentClass` 参考模型交付。
+能力矩阵见 `component-kit-abi.md` §2.1。
 
 ## 4. 两段式生命周期
 
@@ -183,6 +196,8 @@ monitor）与场景/实例生命周期见 `docs/architecture/platform-model.md`�
 设备类组件、opaque handle/vtable、版本协商、所有权、panic 隔离、线程安全、
 host API 与 IP package。本节不重复维护 ABI 细节；早期 ABI v0.1 草案已归档到
 `docs/archive/legacy/ip-model-plugin-abi-v0.1-draft.md`。
+ABI v1 外部 IP 范围与能力矩阵见 `component-kit-abi.md` §2.1；完整外部 IP
+能力（ABI v2，post-v1.0，`DEC-007` 触发）见同文档 §16。
 
 ## 6. 确定性、证据与信任
 

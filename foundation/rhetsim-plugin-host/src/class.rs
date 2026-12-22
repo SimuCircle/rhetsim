@@ -208,6 +208,18 @@ pub(super) fn convert_class(
     let dma_initiator = roles.contains(&ComponentRole::DmaInitiator);
     let caps = parse_caps(desc.caps).map_err(|error| invalid(display, error))?;
     let fidelities = parse_fidelities(desc.fidelities).map_err(|error| invalid(display, error))?;
+    if let Some(level) = fidelities
+        .iter()
+        .find(|level| **level != FidelityLevel::Functional)
+    {
+        return Err(invalid(
+            display,
+            format!(
+                "class '{kind}': ABI v1 supports only functional fidelity (declared '{}'); non-functional models require ABI v2",
+                level.name()
+            ),
+        ));
+    }
     if desc.singleton > 1 {
         return Err(invalid(display, "singleton must be 0 or 1"));
     }

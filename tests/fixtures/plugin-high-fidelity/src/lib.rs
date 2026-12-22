@@ -1,7 +1,7 @@
 //! ABI v1 plugin fixture that declares analytical fidelity without any
-//! `ModelDesc`/evidence metadata. ABI v1 has no model-evidence fields, so the
-//! class-construction gate must reject this plugin at load time
-//! (`load_plugin` fails before `--plugin` or IP install can use it).
+//! `ModelDesc`/evidence metadata. ABI v1 has no model-evidence fields and only
+//! supports functional fidelity, so the loader must reject this plugin at
+//! load time (`load_plugin` fails before `--plugin` or IP install can use it).
 
 use rhetsim_plugin::abi::*;
 use rhetsim_plugin::{

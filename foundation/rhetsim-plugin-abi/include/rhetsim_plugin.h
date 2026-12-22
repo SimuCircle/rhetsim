@@ -85,6 +85,8 @@ extern "C" {
 #define RH_CAP_TIMED (1u << 8)
 #define RH_CAPS_SUPPORTED_V1 (RH_CAP_ADDRESSABLE | RH_CAP_IRQ_SOURCE)
 
+/* ABI v1 loader accepts only RH_FIDELITY_FUNCTIONAL; the remaining fidelity
+ * bits are reserved for ABI v2 and rejected at load time. */
 #define RH_FIDELITY_FUNCTIONAL (1u << 0)
 #define RH_FIDELITY_ANALYTICAL (1u << 1)
 #define RH_FIDELITY_LOOSE (1u << 2)

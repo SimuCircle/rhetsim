@@ -33,6 +33,25 @@ pub struct SystemDtbOptions {
     pub initrd: Option<(u64, u64)>,
 }
 
+fn warn_external_without_describer(unit_id: &str, kind: &str, class: &rhetsim_kit::ComponentClass) {
+    if class.source != rhetsim_kit::ComponentSource::External {
+        return;
+    }
+    let needs_description = class
+        .caps
+        .contains(rhetsim_core::unit::UnitCaps::ADDRESSABLE)
+        || class
+            .caps
+            .contains(rhetsim_core::unit::UnitCaps::IRQ_SOURCE);
+    if needs_description {
+        tracing::warn!(
+            unit = %unit_id,
+            kind = %kind,
+            "system description: external plugin class has no SystemDescriber; skipped in generated DT/ACPI (ABI v1 external IP limitation, DEC-007)"
+        );
+    }
+}
+
 /// Generate a DTB tree for one expanded domain.
 pub fn generate_domain_dtb_tree(
     expanded: &ExpandedManifest,
@@ -89,6 +108,7 @@ pub fn generate_domain_dtb_tree(
                     unit_view.id, unit_desc.kind
                 )));
             }
+            warn_external_without_describer(&unit_view.id, &unit_desc.kind, class);
             continue;
         };
         let mut describer = factory(unit_view).map_err(|error| {
@@ -206,6 +226,7 @@ pub fn apply_dtb_overlay(
                     unit_view.id, unit_desc.kind
                 )));
             }
+            warn_external_without_describer(&unit_view.id, &unit_desc.kind, class);
             continue;
         };
         let mut describer = factory(unit_view).map_err(|error| {

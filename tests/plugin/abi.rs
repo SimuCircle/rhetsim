@@ -860,7 +860,7 @@ const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
     match &error {
         PluginError::Invalid { message, .. } => {
             assert!(
-                message.contains("models are empty but declared fidelity 'analytical' requires a model declaration with evidence"),
+                message.contains("ABI v1 supports only functional fidelity (declared 'analytical'); non-functional models require ABI v2"),
                 "{message}"
             );
         }

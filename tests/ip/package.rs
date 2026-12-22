@@ -189,7 +189,7 @@ path = "lib/librhetsim_plugin_high_fidelity_fixture.so"
     // conformance ever runs; IP install must not write anything.
     assert!(message.contains("invalid plugin"), "{message}");
     assert!(
-        message.contains("models are empty but declared fidelity 'analytical' requires a model declaration with evidence"),
+        message.contains("ABI v1 supports only functional fidelity (declared 'analytical'); non-functional models require ABI v2"),
         "{message}"
     );
     assert!(library.list().expect("list").is_empty());
