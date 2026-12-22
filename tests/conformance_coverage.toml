@@ -1,0 +1,216 @@
+# Conformance coverage inventory for built-in component classes.
+#
+# Every built-in ComponentClass returned by `rhetsim_builtin::builtin_catalog()`
+# must appear exactly once below:
+# - `[[covered]]`: kind + suite path (relative to `tests/`) containing a
+#   `Conformance::new(...)` suite registered as a `[[test]]` target in
+#   `tests/Cargo.toml`;
+# - `[[waived]]`: kind + non-empty reason. Waivers are an explicit baseline
+#   ratchet: new classes must ship a Conformance suite or add a reviewed
+#   waiver; removing a class requires removing its inventory entry.
+#
+# Enforced by tests/components/conformance_inventory.rs.
+
+[[covered]]
+kind = "rhetsim-cpu-arm"
+suite = "components/cpu-arm/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-cpu-riscv"
+suite = "components/cpu-riscv/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-intc-plic"
+suite = "components/intc-plic/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-io-dma"
+suite = "components/io-dma/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-io-uart"
+suite = "components/io-uart/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-k230-ai2d"
+suite = "components/perf-ai2d/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-kpu-k230"
+suite = "components/perf-kpu/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-npu-selfdef"
+suite = "components/accel-npu/conformance.rs"
+
+[[waived]]
+kind = "rhetsim-bus-pci"
+reason = "priority follow-up: covered by PCI host/IOMMU/MSI runtime tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-cpu-x86"
+reason = "baseline waiver: x86 KVM boot/CLI integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-dpu-sapphire"
+reason = "priority follow-up: covered by DPU integration/hotplug tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-dpu-sapphire-doorbell"
+reason = "priority follow-up: covered by DPU integration/hotplug tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-dpu-sapphire-hostwin"
+reason = "priority follow-up: covered by DPU integration/hotplug tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-dpu-sapphire-service"
+reason = "priority follow-up: covered by DPU integration/hotplug tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-dpu-sapphire-soc"
+reason = "priority follow-up: covered by DPU integration/hotplug tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-gpgpu-hetero"
+reason = "priority follow-up: covered by GPGPU functional/model tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-intc-clint"
+reason = "priority follow-up: covered by CLINT/boot/SMP timer tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-intc-gicv3"
+reason = "priority follow-up: covered by GICv3 unit/integration tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-gpio-k230"
+reason = "baseline waiver: K230 platform/component tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-i2c-dw"
+reason = "baseline waiver: component unit/integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-k230-csi"
+reason = "baseline waiver: K230 platform/component tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-k230-dsi"
+reason = "baseline waiver: K230 platform/component tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-k230-isp"
+reason = "baseline waiver: K230 platform/component tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-k230-vse"
+reason = "baseline waiver: K230 platform/component tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-mailbox"
+reason = "baseline waiver: component unit/integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-rng"
+reason = "baseline waiver: component unit/integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-sdhci"
+reason = "baseline waiver: component unit/integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-virtio-blk"
+reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-virtio-blk-pci"
+reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-virtio-console-pci"
+reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-virtio-iommu-pci"
+reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-virtio-net"
+reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-virtio-net-pci"
+reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-io-virtio-rng-pci"
+reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-mem-dram"
+reason = "priority follow-up: covered by boot/memory integration tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-mem-gddr"
+reason = "priority follow-up: covered by boot/memory integration tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-mem-sram"
+reason = "priority follow-up: covered by boot/memory integration tests; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-misc-composite-npu"
+reason = "baseline waiver: NPU/composite integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-misc-hotplug-endpoint"
+reason = "baseline waiver: hotplug slot integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-misc-hotplug-ready"
+reason = "baseline waiver: hotplug slot integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-misc-k230-regs"
+reason = "baseline waiver: K230 platform/component tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-misc-k230-sysctl"
+reason = "baseline waiver: K230 platform/component tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-misc-sifive-test"
+reason = "baseline waiver: boot/CLI platform tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-x86-cmos"
+reason = "baseline waiver: x86 KVM boot/CLI integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-x86-com1"
+reason = "baseline waiver: x86 KVM boot/CLI integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-x86-fw-cfg"
+reason = "baseline waiver: x86 KVM boot/CLI integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-x86-kvm-service"
+reason = "baseline waiver: x86 KVM boot/CLI integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-x86-pm-timer"
+reason = "baseline waiver: x86 KVM boot/CLI integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-x86-reset"
+reason = "baseline waiver: x86 KVM boot/CLI integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-x86-s5"
+reason = "baseline waiver: x86 KVM boot/CLI integration tests cover behavior; Conformance suite pending"
+
+[[waived]]
+kind = "rhetsim-x86-smi"
+reason = "baseline waiver: x86 KVM boot/CLI integration tests cover behavior; Conformance suite pending"

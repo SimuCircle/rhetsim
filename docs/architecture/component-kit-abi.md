@@ -245,7 +245,9 @@ package/ABI/class/library/version/license；`ip install`/`ip load` 只接受
 ## 12. conformance / ABI 测试（CT1）
 
 - 动态插件 load 后拿到 `ComponentClass`，跑**同一套** Component Kit
-  `Conformance`；
+  `Conformance`；内置 class 由 `tests/conformance_coverage.toml` +
+  `components-conformance-inventory` 测试维持同一覆盖 ratchet（每个 kind
+  必须有 Conformance suite 或显式豁免，新增 kind 未登记即失败）；
 - ABI 专项：
   - 版本不匹配拒绝；
   - panic → 错误码；

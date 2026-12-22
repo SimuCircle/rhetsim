@@ -281,6 +281,10 @@ name = "components-perf-kpu-conformance"
 path = "components/perf-kpu/conformance.rs"
 
 [[test]]
+name = "components-conformance-inventory"
+path = "components/conformance_inventory.rs"
+
+[[test]]
 name = "plugin-abi"
 path = "plugin/abi.rs"
 
