@@ -215,7 +215,10 @@ ABI v1 外部 IP 范围与能力矩阵见 `component-kit-abi.md` §2.1；完整�
   config、realize、reset、unrealize、fidelity 切换、多实例）；MMIO/IRQ/DMA
   与错误路径由组件作者在仓库测试中通过 `.case(...)` / `.cross_model(...)`
   补充（`ip install` 当前运行自动用例与 `ip.toml` 指定的代表 config，不执行
-  包外自定义测试）；内置组件同样纳入覆盖 ratchet：
+  包外自定义测试）；`ComponentFactory::Memory` 内存类以总线目标（`MemTarget`）
+  形式 realize，没有 `Unit` 的 reset/unrealize 生命周期，conformance 检查其
+  metadata/models/config、目标映射可读性、fidelity 与 multi-instance；
+  内置组件同样纳入覆盖 ratchet：
   `tests/conformance_coverage.toml` 记录每个 built-in class 的 Conformance
   suite 或显式豁免，`components-conformance-inventory` 测试要求新增 class
   必须先接入自动用例或登记豁免；**没有证据的 IP 不算交付**：模型声明必须满足

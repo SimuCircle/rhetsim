@@ -4,20 +4,24 @@
 //! a representative configuration and optional MMIO/IRQ/DMA cases, then calls
 //! [`Conformance::run`] (or `run_with_evidence` + `assert_ok`). The harness
 //! automatically checks metadata, typed configuration, realize, reset, fidelity
-//! selection, multi-instance behavior and unrealize. Report serialization is
-//! pure; writing deterministic evidence to `RHETSIM_CONFORMANCE_DIR` is an
-//! explicit simulator-side opt-in through [`write_evidence_if_requested`].
+//! selection, multi-instance behavior and unrealize; memory classes
+//! (`ComponentFactory::Memory`) realize as bus targets without a `Unit`
+//! lifecycle, so their realize check probes the mapped target and reset /
+//! unrealize are not applicable. Report serialization is pure; writing
+//! deterministic evidence to `RHETSIM_CONFORMANCE_DIR` is an explicit
+//! simulator-side opt-in through [`write_evidence_if_requested`].
 
-use crate::platform::TestPlatform;
+use crate::platform::{TestPlatform, DUT_BASE};
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::conformance::{
     check_config, check_metadata, check_models, compare_cross_model_observations,
     ConformanceReport, CrossModelObservation,
 };
+use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::metrics::sample as sample_metric;
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::UnitCaps;
-use rhetsim_kit::{ComponentClass, MetricUnit};
+use rhetsim_kit::{ComponentClass, ComponentFactory, ComponentRole, MetricUnit};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -90,23 +94,32 @@ impl Conformance {
             1,
         ) {
             Ok(platform) => {
-                report.add("realize", check_realize(&self.class, &platform));
-                for (name, case) in &self.cases {
-                    report.add(name, case(&platform));
+                if is_memory_class(&self.class) {
+                    report.add("realize", check_memory_realize(&self.class, &platform));
+                    for (name, case) in &self.cases {
+                        report.add(name, case(&platform));
+                    }
+                } else {
+                    report.add("realize", check_realize(&self.class, &platform));
+                    for (name, case) in &self.cases {
+                        report.add(name, case(&platform));
+                    }
+                    report.add("reset", platform.reset().map_err(|error| error.to_string()));
+                    report.add(
+                        "unrealize",
+                        platform.unrealize().map_err(|error| error.to_string()),
+                    );
                 }
-                report.add("reset", platform.reset().map_err(|error| error.to_string()));
-                report.add(
-                    "unrealize",
-                    platform.unrealize().map_err(|error| error.to_string()),
-                );
             }
             Err(error) => {
                 report.add("realize", Err(error));
                 for (name, _) in &self.cases {
                     report.add(name, Err("skipped: realize failed".to_string()));
                 }
-                report.add("reset", Err("skipped: realize failed".to_string()));
-                report.add("unrealize", Err("skipped: realize failed".to_string()));
+                if !is_memory_class(&self.class) {
+                    report.add("reset", Err("skipped: realize failed".to_string()));
+                    report.add("unrealize", Err("skipped: realize failed".to_string()));
+                }
             }
         }
 
@@ -298,6 +311,27 @@ fn check_cross_model(
     Err(details.join("; "))
 }
 
+fn is_memory_class(class: &ComponentClass) -> bool {
+    matches!(class.factory, ComponentFactory::Memory(_))
+}
+
+fn check_memory_realize(class: &ComponentClass, platform: &TestPlatform) -> Result<(), String> {
+    if !class.caps.contains(UnitCaps::ADDRESSABLE) {
+        return Err("memory class must declare the ADDRESSABLE capability".to_string());
+    }
+    if !class
+        .roles
+        .iter()
+        .all(|role| matches!(role, ComponentRole::Memory | ComponentRole::MainMemory))
+    {
+        return Err("memory class declares a non-memory role".to_string());
+    }
+    platform
+        .bus_read(DUT_BASE, MemAccessSize::U32)
+        .map(|_| ())
+        .map_err(|error| format!("memory target at {DUT_BASE:#x} is not readable: {error}"))
+}
+
 fn check_realize(class: &ComponentClass, platform: &TestPlatform) -> Result<(), String> {
     let unit = platform
         .unit(platform.dut_id().as_str())
@@ -482,6 +516,14 @@ fn check_multi_instance(class: &ComponentClass, config: &Value) -> Result<(), St
         .map_err(|error| format!("multi-instance realize: {error}"))?;
     if platform.dut_ids().len() != 2 {
         return Err("expected two DUT instances".to_string());
+    }
+    if is_memory_class(class) {
+        for id in platform.dut_ids() {
+            platform
+                .mmio_read_at(id, 0, MemAccessSize::U32)
+                .map_err(|error| format!("memory instance '{}' is not readable: {error}", id))?;
+        }
+        return Ok(());
     }
     if platform.unit("dev0").is_none() || platform.unit("dev1").is_none() {
         return Err("multi-instance units are missing".to_string());

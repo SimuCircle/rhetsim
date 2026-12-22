@@ -253,6 +253,14 @@ path = "components/cpu-x86/uart_irq.rs"
 required-features = ["kvm"]
 
 [[test]]
+name = "components-intc-clint-conformance"
+path = "components/intc-clint/conformance.rs"
+
+[[test]]
+name = "components-intc-gicv3-conformance"
+path = "components/intc-gicv3/conformance.rs"
+
+[[test]]
 name = "components-intc-gicv3-integ_test"
 path = "components/intc-gicv3/integ_test.rs"
 
@@ -271,6 +279,10 @@ path = "components/io-dma/conformance.rs"
 [[test]]
 name = "components-io-uart-conformance"
 path = "components/io-uart/conformance.rs"
+
+[[test]]
+name = "components-memory-conformance"
+path = "components/memory/conformance.rs"
 
 [[test]]
 name = "components-perf-ai2d-conformance"

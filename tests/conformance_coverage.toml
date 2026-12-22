@@ -20,6 +20,14 @@ kind = "rhetsim-cpu-riscv"
 suite = "components/cpu-riscv/conformance.rs"
 
 [[covered]]
+kind = "rhetsim-intc-clint"
+suite = "components/intc-clint/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-intc-gicv3"
+suite = "components/intc-gicv3/conformance.rs"
+
+[[covered]]
 kind = "rhetsim-intc-plic"
 suite = "components/intc-plic/conformance.rs"
 
@@ -38,6 +46,18 @@ suite = "components/perf-ai2d/conformance.rs"
 [[covered]]
 kind = "rhetsim-kpu-k230"
 suite = "components/perf-kpu/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-mem-dram"
+suite = "components/memory/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-mem-gddr"
+suite = "components/memory/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-mem-sram"
+suite = "components/memory/conformance.rs"
 
 [[covered]]
 kind = "rhetsim-npu-selfdef"
@@ -74,14 +94,6 @@ reason = "priority follow-up: covered by DPU integration/hotplug tests; Conforma
 [[waived]]
 kind = "rhetsim-gpgpu-hetero"
 reason = "priority follow-up: covered by GPGPU functional/model tests; Conformance suite pending"
-
-[[waived]]
-kind = "rhetsim-intc-clint"
-reason = "priority follow-up: covered by CLINT/boot/SMP timer tests; Conformance suite pending"
-
-[[waived]]
-kind = "rhetsim-intc-gicv3"
-reason = "priority follow-up: covered by GICv3 unit/integration tests; Conformance suite pending"
 
 [[waived]]
 kind = "rhetsim-io-gpio-k230"
@@ -146,18 +158,6 @@ reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; C
 [[waived]]
 kind = "rhetsim-io-virtio-rng-pci"
 reason = "priority follow-up: covered by virtio/hotplug/CLI integration tests; Conformance suite pending"
-
-[[waived]]
-kind = "rhetsim-mem-dram"
-reason = "priority follow-up: covered by boot/memory integration tests; Conformance suite pending"
-
-[[waived]]
-kind = "rhetsim-mem-gddr"
-reason = "priority follow-up: covered by boot/memory integration tests; Conformance suite pending"
-
-[[waived]]
-kind = "rhetsim-mem-sram"
-reason = "priority follow-up: covered by boot/memory integration tests; Conformance suite pending"
 
 [[waived]]
 kind = "rhetsim-misc-composite-npu"
