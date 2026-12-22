@@ -1,7 +1,5 @@
-use rhetsim_fdt::Fdt;
-use rhetsim_fdt::Node;
-use rhetsim_fdt::Property;
-use rhetsim_manifest::plans::dtb::*;
+use rhetsim_fdt::{Fdt, Node, Property};
+use rhetsim_realizer::boot_dtb::*;
 use std::path::Path;
 use std::path::PathBuf;
 

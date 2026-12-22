@@ -383,7 +383,7 @@ pub(crate) fn print_boot_sequence(steps: &[rhetsim_core::unit::BootStep]) {
 }
 
 pub(crate) fn print_boot_plan(
-    plan: &rhetsim_manifest::BootAssetPlan,
+    plan: &rhetsim_realizer::BootAssetPlan,
     name: &str,
     steps: &[rhetsim_core::unit::BootStep],
 ) {

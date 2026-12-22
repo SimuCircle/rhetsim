@@ -193,7 +193,7 @@ impl Realizer {
             .unwrap_or_default();
         let dram_base = {
             let view = DomainView::at(expanded, path)?;
-            rhetsim_manifest::boot_plan::domain_dram(&view, &self.catalog).0
+            crate::boot_plan::domain_dram(&view, &self.catalog).0
         };
         // Every component observes the single scheduler-owned simulation
         // clock. Domain ratio/frequency declarations remain metadata in

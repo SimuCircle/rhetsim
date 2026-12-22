@@ -14,11 +14,9 @@ use rhetsim_cpu_riscv::{
     riscv_cpu_class_with_profiles, RiscvCpuProfile, RiscvCpuType, RiscvProfileTable,
 };
 use rhetsim_kit::{ComponentCatalog, DomainPath};
-use rhetsim_manifest::{
-    load_from_str, plan_boot_assets, validate_boot_requirements, DomainView, Expander,
-    ManifestDocument, Validator,
-};
+use rhetsim_manifest::{load_from_str, DomainView, Expander, ManifestDocument, Validator};
 use rhetsim_realizer::system_desc::{generate_dtb_tree, SystemDtbOptions};
+use rhetsim_realizer::{plan_boot_assets, validate_boot_requirements};
 use std::path::PathBuf;
 
 const PROFILE_NAME: &str = "rhetsim-rv64-test";

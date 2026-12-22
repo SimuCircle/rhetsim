@@ -39,7 +39,7 @@ pub(super) fn child_boot_provider(
         let Some(boot) = view.boot().cloned() else {
             return Ok(None);
         };
-        let (dram_base, _) = rhetsim_manifest::boot_plan::domain_dram(&view, &catalog);
+        let (dram_base, _) = rhetsim_realizer::domain_dram(&view, &catalog);
         let context =
             rhetsim_realizer::prepare_boot_context(rhetsim_realizer::BootContextRequest {
                 expanded: &expanded,

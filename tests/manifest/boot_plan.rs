@@ -7,9 +7,8 @@ use rhetsim_kit::{
     ComponentBehavior, ComponentCategory, ComponentClass, ComponentRole, MemoryBehavior,
 };
 use rhetsim_manifest::loader::load_document_from_str;
-use rhetsim_manifest::{
-    plan_boot_assets, AssetKind, BootDescSource, BootDomainRole, ManifestDocument,
-};
+use rhetsim_manifest::{AssetKind, ManifestDocument};
+use rhetsim_realizer::{plan_boot_assets, BootDescSource, BootDomainRole};
 use std::path::Path;
 
 const ROOT_UNITS: &str = r#"

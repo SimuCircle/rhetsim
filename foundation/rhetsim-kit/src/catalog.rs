@@ -30,7 +30,7 @@ pub type ModelProviderFactory = fn() -> Result<ModelProvider, ComponentError>;
 pub static MODEL_PROVIDERS: [ModelProviderFactory] = [..];
 
 /// Immutable catalog of component classes, keyed by canonical kind.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ComponentCatalog {
     classes: BTreeMap<String, Arc<ComponentClass>>,
 }

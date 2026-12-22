@@ -32,7 +32,8 @@ use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_kit::{DomainPath, ExecutionScopeKind, ScopeId};
 
-use rhetsim_manifest::{BootDomainRole, DomainView, ExpandedManifest, ManifestDocument};
+use rhetsim_manifest::{DomainView, ExpandedManifest, ManifestDocument};
+use rhetsim_realizer::BootDomainRole;
 use rhetsim_runtime::mttcg::MttcgTuning;
 use rhetsim_runtime::{BootSequencer, Scheduler};
 use std::io::Write as IoWrite;

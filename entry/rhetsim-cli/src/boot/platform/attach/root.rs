@@ -222,7 +222,7 @@ pub(super) fn attach_root(
         })
         .collect();
 
-    let root_dram_base = rhetsim_manifest::boot_plan::domain_dram(&root_view, &prep.catalog).0;
+    let root_dram_base = rhetsim_realizer::domain_dram(&root_view, &prep.catalog).0;
     let root_dram_host = root_domain
         .host_memory
         .values()

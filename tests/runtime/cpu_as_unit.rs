@@ -14,11 +14,9 @@ use rhetsim_kit::system_desc::{
     SystemDescFormat, SystemDescriptionBehavior, SystemDescriptionRequirement,
 };
 use rhetsim_kit::{ComponentCatalog, ComponentCategory, ComponentClass, ComponentRole, DomainPath};
-use rhetsim_manifest::{
-    load_from_str, plan_boot_assets, validate_boot_requirements, DomainView, Expander,
-    ManifestDocument, Validator,
-};
+use rhetsim_manifest::{load_from_str, DomainView, Expander, ManifestDocument, Validator};
 use rhetsim_realizer::system_desc::{generate_dtb_tree, SystemDtbOptions};
+use rhetsim_realizer::{plan_boot_assets, validate_boot_requirements};
 use std::path::{Path, PathBuf};
 
 const UART_BASE: u64 = 0x1000_0000;

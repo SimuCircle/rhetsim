@@ -7,9 +7,9 @@
 
 use crate::cli::args::ParsedArgs;
 use rhetsim_fdt::{ChosenPatch, Fdt};
-use rhetsim_manifest::dtb::count_cpu_nodes;
 use rhetsim_manifest::manifest::{BusDesc, Manifest};
 use rhetsim_manifest::ManifestDocument;
+use rhetsim_realizer::count_cpu_nodes;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 

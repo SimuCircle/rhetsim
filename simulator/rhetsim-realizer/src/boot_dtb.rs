@@ -1,11 +1,11 @@
-//! Generic device-tree helpers for manifest validation.
+//! Platform-side device-tree helpers used by boot planning/validation.
 //!
 //! The generic FDT parser/serializer lives in `rhetsim-fdt`; this module only
-//! exposes format-neutral CPU-node counting used by manifest/boot checks.
+//! exposes format-neutral CPU-node counting used by platform boot checks.
 //! Architecture-specific CPU properties belong to the CPU component system
 //! describers, not the platform.
 
-pub use rhetsim_fdt::{ChosenPatch, Fdt, FdtError, Node, Property, PropertyKind};
+use rhetsim_fdt::Fdt;
 
 /// Count the CPU nodes under `/cpus`.
 ///
@@ -30,6 +30,7 @@ pub fn count_cpu_nodes(fdt: &Fdt) -> usize {
         .count()
 }
 
+/// Parse `data` and count its CPU nodes.
 pub fn count_cpu_nodes_bytes(data: &[u8]) -> Result<usize, String> {
     let fdt = Fdt::parse(data).map_err(|error| error.to_string())?;
     Ok(count_cpu_nodes(&fdt))

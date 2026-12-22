@@ -983,7 +983,6 @@ version = "0.1.0"
 dependencies = [
  "rhetsim-core",
  "rhetsim-cpu-mock",
- "rhetsim-fdt",
  "rhetsim-intc-plic",
  "rhetsim-io-uart",
  "rhetsim-kit",

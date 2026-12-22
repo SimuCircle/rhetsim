@@ -298,10 +298,51 @@ def text_violations(src: Path):
                             }
                         )
     for rule_id, rel, message in (
-        path_violations(src) + unit_trait_violations(src) + unit_impl_violations(src)
+        path_violations(src)
+        + unit_trait_violations(src)
+        + unit_impl_violations(src)
+        + source_budget_violations(src)
     ):
         violations.append(
             {"rule": rule_id, "path": rel, "line": 1, "fragment": message, "message": message}
+        )
+    return violations
+
+
+# Current post-extraction production line baselines for the entry composition
+# root. These are ratchets: new lifecycle/driver/policy logic belongs in
+# control or realizer, not in the CLI.
+ENTRY_CLI_SOURCE_LINE_BUDGET = 12889
+ENTRY_CLI_BOOT_LINE_BUDGET = 3692
+
+
+def source_budget_violations(src: Path):
+    """Ratchet: the CLI entry stays thin (production lines, tests excluded)."""
+    total = 0
+    boot = 0
+    for path, rel in iter_sources(src, "entry/rhetsim-cli/src"):
+        count = len(strip_tests(path.read_text(encoding="utf-8")).splitlines())
+        total += count
+        if rel.startswith("entry/rhetsim-cli/src/boot/"):
+            boot += count
+    violations = []
+    if total > ENTRY_CLI_SOURCE_LINE_BUDGET:
+        violations.append(
+            (
+                "SIZE-001",
+                "entry/rhetsim-cli/src",
+                f"entry CLI production lines grew to {total} "
+                f"(budget {ENTRY_CLI_SOURCE_LINE_BUDGET}); move logic to control/realizer",
+            )
+        )
+    if boot > ENTRY_CLI_BOOT_LINE_BUDGET:
+        violations.append(
+            (
+                "SIZE-001",
+                "entry/rhetsim-cli/src/boot",
+                f"CLI boot production lines grew to {boot} "
+                f"(budget {ENTRY_CLI_BOOT_LINE_BUDGET}); move logic to control/realizer",
+            )
         )
     return violations
 
@@ -468,6 +509,11 @@ def self_test() -> int:
             ),
             encoding="utf-8",
         )
+        (tmp / "entry/rhetsim-cli/src/boot").mkdir(parents=True, exist_ok=True)
+        (tmp / "entry/rhetsim-cli/src/boot/too_big.rs").write_text(
+            "pub fn filler() {}\n" * (ENTRY_CLI_BOOT_LINE_BUDGET + 1),
+            encoding="utf-8",
+        )
         (tmp / "foundation/rhetsim-arm-intc-api").mkdir(parents=True, exist_ok=True)
         (tmp / "foundation/rhetsim-kit/Cargo.toml").write_text(
             '[package]\nname = "rhetsim-kit"\nversion = "0.1.0"\nedition = "2021"\n'
@@ -487,6 +533,7 @@ def self_test() -> int:
             "FOUND-002",
             "UNIT-001",
             "UNIT-002",
+            "SIZE-001",
         ]
         missing = [rule for rule in expected if rule not in joined]
         if missing:
@@ -509,6 +556,7 @@ def self_test() -> int:
             "rhetsim-dpu-sapphire",
             "rhetsim-gpgpu-hetero",
             "rhetsim-k230-ai2d",
+            "budget",
         ):
             if needle not in joined:
                 print(

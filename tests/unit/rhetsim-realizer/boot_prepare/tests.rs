@@ -574,7 +574,7 @@ targets = [
         .expect("expand manifest");
     let view = rhetsim_manifest::DomainView::root(&expanded).expect("root view");
     let boot = expanded.root_boot().cloned().expect("root boot");
-    let (dram_base, _) = rhetsim_manifest::domain_dram(&view, &catalog);
+    let (dram_base, _) = rhetsim_realizer::domain_dram(&view, &catalog);
     let ctx = prepare_boot_context(BootContextRequest {
         expanded: &expanded,
         path: &DomainPath::root(),

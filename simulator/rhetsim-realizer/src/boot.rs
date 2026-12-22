@@ -6,15 +6,15 @@
 //! deterministic path materializes assets into a domain memory bus through
 //! [`write_asset_to_bus`].
 
+use crate::boot_plan::{
+    DEFAULT_DTB_OFFSET, DEFAULT_FIRMWARE_OFFSET, DEFAULT_INITRD_OFFSET, DEFAULT_KERNEL_OFFSET,
+};
 use rhetsim_core::boot::{AssetKind, BootContext, LoadedBootAsset};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::digest::sha256;
 use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_fdt::{ChosenPatch, Fdt};
-use rhetsim_manifest::boot_plan::{
-    DEFAULT_DTB_OFFSET, DEFAULT_FIRMWARE_OFFSET, DEFAULT_INITRD_OFFSET, DEFAULT_KERNEL_OFFSET,
-};
 use rhetsim_manifest::manifest::BootDesc;
 use std::path::Path;
 

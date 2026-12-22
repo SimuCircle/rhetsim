@@ -4,9 +4,7 @@
 //! never reads an asset or builds a unit, so every policy error is reported
 //! before the boot path touches the filesystem.
 
-use crate::expanded::{DomainPlan, ExpandedManifest, ExpandedUnit};
-use crate::manifest::{AssetKind, BootDesc, BusDesc};
-use crate::view::DomainView;
+use crate::realizer::{ChildDomains, Realizer};
 use rhetsim_core::error::RhetResult;
 use rhetsim_kit::behavior::{
     auxiliary_of, class_has_role, memory_base_from_config, memory_behavior_of,
@@ -15,8 +13,12 @@ use rhetsim_kit::behavior::{
 use rhetsim_kit::catalog::ComponentCatalog;
 use rhetsim_kit::registry::DomainPath;
 use rhetsim_kit::system_desc::InterruptSpecEncoding;
-use rhetsim_kit::{ComponentRole, ExecutionBinding};
+use rhetsim_kit::{Clock, ComponentRole, ExecutionBinding};
+use rhetsim_manifest::expanded::{DomainPlan, ExpandedManifest, ExpandedUnit};
+use rhetsim_manifest::manifest::{AssetKind, BootDesc, BusDesc};
+use rhetsim_manifest::view::DomainView;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Default DRAM base when a domain does not configure one.
 pub const DEFAULT_DRAM_BASE: u64 = 0x8000_0000;
@@ -1094,7 +1096,7 @@ pub fn validate_boot_requirements(
 
     let mut boot_core_found = false;
     for domain in &domains {
-        let cores: Vec<&crate::expanded::ExpandedUnit> = domain
+        let cores: Vec<&rhetsim_manifest::expanded::ExpandedUnit> = domain
             .units()
             .iter()
             .filter(|unit| is_boot_core(catalog, &unit.kind))
@@ -1158,4 +1160,138 @@ pub fn validate_boot_requirements(
 fn is_boot_core(catalog: &ComponentCatalog, kind: &str) -> bool {
     class_has_role(Some(catalog), kind, ComponentRole::Executable)
         && class_has_role(Some(catalog), kind, ComponentRole::BootProtocol)
+}
+
+/// Platform boot plan: root view, boot assets and reserved child runtimes.
+pub struct BootPlan<'a> {
+    pub root: DomainView<'a>,
+    /// Kept for preflight tests.
+    #[allow(dead_code)]
+    pub child_views: Vec<DomainView<'a>>,
+    /// Kept for preflight tests.
+    #[allow(dead_code)]
+    pub children: ChildDomains,
+    pub boot_assets: BootAssetPlan,
+}
+
+/// Validate and assemble the boot plan for `expanded` using `catalog`.
+///
+/// This is the platform-side boot policy that used to live in the CLI entry
+/// layer; the CLI and control callers pass their resolved component catalog.
+pub fn plan_boot<'a>(
+    expanded: &'a ExpandedManifest,
+    manifest_dir: &Path,
+    catalog: &ComponentCatalog,
+) -> Result<BootPlan<'a>, String> {
+    if expanded.domains.is_empty() {
+        return Err("expanded manifest has no domains".to_string());
+    }
+
+    let plans = expanded
+        .domain_plan()
+        .map_err(|error| format!("invalid domain tree: {error}"))?;
+    let root =
+        DomainView::root(expanded).map_err(|error| format!("invalid domain tree: {error}"))?;
+    if !expanded.boundaries.is_empty() {
+        let mem_buses = root
+            .buses()
+            .iter()
+            .filter(|bus| matches!(bus, rhetsim_manifest::BusDesc::Mem { .. }))
+            .count();
+        if mem_buses != 1 {
+            return Err(
+                "boundaries on the boot path require exactly one root memory bus".to_string(),
+            );
+        }
+    }
+
+    validate_boot_requirements(&root, catalog).map_err(|error| error.to_string())?;
+
+    let boot_assets = plan_boot_assets(expanded, manifest_dir, catalog)
+        .map_err(|error| format!("invalid boot assets: {error}"))?;
+
+    let child_plans: Vec<&DomainPlan<'_>> =
+        plans.iter().filter(|plan| !plan.path.is_root()).collect();
+    let mut booted = Vec::new();
+    for plan in &child_plans {
+        if plan.execution == ExecutionBinding::Passive {
+            continue;
+        }
+        let child = boot_assets.domain(&plan.path).ok_or_else(|| {
+            format!(
+                "child domain '{}' is missing from the boot asset plan",
+                plan.path.as_str()
+            )
+        })?;
+        if !child.runnable {
+            return Err(format!(
+                "child domain '{}': {}",
+                plan.path.as_str(),
+                child.reason.as_deref().unwrap_or("not bootable")
+            ));
+        }
+        booted.push(plan.path.clone());
+    }
+
+    let mut child_views = Vec::with_capacity(child_plans.len());
+    for plan in &child_plans {
+        child_views.push(
+            DomainView::at(expanded, &plan.path)
+                .map_err(|error| format!("invalid domain tree: {error}"))?,
+        );
+    }
+
+    let mut children = if child_views.is_empty() {
+        ChildDomains::default()
+    } else {
+        let realizer =
+            Realizer::with_catalog(Arc::new(catalog.clone())).with_clock(Clock::manual());
+        realizer
+            .realize_child_domains_for_boot(expanded, manifest_dir, &booted)
+            .map_err(|error| error.to_string())?
+    };
+
+    for path in &booted {
+        let child = children
+            .boot_domains
+            .iter()
+            .find(|child| &child.path == path)
+            .ok_or_else(|| {
+                format!(
+                    "child domain '{}': boot runtime was not reserved",
+                    path.as_str()
+                )
+            })?;
+        let scope_id = child.execution.scope.ok_or_else(|| {
+            format!(
+                "active child domain '{}' must own a dedicated execution scope; \
+                 use execution = {{ local = \"deterministic\" }}",
+                path.as_str()
+            )
+        })?;
+        let scope = children.scope(scope_id).ok_or_else(|| {
+            format!(
+                "child domain '{}': execution scope {scope_id} is missing",
+                path.as_str()
+            )
+        })?;
+        if scope.domains().len() != 1 || &scope.domains()[0] != path {
+            return Err(format!(
+                "active child domain '{}' must own a dedicated execution scope; \
+                 use execution = {{ local = \"deterministic\" }}",
+                path.as_str()
+            ));
+        }
+    }
+
+    children
+        .warnings
+        .extend(boot_assets.warnings.iter().cloned());
+
+    Ok(BootPlan {
+        root,
+        child_views,
+        children,
+        boot_assets,
+    })
 }

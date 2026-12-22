@@ -278,16 +278,15 @@ impl PreparedBoot {
                 .and_then(|domain| domain.boot().cloned())
                 .is_some_and(|boot| boot.firmware.is_some() && boot.kernel.is_none())
         });
-        let dtb_harts =
-            dtb_bytes.as_deref().and_then(
-                |bytes| match rhetsim_manifest::dtb::count_cpu_nodes_bytes(bytes) {
-                    Ok(count) => Some(count),
-                    Err(err) => {
-                        warn!(target: "boot", "could not count CPUs in the DTB: {err}");
-                        None
-                    }
-                },
-            );
+        let dtb_harts = dtb_bytes.as_deref().and_then(|bytes| {
+            match rhetsim_realizer::count_cpu_nodes_bytes(bytes) {
+                Ok(count) => Some(count),
+                Err(err) => {
+                    warn!(target: "boot", "could not count CPUs in the DTB: {err}");
+                    None
+                }
+            }
+        });
         if let Some(dtb_harts) = dtb_harts {
             if dtb_harts < num_harts {
                 if big_core_fw_path.is_some() || has_aux_domain_firmware {

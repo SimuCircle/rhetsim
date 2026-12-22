@@ -6,6 +6,7 @@
 //! root/chosen/memory nodes. Architecture and device content lives in the
 //! component describers.
 
+use crate::boot_plan::{DEFAULT_DRAM_BASE, DEFAULT_DRAM_SIZE};
 use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_dtb::{DtbOverlay, DtbWriter};
 use rhetsim_fdt::Fdt;
@@ -17,7 +18,6 @@ use rhetsim_kit::system_desc::{
     SystemDescUnit, SystemDescWindow,
 };
 use rhetsim_kit::ComponentRole;
-use rhetsim_manifest::boot_plan::{DEFAULT_DRAM_BASE, DEFAULT_DRAM_SIZE};
 use rhetsim_manifest::expanded::ExpandedManifest;
 use rhetsim_manifest::manifest::{BusDesc, Manifest};
 use rhetsim_manifest::{DomainView, Expander};

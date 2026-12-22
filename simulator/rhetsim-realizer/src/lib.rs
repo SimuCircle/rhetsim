@@ -7,6 +7,8 @@
 //! the `rhetsim-kit` author/contract API only.
 
 pub mod boot;
+pub mod boot_dtb;
+pub mod boot_plan;
 pub mod boot_prepare;
 pub mod boundary_channel;
 pub mod boundary_ext;
@@ -23,6 +25,13 @@ pub mod system_desc;
 pub use boot::{
     default_offset as default_boot_offset, load_boot_context, patch_chosen, resolve_asset_path,
     timebase_from_dtb, write_asset_to_bus,
+};
+pub use boot_dtb::{count_cpu_nodes, count_cpu_nodes_bytes};
+pub use boot_plan::{
+    domain_dram, plan_boot, plan_boot_assets, shared_device_group_cpus, validate_boot_requirements,
+    BootAssetPlan, BootDescSource, BootDomainRole, BootPlan, DomainBootAsset, DomainBootPlan,
+    DEFAULT_DRAM_BASE, DEFAULT_DRAM_SIZE, DEFAULT_DTB_OFFSET, DEFAULT_FIRMWARE_OFFSET,
+    DEFAULT_INITRD_OFFSET, DEFAULT_KERNEL_OFFSET,
 };
 pub use boot_prepare::{
     patch_root_dtb, prepare_boot_context, BootContextRequest, BoundaryDtNode, RootDtbPatch,

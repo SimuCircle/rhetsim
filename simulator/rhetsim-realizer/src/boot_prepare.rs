@@ -7,6 +7,7 @@
 //! realization: what the realizer reads is the final tree the guest sees.
 
 use crate::boot::load_boot_context;
+use crate::boot_plan::DEFAULT_DTB_OFFSET;
 use crate::system_desc::apply_dtb_overlay;
 use rhetsim_core::boot::{AssetKind, BootContext, LoadedBootAsset};
 use rhetsim_core::digest::sha256;
@@ -17,7 +18,6 @@ use rhetsim_kit::system_desc::{
     set_interrupt_properties_with, InterruptSpecEncoding, PropValue, SystemDescIrq, SystemDescSink,
 };
 use rhetsim_kit::DomainPath;
-use rhetsim_manifest::boot_plan::DEFAULT_DTB_OFFSET;
 use rhetsim_manifest::expanded::ExpandedManifest;
 use rhetsim_manifest::DomainView;
 use std::path::{Path, PathBuf};
@@ -83,7 +83,7 @@ pub fn prepare_boot_context(request: BootContextRequest<'_, '_>) -> RhetResult<B
         })
         .count();
     let cpu_count = match view.shared_device_provider_path() {
-        Some(provider) => rhetsim_manifest::shared_device_group_cpus(expanded, &provider, catalog)
+        Some(provider) => crate::boot_plan::shared_device_group_cpus(expanded, &provider, catalog)
             .max(local_cpu_count),
         None => local_cpu_count,
     };
@@ -113,7 +113,7 @@ fn prepare_root_context(
     catalog: &rhetsim_kit::ComponentCatalog,
     memory_override: Option<u64>,
 ) -> RhetResult<BootContext> {
-    let (dram_base, dram_size) = rhetsim_manifest::boot_plan::domain_dram(view, catalog);
+    let (dram_base, dram_size) = crate::boot_plan::domain_dram(view, catalog);
     let initrd = match ctx.asset(AssetKind::INITRD) {
         Some(asset) => {
             let end = asset
@@ -277,7 +277,7 @@ pub fn patch_root_dtb(patch: RootDtbPatch<'_, '_>) -> RhetResult<Vec<u8>> {
     } = patch;
     let mut fdt = Fdt::parse(data)
         .map_err(|error| RhetError::InvalidConfig(format!("patch DTB: {error}")))?;
-    let board_cpus = rhetsim_manifest::dtb::count_cpu_nodes(&fdt);
+    let board_cpus = crate::boot_dtb::count_cpu_nodes(&fdt);
     fdt.patch_chosen(&ChosenPatch {
         bootargs: bootargs.map(str::to_string),
         initrd,
@@ -390,7 +390,7 @@ fn prepare_child_context(
     cpu_count: usize,
     catalog: &rhetsim_kit::ComponentCatalog,
 ) -> RhetResult<BootContext> {
-    let (dram_base, _dram_size) = rhetsim_manifest::boot_plan::domain_dram(view, catalog);
+    let (dram_base, _dram_size) = crate::boot_plan::domain_dram(view, catalog);
     let kernel = ctx.asset(AssetKind::KERNEL).cloned();
     let firmware = ctx.asset(AssetKind::FIRMWARE).cloned();
     if let Some(firmware) = &firmware {
@@ -438,7 +438,7 @@ fn prepare_child_context(
     let explicit = ctx.asset(AssetKind::DTB).cloned();
     let (bytes, generated) = match explicit.clone() {
         Some(dtb) => {
-            let nodes = rhetsim_manifest::dtb::count_cpu_nodes_bytes(&dtb.data)
+            let nodes = crate::boot_dtb::count_cpu_nodes_bytes(&dtb.data)
                 .map_err(|error| RhetError::InvalidConfig(format!("child DTB: {error}")))?;
             if nodes != cpu_count {
                 return Err(RhetError::InvalidConfig(format!(

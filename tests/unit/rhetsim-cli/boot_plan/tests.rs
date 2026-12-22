@@ -258,7 +258,7 @@ id = "root"
         .expect("little plan");
     assert_eq!(
         little_assets.role,
-        rhetsim_manifest::BootDomainRole::ActiveChild
+        rhetsim_realizer::BootDomainRole::ActiveChild
     );
     assert!(little_assets.runnable);
     assert!(little_assets
@@ -713,7 +713,7 @@ id = "root"
     };
     let error = plan_error(&expanded);
     assert!(error.contains("boot requires a kernel asset"), "{error}");
-    let plan = rhetsim_manifest::plan_boot_assets(
+    let plan = rhetsim_realizer::plan_boot_assets(
         &expanded,
         Path::new("."),
         &rhetsim_cli::catalog().expect("catalog"),

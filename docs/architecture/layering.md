@@ -182,10 +182,16 @@ simulator/
 ### 4.1 manifest / realizer
 
 - `rhetsim-manifest`：flat/expanded schema、expander、validator、loader、
-  view；只负责声明数据，不依赖 realizer 或其他 simulator 实现。
+  view；只负责声明数据，不依赖 realizer 或其他 simulator 实现，也不依赖
+  `rhetsim-fdt`。`embedded_platforms.rs` 保留在 manifest loader 中，作为
+  编译期内嵌 `platforms/cpu`/`platforms/device` TOML 的声明数据，不承载
+  执行策略。
 - `rhetsim-realizer`：已落地的当前 realizer 实现，expanded manifest →
-  units/buses/boundaries/domains/power，以及 boot 资产加载与 DTB 准备
-  （`BootContext`/`BootProtocol`，辅助镜像经 `BootProtocol::load_aux_image`）。
+  units/buses/boundaries/domains/power，以及 boot 资产规划
+  （`boot_plan`/`BootPlan`/`plan_boot_assets`/`domain_dram`）、boot 资产
+  加载与 DTB 准备（`BootContext`/`BootProtocol`，辅助镜像经
+  `BootProtocol::load_aux_image`）；平台 DTB CPU 节点计数 helper 在
+  `boot_dtb`。
 
 ### 4.2 runtime
 
@@ -352,7 +358,12 @@ entry/
   fixture）不进入生产 catalog。RISC-V firmware boot adapter 保留在
   `entry/rhetsim-cli/src/boot/`（`platform.rs` 的 prepare/run、`platform/attach.rs`
   的 scope 组装、`platform/hooks.rs` 的 hooks/电源生命周期），其共享 MTTCG
-  platform、boot 镜像加载与 manifest override 已迁至 control/foundation。
+  platform、boot 镜像加载、manifest override、boot asset plan 与 `BootPlan`
+  组装已迁至 control/realizer/foundation。行数 ratchet 预算由
+  `scripts/check-arch-contracts.py` 的 `SIZE-001` 约束：
+  `entry/rhetsim-cli/src` 与 `src/boot/` 的生产行数不得超过当前基线；
+  新增生命周期/驱动/策略逻辑应落到 `rhetsim-control` 或
+  `rhetsim-realizer`。
 - `rhetsim-builtin`：内置组件聚合/link anchor，提供 `builtin_catalog()`；
   依赖具体组件 + `rhetsim-kit`；由 entry 链接，control/simulator
   不依赖具体组件。

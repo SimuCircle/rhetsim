@@ -4,10 +4,10 @@ use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::digest::sha256;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::security::SecurityWorld;
-use rhetsim_manifest::boot_plan::DEFAULT_FIRMWARE_OFFSET;
-use rhetsim_manifest::boot_plan::DEFAULT_KERNEL_OFFSET;
 use rhetsim_manifest::manifest::BootDesc;
 use rhetsim_realizer::boot::*;
+use rhetsim_realizer::boot_plan::DEFAULT_FIRMWARE_OFFSET;
+use rhetsim_realizer::boot_plan::DEFAULT_KERNEL_OFFSET;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 

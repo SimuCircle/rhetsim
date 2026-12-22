@@ -729,8 +729,8 @@ name = "unit-rhetsim-ip-tests"
 path = "unit/rhetsim-ip/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-manifest-plans-dtb-tests"
-path = "unit/rhetsim-manifest/plans/dtb/tests.rs"
+name = "unit-rhetsim-realizer-boot_dtb-tests"
+path = "unit/rhetsim-realizer/boot_dtb/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-manifest-pipeline-validator-tests"

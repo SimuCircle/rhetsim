@@ -133,7 +133,7 @@ pub(crate) fn inspect_command(parsed: &ParsedArgs) -> Result<(), CliError> {
         .map_err(|error| runtime_error(format!("Invalid execution scopes: {error}")))?;
     let catalog = crate::catalog()?;
     let asset_plan =
-        rhetsim_manifest::plan_boot_assets(&expanded, &resolved.manifest_dir, &catalog)
+        rhetsim_realizer::plan_boot_assets(&expanded, &resolved.manifest_dir, &catalog)
             .map_err(|error| runtime_error(format!("Error planning boot assets: {error}")))?;
     let steps = expanded
         .root_boot()

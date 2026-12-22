@@ -1,6 +1,6 @@
 //! Layered SoC / Board / Machine composition tests.
 
-use rhetsim_manifest::dtb::{Fdt, Node, Property};
+use rhetsim_fdt::{Fdt, Node, Property};
 use rhetsim_manifest::manifest::{BusDesc, Manifest};
 use rhetsim_manifest::{load_from_file, load_from_file_with_report};
 use std::collections::{BTreeMap, BTreeSet};
