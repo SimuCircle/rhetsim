@@ -17,8 +17,9 @@ pub use expander::{expand_companions, Expander};
 pub use pipeline::{composite, expander, loader, validator};
 
 pub use layers::{
-    default_platform_for_arch, device_names, is_layered_toml, load_layered, load_layered_from_str,
-    load_layered_from_strs, normalize_arch, platform_arch, platform_names, supported_arches,
+    default_platform_for_arch, device_names, find_platform, find_quick_platform, is_layered_toml,
+    load_layered, load_layered_from_str, load_layered_from_strs, normalize_arch, platform_arch,
+    platform_names, quick_platforms, supported_arches, EmbeddedPlatform, EmbeddedQuickPlatform,
     LayerDef, LayerRef, MachineDef, ResolvedLayers,
 };
 pub use loader::{

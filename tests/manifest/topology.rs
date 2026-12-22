@@ -521,6 +521,35 @@ kind = "rhetsim-io-uart"
 }
 
 #[test]
+fn aarch64_is_canonical_and_quick_platforms_are_table_driven() {
+    assert_eq!(rhetsim_manifest::normalize_arch("aarch64"), Some("aarch64"));
+    assert_eq!(rhetsim_manifest::normalize_arch("arm64"), Some("aarch64"));
+    assert_eq!(
+        rhetsim_manifest::normalize_arch("arm64-v8a"),
+        Some("aarch64")
+    );
+    assert!(rhetsim_manifest::supported_arches().contains(&"aarch64"));
+    let quick: Vec<&str> = rhetsim_manifest::quick_platforms()
+        .iter()
+        .map(|quick| quick.platform)
+        .collect();
+    assert_eq!(quick, vec!["riscv-virt", "canmv-k230", "visionfive2"]);
+    assert_eq!(
+        rhetsim_manifest::find_quick_platform("virt")
+            .map(|quick| quick.platform)
+            .as_deref(),
+        Some("riscv-virt")
+    );
+    for quick in rhetsim_manifest::quick_platforms() {
+        assert!(
+            rhetsim_manifest::find_platform(quick.platform).is_some(),
+            "quick platform '{}' has no embedded platform entry",
+            quick.platform
+        );
+    }
+}
+
+#[test]
 fn arch_only_machine_selects_embedded_default_platform() {
     for (arch, expected_cpu_kind, expected_cpus) in [
         ("riscv64", "rhetsim-cpu-riscv", 2),

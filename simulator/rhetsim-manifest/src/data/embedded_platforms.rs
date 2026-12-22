@@ -25,6 +25,48 @@ pub struct EmbeddedPlatform {
     pub profile: Option<&'static str>,
 }
 
+/// Quick-mode preset metadata for an embedded platform.
+///
+/// Platform topology (machine/board/SoC layers) stays in
+/// [`EMBEDDED_PLATFORMS`]; quick-mode providers are generated from this table
+/// instead of duplicating per-machine static presets in control code.
+pub struct EmbeddedQuickPlatform {
+    /// Canonical embedded platform name matching [`EmbeddedPlatform::name`].
+    pub platform: &'static str,
+    /// Additional logical names accepted as quick-machine aliases.
+    pub aliases: &'static [&'static str],
+    /// Default CPU profile for quick mode.
+    pub default_cpu: &'static str,
+    /// Human-readable provider description for discovery output.
+    pub description: &'static str,
+    /// Prebuilt device-tree bytes for quick mode.
+    pub dtb: &'static [u8],
+}
+
+pub const EMBEDDED_QUICK_PLATFORMS: &[EmbeddedQuickPlatform] = &[
+    EmbeddedQuickPlatform {
+        platform: "riscv-virt",
+        aliases: &["virt"],
+        default_cpu: "virt",
+        description: "RISC-V virt board (OpenSBI + Linux)",
+        dtb: include_bytes!("../../../../platforms/cpu/embedded/riscv-virt/soc/riscv-virt.dtb"),
+    },
+    EmbeddedQuickPlatform {
+        platform: "canmv-k230",
+        aliases: &[],
+        default_cpu: "c908",
+        description: "CanMV-K230 embedded board (T-Head C908)",
+        dtb: include_bytes!("../../../../platforms/cpu/embedded/canmv-k230/soc/k230.dtb"),
+    },
+    EmbeddedQuickPlatform {
+        platform: "visionfive2",
+        aliases: &[],
+        default_cpu: "u74",
+        description: "VisionFive 2 board (SiFive U74)",
+        dtb: include_bytes!("../../../../platforms/cpu/embedded/visionfive2/soc/u74.dtb"),
+    },
+];
+
 /// One embedded device project (board + device SoC).
 pub struct EmbeddedDevice {
     /// Canonical device project name (usually the project directory/SoC name).
@@ -150,6 +192,7 @@ pub fn normalize_arch(arch: &str) -> Option<&'static str> {
     match arch.trim().to_ascii_lowercase().as_str() {
         "riscv64" | "rv64" | "riscv" | "riscv64gc" => Some("riscv64"),
         "x86_64" | "x86-64" | "x86" | "amd64" => Some("x86_64"),
+        "aarch64" | "arm64" | "arm64-v8a" | "armv8" => Some("aarch64"),
         _ => None,
     }
 }
@@ -160,6 +203,9 @@ pub fn default_platform_for_arch(arch: &str) -> Option<&'static EmbeddedPlatform
     match arch {
         "riscv64" => find_platform("riscv-virt"),
         "x86_64" => find_platform("x86-kvm"),
+        "aarch64" => EMBEDDED_PLATFORMS
+            .iter()
+            .find(|platform| platform.arch == "aarch64"),
         _ => None,
     }
 }
@@ -171,7 +217,19 @@ pub fn platform_arch(name: &str) -> Option<&'static str> {
 
 /// Supported canonical architecture names.
 pub fn supported_arches() -> &'static [&'static str] {
-    &["riscv64", "x86_64"]
+    &["riscv64", "x86_64", "aarch64"]
+}
+
+/// Quick-mode platform presets derived from the embedded platform table.
+pub fn quick_platforms() -> &'static [EmbeddedQuickPlatform] {
+    EMBEDDED_QUICK_PLATFORMS
+}
+
+/// Find a quick-mode preset by canonical platform name or quick-mode alias.
+pub fn find_quick_platform(name: &str) -> Option<&'static EmbeddedQuickPlatform> {
+    EMBEDDED_QUICK_PLATFORMS
+        .iter()
+        .find(|quick| quick.platform == name || quick.aliases.contains(&name))
 }
 
 /// Logical names accepted for embedded platforms.

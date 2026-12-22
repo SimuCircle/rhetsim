@@ -1,8 +1,8 @@
 //! Built-in quick-mode machine providers.
 //!
-//! RISC-V presets are the declarative reference machine configurations
-//! embedded at compile time. Quick-mode flags only translate to overrides on
-//! those manifests; there is no machine-specific execution path.
+//! RISC-V presets are declarative reference machine configurations embedded
+//! in `rhetsim-manifest`; this module only applies quick-mode overrides and
+//! hosts the x86 option-to-manifest translation.
 
 use crate::machine_provider::{MachineProvider, MachineRegistry};
 use crate::request::{MachineRef, Overrides};
@@ -11,6 +11,9 @@ use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_manifest::layers::load_layered_from_strs;
 use rhetsim_manifest::manifest::{
     BootRoute, BusDesc, IrqConnectionDesc, Manifest, MemTargetDesc, MemoryDesc, UnitDesc,
+};
+use rhetsim_manifest::{
+    find_platform, find_quick_platform, quick_platforms, EmbeddedPlatform, EmbeddedQuickPlatform,
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -24,95 +27,53 @@ pub const DEFAULT_X86_BZIMAGE_MEMORY: u64 = 512 * 1024 * 1024;
 /// One of the built-in RISC-V quick machines.
 #[derive(Clone, Copy)]
 pub struct RiscvQuickProvider {
-    name: &'static str,
-    aliases: &'static [&'static str],
-    default_cpu: &'static str,
-    description: &'static str,
-    machine: &'static str,
-    board: &'static str,
-    soc: &'static str,
-    profile: Option<&'static str>,
-    dtb: &'static [u8],
+    platform: &'static EmbeddedPlatform,
+    quick: &'static EmbeddedQuickPlatform,
 }
 
-const RISCV_VIRT: RiscvQuickProvider = RiscvQuickProvider {
-    name: "riscv-virt",
-    aliases: &["virt"],
-    default_cpu: "virt",
-    description: "RISC-V virt board (OpenSBI + Linux)",
-    machine: include_str!("../../../platforms/cpu/embedded/riscv-virt/machine.toml"),
-    board: include_str!("../../../platforms/cpu/embedded/riscv-virt/board.toml"),
-    soc: include_str!("../../../platforms/cpu/embedded/riscv-virt/soc/riscv-virt.toml"),
-    profile: None,
-
-    dtb: include_bytes!("../../../platforms/cpu/embedded/riscv-virt/soc/riscv-virt.dtb"),
-};
-
-const CANMV_K230: RiscvQuickProvider = RiscvQuickProvider {
-    name: "canmv-k230",
-    aliases: &[],
-    default_cpu: "c908",
-    description: "CanMV-K230 embedded board (T-Head C908)",
-    machine: include_str!("../../../platforms/cpu/embedded/canmv-k230/machine.toml"),
-    board: include_str!("../../../platforms/cpu/embedded/canmv-k230/board.toml"),
-    soc: include_str!("../../../platforms/cpu/embedded/canmv-k230/soc/k230.toml"),
-    profile: Some(include_str!(
-        "../../../platforms/cpu/embedded/canmv-k230/profile.toml"
-    )),
-
-    dtb: include_bytes!("../../../platforms/cpu/embedded/canmv-k230/soc/k230.dtb"),
-};
-
-const VISIONFIVE2: RiscvQuickProvider = RiscvQuickProvider {
-    name: "visionfive2",
-    aliases: &[],
-    default_cpu: "u74",
-    description: "VisionFive 2 board (SiFive U74)",
-    machine: include_str!("../../../platforms/cpu/embedded/visionfive2/machine.toml"),
-    board: include_str!("../../../platforms/cpu/embedded/visionfive2/board.toml"),
-    soc: include_str!("../../../platforms/cpu/embedded/visionfive2/soc/u74.toml"),
-    profile: None,
-
-    dtb: include_bytes!("../../../platforms/cpu/embedded/visionfive2/soc/u74.dtb"),
-};
-
-const RISCV_PROVIDERS: &[RiscvQuickProvider] = &[RISCV_VIRT, CANMV_K230, VISIONFIVE2];
-
-const X86_MACHINE: &str = include_str!("../../../platforms/cpu/server/x86-kvm/machine.toml");
-const X86_BOARD: &str = include_str!("../../../platforms/cpu/server/x86-kvm/board.toml");
-const X86_SOC: &str = include_str!("../../../platforms/cpu/server/x86-kvm/soc/x86-kvm.toml");
+impl RiscvQuickProvider {
+    fn new(quick: &'static EmbeddedQuickPlatform) -> Self {
+        let platform = find_platform(quick.platform)
+            .expect("quick platform must reference an embedded platform");
+        Self { platform, quick }
+    }
+}
 
 impl MachineProvider for RiscvQuickProvider {
     fn name(&self) -> &'static str {
-        self.name
+        self.platform.name
     }
 
     fn aliases(&self) -> &'static [&'static str] {
-        self.aliases
+        self.quick.aliases
     }
 
     fn description(&self) -> &'static str {
-        self.description
+        self.quick.description
     }
 
     fn arch(&self) -> Option<&'static str> {
-        Some("riscv64")
+        Some(self.platform.arch)
     }
 
     fn default_cpu(&self) -> Option<&'static str> {
-        Some(self.default_cpu)
+        Some(self.quick.default_cpu)
     }
 
     fn build(&self, overrides: &Overrides) -> RhetResult<Manifest> {
-        let mut manifest =
-            load_layered_from_strs(self.machine, self.board, self.soc, self.profile)?;
-        apply_riscv_overrides(&mut manifest, self.name, overrides)
+        let mut manifest = load_layered_from_strs(
+            self.platform.machine,
+            self.platform.board,
+            self.platform.soc,
+            self.platform.profile,
+        )?;
+        apply_riscv_overrides(&mut manifest, self.platform.name, overrides)
             .map_err(RhetError::InvalidConfig)?;
         Ok(manifest)
     }
 
     fn boot_dtb(&self) -> Option<&'static [u8]> {
-        Some(self.dtb)
+        Some(self.quick.dtb)
     }
 
     fn prepares_dtb(&self) -> bool {
@@ -130,12 +91,16 @@ impl MachineProvider for RiscvQuickProvider {
     }
 }
 
+fn x86_platform() -> &'static EmbeddedPlatform {
+    find_platform("x86-kvm").expect("embedded x86-kvm platform")
+}
+
 /// x86 KVM quick-mode provider.
 pub struct X86QuickProvider;
 
 impl MachineProvider for X86QuickProvider {
     fn name(&self) -> &'static str {
-        "x86-kvm"
+        x86_platform().name
     }
 
     fn aliases(&self) -> &'static [&'static str] {
@@ -147,7 +112,7 @@ impl MachineProvider for X86QuickProvider {
     }
 
     fn arch(&self) -> Option<&'static str> {
-        Some("x86_64")
+        Some(x86_platform().arch)
     }
 
     fn build(&self, overrides: &Overrides) -> RhetResult<Manifest> {
@@ -191,9 +156,9 @@ fn x86_payload_is_bzimage(overrides: &Overrides) -> RhetResult<bool> {
 /// Registry with all built-in quick providers.
 pub fn default_registry() -> MachineRegistry {
     let mut registry = MachineRegistry::new();
-    for provider in RISCV_PROVIDERS {
+    for quick in quick_platforms() {
         registry
-            .register(Arc::new(*provider))
+            .register(Arc::new(RiscvQuickProvider::new(quick)))
             .expect("built-in machine providers must be unique");
     }
     registry
@@ -202,13 +167,23 @@ pub fn default_registry() -> MachineRegistry {
     registry
 }
 
-fn provider_for(machine: &str) -> Result<&'static RiscvQuickProvider, String> {
-    RISCV_PROVIDERS
-        .iter()
-        .find(|provider| provider.name == machine || provider.aliases.contains(&machine))
-        .ok_or_else(|| {
-            format!("unknown machine '{machine}' (expected virt, canmv-k230 or visionfive2)")
-        })
+fn provider_for(
+    machine: &str,
+) -> Result<(&'static EmbeddedPlatform, &'static EmbeddedQuickPlatform), String> {
+    let quick = find_quick_platform(machine).ok_or_else(|| {
+        let names: Vec<&str> = quick_platforms()
+            .iter()
+            .filter_map(|quick| find_platform(quick.platform))
+            .map(|platform| platform.name)
+            .collect();
+        format!(
+            "unknown machine '{machine}' (expected {})",
+            names.join(", ")
+        )
+    })?;
+    let platform =
+        find_platform(quick.platform).expect("quick platform must reference an embedded platform");
+    Ok((platform, quick))
 }
 
 /// Default RISC-V quick machine reference used by programmatic defaults.
@@ -231,16 +206,19 @@ pub fn default_machine_for_arch(arch: &str) -> Option<&'static str> {
     match rhetsim_manifest::normalize_arch(arch)? {
         "riscv64" => Some("riscv-virt"),
         "x86_64" => Some("x86-kvm"),
-        _ => None,
+        other => quick_platforms().iter().find_map(|quick| {
+            let platform = find_platform(quick.platform)?;
+            (platform.arch == other).then_some(platform.name)
+        }),
     }
 }
 
 /// Architecture served by a quick machine name or alias.
 pub fn machine_arch(machine: &str) -> Option<&'static str> {
-    if provider_for(machine).is_ok() {
-        Some("riscv64")
+    if let Ok((platform, _)) = provider_for(machine) {
+        Some(platform.arch)
     } else if machine == "x86-kvm" || machine == "x86" {
-        Some("x86_64")
+        Some(x86_platform().arch)
     } else {
         None
     }
@@ -248,7 +226,7 @@ pub fn machine_arch(machine: &str) -> Option<&'static str> {
 
 /// Canonical provider name for a quick machine alias.
 pub fn canonical_name(machine: &str) -> Result<&'static str, String> {
-    Ok(provider_for(machine)?.name)
+    Ok(provider_for(machine)?.0.name)
 }
 
 /// CPU kind used by the built-in RISC-V quick machine presets.
@@ -284,8 +262,8 @@ fn normalize_cpu_profile(requested: &str) -> Result<String, String> {
 
 /// Resolve the CPU profile for a machine, applying the machine default.
 pub fn default_cpu_profile(machine: &str, requested: Option<&str>) -> Result<String, String> {
-    let provider = provider_for(machine)?;
-    normalize_cpu_profile(requested.unwrap_or(provider.default_cpu))
+    let (_, quick) = provider_for(machine)?;
+    normalize_cpu_profile(requested.unwrap_or(quick.default_cpu))
 }
 
 fn config_object(unit: &mut UnitDesc) -> &mut serde_json::Map<String, serde_json::Value> {
@@ -604,8 +582,14 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
         return Err("x86-kvm requires -kernel <flat payload|bzImage>".to_string());
     }
 
-    let mut manifest = load_layered_from_strs(X86_MACHINE, X86_BOARD, X86_SOC, None)
-        .map_err(|error| format!("x86-kvm reference machine: {error}"))?;
+    let platform = x86_platform();
+    let mut manifest = load_layered_from_strs(
+        platform.machine,
+        platform.board,
+        platform.soc,
+        platform.profile,
+    )
+    .map_err(|error| format!("x86-kvm reference machine: {error}"))?;
     manifest.boot.route = Some(BootRoute::Platform);
     let memory = x86.memory_size.or(overrides.memory).unwrap_or(if bzimage {
         DEFAULT_X86_BZIMAGE_MEMORY

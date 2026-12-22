@@ -17,10 +17,11 @@
 //! board is an error.
 
 pub use super::embedded_platforms::{
-    default_platform_for_arch, device_names, normalize_arch, platform_arch, platform_names,
-    supported_arches,
+    default_platform_for_arch, device_names, find_platform, find_quick_platform, normalize_arch,
+    platform_arch, platform_names, quick_platforms, supported_arches, EmbeddedPlatform,
+    EmbeddedQuickPlatform,
 };
-use super::embedded_platforms::{find_device, find_platform, find_platform_soc, EmbeddedPlatform};
+use super::embedded_platforms::{find_device, find_platform_soc};
 use crate::diagnostics::{format_parse_error, SourceIndex};
 use crate::manifest::{BootDesc, BusDesc, Manifest, UnitDesc};
 use crate::profile::ProfileDesc;
