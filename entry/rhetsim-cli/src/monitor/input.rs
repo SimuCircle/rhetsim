@@ -18,6 +18,7 @@ pub(super) struct InputState {
     pub(super) lines: VecDeque<String>,
     pub(super) quit: bool,
     pub(super) eof: bool,
+    pub(super) stop: bool,
 }
 
 pub(super) type SharedInput = Arc<Mutex<InputState>>;
@@ -32,12 +33,39 @@ pub(super) fn take_input(shared: &SharedInput) -> (Vec<String>, bool, bool) {
     (lines, state.quit, state.eof)
 }
 
-pub(super) fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo>>, stdio: bool) {
-    std::thread::spawn(move || {
+pub(super) fn spawn_stdin(
+    shared: SharedInput,
+    console: Option<Arc<dyn ConsoleIo>>,
+    stdio: bool,
+) -> Option<std::thread::JoinHandle<()>> {
+    Some(std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
         let mut buf = [0u8; 128];
         let mut ctrl_a = false;
         loop {
+            if shared.lock_or_recover().stop {
+                break;
+            }
+            let mut fd = libc::pollfd {
+                fd: libc::STDIN_FILENO,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one valid pollfd; 50 ms timeout lets teardown observe
+            // the stop latch without blocking shutdown.
+            let ready = unsafe { libc::poll(&mut fd, 1, 50) };
+            if ready < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            if ready == 0 {
+                continue;
+            }
+            if shared.lock_or_recover().stop {
+                break;
+            }
             match stdin.read(&mut buf) {
                 Ok(0) => {
                     let mut state = shared.lock_or_recover();
@@ -109,6 +137,7 @@ pub(super) fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo
                         }
                     }
                 }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => {
                     let mut state = shared.lock_or_recover();
                     state.eof = true;
@@ -116,5 +145,13 @@ pub(super) fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo
                 }
             }
         }
-    });
+    }))
+}
+
+/// Signal the stdin reader to stop and join it.
+pub(super) fn stop_stdin(shared: &SharedInput, handle: Option<std::thread::JoinHandle<()>>) {
+    shared.lock_or_recover().stop = true;
+    if let Some(handle) = handle {
+        let _ = handle.join();
+    }
 }

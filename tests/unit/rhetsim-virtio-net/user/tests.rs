@@ -405,3 +405,11 @@ fn user_tx_queue_is_bounded() {
     }
     drop(backend);
 }
+
+#[test]
+fn dropping_backends_rejoins_slirp_workers() {
+    for _ in 0..4 {
+        let backend = backend();
+        drop(backend);
+    }
+}

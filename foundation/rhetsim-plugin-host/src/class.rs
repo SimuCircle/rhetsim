@@ -4,6 +4,7 @@ use super::error::{
     catch_panic, invalid, take_error, validate_headers, validate_str_view, PluginError,
     PluginResult,
 };
+use super::host::enter_error_context;
 use super::library::PluginLibrary;
 use super::unit::{create_plugin_unit, UnitOps};
 use rhetsim_core::unit::UnitCaps;
@@ -348,7 +349,14 @@ fn validate_external_config(
     // SAFETY: `validate` is the plugin's declared class validator and both
     // arguments are valid for the call (`json` is host-owned, `error` is an
     // owned out-buffer).
-    let status = match catch_panic(|| unsafe { validate(RhStr::from_str(&json), &mut error) }) {
+    let error_ptr = &mut error as *mut RhErrorV1;
+    let status = match catch_panic(|| {
+        let _guard = enter_error_context(error_ptr);
+        // SAFETY: `validate` is the plugin's declared class validator and both
+        // arguments are valid for the call (`json` is host-owned, `error_ptr`
+        // is an owned host buffer).
+        unsafe { validate(RhStr::from_str(&json), error_ptr) }
+    }) {
         Ok(status) => status,
         Err(payload) => {
             error.set(RH_ERR_PANIC, &payload);

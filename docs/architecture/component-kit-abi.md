@@ -121,6 +121,8 @@ Simple memory vtable：
 - 所有 `extern "C"` ABI 入口**不得 unwind**；
 - Rust 插件模板在每个入口包 `catch_unwind`，panic →
   `RH_ERR_PANIC`；
+- host 侧 `catch_unwind` 只是防御层；非 SDK 插件若让 unwind/exception
+  跨 `extern "C"` 边界，不属于 Rust unwind 保证范围（UB/abort）；
 - C/C++ 插件不得 throw/longjmp，只能返回错误码；
 - host 把插件错误视为**组件失败**（Error/quarantine），默认不 abort
   整个进程；
@@ -164,8 +166,12 @@ ABI v1 的 host API：
 
 - `RhHostApiV1`：`abi_major`/`abi_minor`、`log(level, message)`；
 - `RhHostUnitV1`（per-unit）：`now_ns`、`trace_emit`、`dma_read`、
-  `dma_write`、`irq_set`，均绑定到该 unit 的 host 资源；
-- `RhErrorV1`：错误码 + 固定容量 message buffer；
+  `dma_write`、`irq_set`，均绑定到该 unit 的 host 资源；`userdata` 是
+  opaque 的 host-owned token，通过 live registry 查找，不可由插件解引用；
+- `RhErrorV1`：错误码 + 固定容量 message buffer；host 回调仅当 `err` 是
+  当前 host 调用安装的 buffer 时才写入，伪造/任意指针只返回错误码；
+- 声明 IRQ_SOURCE 的插件在 realize 时要求所有 `irq_ports` 已连接；
+  缺失连接 fail-closed，未连接 line 的 `irq_set` 返回 `RH_ERR_IRQ`；
 - config/schema：host 先按 class 在 `RhClassDescV1` 中声明的 schema 校验
   JSON，再把 config bytes 传给 `create`/`validate_config`。
 
@@ -199,9 +205,11 @@ package/ABI/class/library/version/license；`ip install`/`ip load` 只接受
   - malformed descriptor 安全拒绝（struct_size 截断、null `classes`/`ops`/
     create/destroy、非法 UTF-8、重复 class、超大 class_count、非法 profiles
     JSON）与 host 回调 null/越界参数；
-  - host 侧 entry/vtable 调用的 `catch_unwind` panic 隔离、host 回调
-    `RH_MAX_TEXT_BYTES`/`RH_MAX_DMA_BYTES`/空指针/地址溢出校验、伪造
-    `RhErrorV1` 指针/长度的回退处理；
+  - host 侧 entry/vtable 调用的 `catch_unwind` panic 隔离（仅防御
+    Rust unwind；非 SDK 跨 FFI unwind 仍为 UB）、host 回调
+    `RH_MAX_TEXT_BYTES`/`RH_MAX_DMA_BYTES`/空指针/地址溢出/伪造 userdata
+    校验、伪造 `RhErrorV1` 指针/长度的回退处理，以及未连接 IRQ_SOURCE
+    的 fail-closed realize；
   - 严格 SemVer 2.0.0 校验（plugin/class version 非法在 load 拒绝）与 ABI
     major/minor 兼容策略；
   - append-only 兼容：旧版较小 `RhClassDescV1`（无 `profiles` 字段）按
@@ -224,8 +232,10 @@ package/ABI/class/library/version/license；`ip install`/`ip load` 只接受
 - conformance 是质量门禁，不是安全门禁；
 - host 在 `unsafe` 解引用前校验结构大小/ABI/指针/长度上限（见
   [`../design/runtime-safety.md`](../design/runtime-safety.md)）；entry/vtable
-  调用有 `catch_unwind` 隔离，host 回调和错误 buffer 有界校验，并有 C/Rust
-  插件负向安全测试；这仍不是沙箱；
+  调用有 `catch_unwind` 防御性隔离，host 回调经 live registry 校验
+  userdata、error buffer 仅在为 host-owned 当前 buffer 时写入，并有
+  C/Rust 插件负向安全测试；`catch_unwind` 不能拦截非 SDK `extern "C"`
+  unwind，这仍不是沙箱；
 - 签名/registry/进程隔离/WASM 以后。
 
 ## 14. 控制面集成（IPM1）

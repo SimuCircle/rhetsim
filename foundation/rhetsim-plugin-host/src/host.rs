@@ -5,9 +5,41 @@ use rhetsim_core::irq::IrqLine;
 use rhetsim_core::sync::MutexExt;
 use rhetsim_kit::Clock;
 use rhetsim_plugin_abi::*;
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+static LIVE_ENVS: OnceLock<Mutex<BTreeMap<usize, Weak<HostEnv>>>> = OnceLock::new();
+
+fn live_envs() -> &'static Mutex<BTreeMap<usize, Weak<HostEnv>>> {
+    LIVE_ENVS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+thread_local! {
+    /// Error buffer owned by the host for the plugin callback currently on
+    /// this thread. Host callbacks write through `err` only when it matches
+    /// this pointer; plugin-supplied arbitrary pointers are never dereferenced.
+    static CURRENT_HOST_ERROR: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Scopes the host-owned error buffer pointer for host callbacks invoked by
+/// the plugin callback currently on this thread.
+pub(super) struct ErrorContextGuard {
+    previous: usize,
+}
+
+impl Drop for ErrorContextGuard {
+    fn drop(&mut self) {
+        CURRENT_HOST_ERROR.with(|cell| cell.set(self.previous));
+    }
+}
+
+pub(super) fn enter_error_context(error: *mut RhErrorV1) -> ErrorContextGuard {
+    let previous = CURRENT_HOST_ERROR.with(|cell| cell.replace(error as usize));
+    ErrorContextGuard { previous }
+}
 
 fn bounded_text(raw: RhStr) -> Option<String> {
     if raw.len > RH_MAX_TEXT_BYTES || (raw.len > 0 && raw.data.is_null()) {
@@ -54,6 +86,13 @@ pub(super) struct HostEnv {
     pub(super) state: Mutex<HostState>,
 }
 
+// SAFETY: HostEnv is shared only through the live registry and Arc; its
+// mutable state is Mutex-protected, and the immutable API/clock/trace fields
+// are thread-safe for synchronized host callbacks.
+unsafe impl Send for HostEnv {}
+// SAFETY: shared callbacks access only synchronized state or immutable data.
+unsafe impl Sync for HostEnv {}
+
 impl HostEnv {
     pub(super) fn new(
         kind: &'static str,
@@ -62,8 +101,8 @@ impl HostEnv {
         world: rhetsim_kit::security::SecurityWorld,
         trace_sink: Option<Arc<dyn rhetsim_kit::TraceSink>>,
         irq_ports: usize,
-    ) -> Box<Self> {
-        let mut env = Box::new(Self {
+    ) -> Arc<Self> {
+        let mut env = Arc::new(Self {
             api: RhHostUnitV1 {
                 struct_size: size_of::<RhHostUnitV1>() as u32,
                 abi_major: RH_PLUGIN_ABI_MAJOR,
@@ -85,32 +124,52 @@ impl HostEnv {
                 irq_lines: vec![None; irq_ports],
             }),
         });
-        env.api.userdata = (&mut *env as *mut HostEnv) as *mut c_void;
+        let pointer = Arc::as_ptr(&env) as *mut c_void;
+        Arc::get_mut(&mut env)
+            .expect("new host environment is uniquely owned")
+            .api
+            .userdata = pointer;
+        live_envs()
+            .lock_or_recover()
+            .insert(pointer as usize, Arc::downgrade(&env));
         env
     }
 }
 
-/// Recover the [`HostEnv`] handed to a plugin callback.
-///
-/// # Safety
-///
-/// `userdata` must be the opaque pointer the host passed to the plugin's
-/// `create` call and must still be alive (the host owns it for the plugin
-/// lifetime).
-unsafe fn env_from_raw<'a>(userdata: *mut c_void) -> Option<&'a HostEnv> {
-    if userdata.is_null() {
-        None
-    } else {
-        // SAFETY: the caller guarantees `userdata` is the live host-owned
-        // `HostEnv` pointer passed to the plugin.
-        Some(unsafe { &*(userdata as *const HostEnv) })
+impl Drop for HostEnv {
+    fn drop(&mut self) {
+        let key = self as *const HostEnv as usize;
+        live_envs().lock_or_recover().remove(&key);
     }
 }
 
+/// Look up the live [`HostEnv`] by the opaque pointer handed to the plugin.
+///
+/// The pointer is compared against the registry of live host environments
+/// instead of being dereferenced; forged or already-destroyed pointers return
+/// `None`.
+fn lookup_env(userdata: *mut c_void) -> Option<Arc<HostEnv>> {
+    if userdata.is_null() {
+        return None;
+    }
+    let key = userdata as usize;
+    let mut live = live_envs().lock_or_recover();
+    let env = match live.get(&key) {
+        Some(weak) => weak.upgrade(),
+        None => None,
+    };
+    if env.is_none() {
+        live.remove(&key);
+    }
+    env
+}
+
 fn set_error(error: *mut RhErrorV1, code: i32, message: &str) -> i32 {
-    if !error.is_null() {
-        // SAFETY: the plugin supplies a null or live error out-buffer; only
-        // write message bytes when its capacity is ABI-bounded.
+    let current = CURRENT_HOST_ERROR.with(|cell| cell.get());
+    if !error.is_null() && error as usize == current {
+        // SAFETY: `current` names the host-owned error buffer installed by
+        // `enter_error_context` for this callback; it is a valid `RhErrorV1`
+        // with a bounded host buffer.
         unsafe {
             let error = &mut *error;
             error.code = code;
@@ -129,15 +188,13 @@ fn set_error(error: *mut RhErrorV1, code: i32, message: &str) -> i32 {
 }
 
 unsafe extern "C" fn host_now_ns(userdata: *mut c_void) -> u64 {
-    // SAFETY: `userdata` is the host environment pointer passed at create.
-    unsafe { env_from_raw(userdata) }
+    lookup_env(userdata)
         .map(|env| env.clock.now_ns())
         .unwrap_or(0)
 }
 
 unsafe extern "C" fn host_trace_emit(userdata: *mut c_void, category: RhStr, message: RhStr) {
-    // SAFETY: `userdata` is the host environment pointer passed at create.
-    let Some(env) = (unsafe { env_from_raw(userdata) }) else {
+    let Some(env) = lookup_env(userdata) else {
         return;
     };
     let (Some(category), Some(message)) = (bounded_text(category), bounded_text(message)) else {
@@ -167,9 +224,8 @@ unsafe extern "C" fn host_dma_read(
     len: usize,
     error: *mut RhErrorV1,
 ) -> i32 {
-    // SAFETY: `userdata` is the host environment pointer passed at create.
-    let Some(env) = (unsafe { env_from_raw(userdata) }) else {
-        return set_error(error, RH_ERR_INVALID_ARG, "null host userdata");
+    let Some(env) = lookup_env(userdata) else {
+        return set_error(error, RH_ERR_INVALID_ARG, "invalid host userdata");
     };
     if len > RH_MAX_DMA_BYTES {
         return set_error(
@@ -220,9 +276,8 @@ unsafe extern "C" fn host_dma_write(
     len: usize,
     error: *mut RhErrorV1,
 ) -> i32 {
-    // SAFETY: `userdata` is the host environment pointer passed at create.
-    let Some(env) = (unsafe { env_from_raw(userdata) }) else {
-        return set_error(error, RH_ERR_INVALID_ARG, "null host userdata");
+    let Some(env) = lookup_env(userdata) else {
+        return set_error(error, RH_ERR_INVALID_ARG, "invalid host userdata");
     };
     if len > RH_MAX_DMA_BYTES {
         return set_error(
@@ -266,9 +321,8 @@ unsafe extern "C" fn host_irq_set(
     level: u32,
     error: *mut RhErrorV1,
 ) -> i32 {
-    // SAFETY: `userdata` is the host environment pointer passed at create.
-    let Some(env) = (unsafe { env_from_raw(userdata) }) else {
-        return set_error(error, RH_ERR_INVALID_ARG, "null host userdata");
+    let Some(env) = lookup_env(userdata) else {
+        return set_error(error, RH_ERR_INVALID_ARG, "invalid host userdata");
     };
     let line = {
         let state = env.state.lock_or_recover();
@@ -284,8 +338,11 @@ unsafe extern "C" fn host_irq_set(
         }
     };
     let Some(line) = line else {
-        // Unconnected lines behave like an unbound IrqOutput handle.
-        return RH_OK;
+        return set_error(
+            error,
+            RH_ERR_IRQ,
+            &format!("IRQ line {line_index} is not connected"),
+        );
     };
     let result = if level != 0 {
         line.raise()

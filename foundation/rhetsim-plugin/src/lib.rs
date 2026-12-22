@@ -92,15 +92,6 @@ fn write_error(err: *mut RhErrorV1, code: i32, message: &str) {
     }
 }
 
-fn error_from_buffer(err: &RhErrorV1, fallback: &str, code: i32) -> PluginError {
-    // SAFETY: the host initializes the error buffer and its message pointer
-    // before invoking the plugin callback.
-    let message = unsafe { err.message() }
-        .filter(|message| !message.is_empty())
-        .unwrap_or_else(|| fallback.to_string());
-    PluginError::new(code, message)
-}
-
 /// Run a plugin status callback with panic isolation.
 ///
 /// # Safety
@@ -325,50 +316,58 @@ impl HostUnit {
     /// Read guest memory through the unit's DMA bus.
     pub fn dma_read(&self, addr: u64, buf: &mut [u8]) -> PluginResult<()> {
         let api = self.raw();
-        let mut bytes = [0u8; 512];
-        let mut error = RhErrorV1::with_buffer(&mut bytes);
+        // Host callbacks return the authoritative status code; plugin-local
+        // scratch error buffers are never written by the host ABI.
         // SAFETY: the host callback writes at most `buf.len()` bytes into the
-        // valid mutable slice, with `error` bounded to its local buffer.
-        let status =
-            unsafe { (api.dma_read)(api.userdata, addr, buf.as_mut_ptr(), buf.len(), &mut error) };
-        let code = if error.code != 0 { error.code } else { status };
-        if code == RH_OK {
+        // valid mutable slice and a null error pointer is permitted.
+        let status = unsafe {
+            (api.dma_read)(
+                api.userdata,
+                addr,
+                buf.as_mut_ptr(),
+                buf.len(),
+                std::ptr::null_mut(),
+            )
+        };
+        if status == RH_OK {
             Ok(())
         } else {
-            Err(error_from_buffer(&error, "DMA read failed", code))
+            Err(PluginError::new(status, "DMA read failed"))
         }
     }
 
     /// Write guest memory through the unit's DMA bus.
     pub fn dma_write(&self, addr: u64, data: &[u8]) -> PluginResult<()> {
         let api = self.raw();
-        let mut bytes = [0u8; 512];
-        let mut error = RhErrorV1::with_buffer(&mut bytes);
-        // SAFETY: `data` is a readable slice for the call and `error` is a
-        // local writable buffer owned until the callback returns.
-        let status =
-            unsafe { (api.dma_write)(api.userdata, addr, data.as_ptr(), data.len(), &mut error) };
-        let code = if error.code != 0 { error.code } else { status };
-        if code == RH_OK {
+        // SAFETY: `data` is a readable slice for the call and a null error
+        // pointer is permitted; the status code is authoritative.
+        let status = unsafe {
+            (api.dma_write)(
+                api.userdata,
+                addr,
+                data.as_ptr(),
+                data.len(),
+                std::ptr::null_mut(),
+            )
+        };
+        if status == RH_OK {
             Ok(())
         } else {
-            Err(error_from_buffer(&error, "DMA write failed", code))
+            Err(PluginError::new(status, "DMA write failed"))
         }
     }
 
     /// Drive one of the unit's IRQ source lines.
     pub fn irq_set(&self, line: u32, level: bool) -> PluginResult<()> {
         let api = self.raw();
-        let mut bytes = [0u8; 512];
-        let mut error = RhErrorV1::with_buffer(&mut bytes);
-        // SAFETY: the host table callback and local error buffer satisfy the
-        // ABI contract.
-        let status = unsafe { (api.irq_set)(api.userdata, line, u32::from(level), &mut error) };
-        let code = if error.code != 0 { error.code } else { status };
-        if code == RH_OK {
+        // SAFETY: the host table callback returns the authoritative status
+        // code and a null error pointer is permitted.
+        let status =
+            unsafe { (api.irq_set)(api.userdata, line, u32::from(level), std::ptr::null_mut()) };
+        if status == RH_OK {
             Ok(())
         } else {
-            Err(error_from_buffer(&error, "IRQ set failed", code))
+            Err(PluginError::new(status, "IRQ set failed"))
         }
     }
 }

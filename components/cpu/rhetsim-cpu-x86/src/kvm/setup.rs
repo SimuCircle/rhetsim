@@ -260,6 +260,8 @@ impl KvmCpu {
             console_filter: ConsoleFilter::new(),
             max_exits: MAX_EXITS,
             serial_input: false,
+            serial_stop: Arc::new(AtomicBool::new(false)),
+            serial_thread: None,
             debug_io: std::env::var_os("RHETSIM_X86_DEBUG").is_some(),
             debug_ports: Mutex::new(std::collections::HashMap::new()),
             console: false,

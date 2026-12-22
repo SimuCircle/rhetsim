@@ -158,7 +158,11 @@ impl VirtioBackend for VirtioBlk {
         Ok(Some(if request == 0 { written } else { 1 }))
     }
 
-    fn reset(&mut self) {}
+    fn reset(&mut self) {
+        if let Err(error) = self.disk.flush() {
+            eprintln!("virtio-blk: flush on reset failed: {error}");
+        }
+    }
 }
 
 /// Typed manifest configuration for the virtio-blk over MMIO component.

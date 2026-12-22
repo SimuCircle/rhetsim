@@ -251,11 +251,35 @@ impl KvmCpu {
             return;
         };
         let vm = Arc::clone(&self.vm);
-        std::thread::spawn(move || {
+        let stop = Arc::clone(&self.serial_stop);
+        self.serial_thread = Some(std::thread::spawn(move || {
             use std::io::Read;
             let mut stdin = std::io::stdin();
             let mut buffer = [0u8; 64];
             loop {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut fd = libc::pollfd {
+                    fd: libc::STDIN_FILENO,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: `fd` is one valid pollfd for the duration of poll;
+                // a 50 ms timeout lets the stop latch be observed.
+                let ready = unsafe { libc::poll(&mut fd, 1, 50) };
+                if ready < 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    break;
+                }
+                if ready == 0 {
+                    continue;
+                }
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
                 match stdin.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(count) => {
@@ -274,7 +298,7 @@ impl KvmCpu {
                     Err(_) => break,
                 }
             }
-        });
+        }));
     }
 
     /// Mirror COM1 output to stdout as the guest runs.

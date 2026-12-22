@@ -134,7 +134,16 @@ impl Drop for UserBackend {
         self.running.store(false, Ordering::Relaxed);
         wake(self.wake);
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            if let Err(payload) = worker.join() {
+                let message = if let Some(message) = payload.downcast_ref::<&str>() {
+                    (*message).to_string()
+                } else if let Some(message) = payload.downcast_ref::<String>() {
+                    message.clone()
+                } else {
+                    "unknown panic".to_string()
+                };
+                eprintln!("virtio-net: slirp worker panicked: {message}");
+            }
         }
         // SAFETY: the worker no longer uses the write end.
         unsafe { libc::close(self.wake) };
@@ -213,17 +222,48 @@ fn callback_table() -> slirp::SlirpCb {
     }
 }
 
+/// Owns the worker-thread libslirp state and releases it even if the worker
+/// panics while unwinding; `_callback_table` stays alive until after cleanup.
+struct WorkerGuard {
+    slirp: SlirpHandle,
+    _callback_table: Box<slirp::SlirpCb>,
+    callbacks: Box<Callbacks>,
+    wake_read: RawFd,
+}
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        if !self.slirp.0.is_null() {
+            // SAFETY: this worker owns the handle and no other thread uses it.
+            unsafe { slirp::slirp_cleanup(self.slirp.0) };
+        }
+        let timers = std::mem::take(&mut *self.callbacks.timers.lock_or_recover());
+        for address in timers {
+            // SAFETY: every address came from `Box::into_raw` in `timer_new`.
+            unsafe { drop(Box::from_raw(address as *mut Timer)) };
+        }
+        // SAFETY: the worker owns the read end and closes it exactly once.
+        unsafe { libc::close(self.wake_read) };
+    }
+}
+
 // The box is intentional: libslirp keeps a pointer to the table.
 #[allow(clippy::boxed_local)]
 fn worker_loop(
     slirp: SlirpHandle,
-    _callback_table: Box<slirp::SlirpCb>,
+    callback_table: Box<slirp::SlirpCb>,
     callbacks: Box<Callbacks>,
     incoming: Receiver<Vec<u8>>,
     wake_read: RawFd,
     running: Arc<AtomicBool>,
 ) {
-    let slirp = slirp.0;
+    let guard = WorkerGuard {
+        slirp,
+        _callback_table: callback_table,
+        callbacks,
+        wake_read,
+    };
+    let slirp = guard.slirp.0;
     let mut polls = PollState { fds: Vec::new() };
     while running.load(Ordering::Relaxed) {
         while let Ok(frame) = incoming.try_recv() {
@@ -246,11 +286,11 @@ fn worker_loop(
         };
         let wake_index = polls.fds.len();
         polls.fds.push(libc::pollfd {
-            fd: wake_read,
+            fd: guard.wake_read,
             events: libc::POLLIN,
             revents: 0,
         });
-        let timeout = poll_timeout(timeout, &callbacks);
+        let timeout = poll_timeout(timeout, &guard.callbacks);
         // SAFETY: `polls.fds` is a valid array for the duration of the call.
         let count = unsafe {
             libc::poll(
@@ -274,19 +314,11 @@ fn worker_loop(
             )
         };
         if polls.fds[wake_index].revents != 0 {
-            drain_wake(wake_read);
+            drain_wake(guard.wake_read);
         }
-        fire_timers(&callbacks);
+        fire_timers(&guard.callbacks);
     }
-    // SAFETY: this thread owns the handle and no other thread uses it.
-    unsafe { slirp::slirp_cleanup(slirp) };
-    let timers = std::mem::take(&mut *callbacks.timers.lock_or_recover());
-    for address in timers {
-        // SAFETY: every address came from `Box::into_raw` in `timer_new`.
-        unsafe { drop(Box::from_raw(address as *mut Timer)) };
-    }
-    // SAFETY: the worker owns the read end.
-    unsafe { libc::close(wake_read) };
+    drop(guard);
 }
 
 fn wake(fd: RawFd) {

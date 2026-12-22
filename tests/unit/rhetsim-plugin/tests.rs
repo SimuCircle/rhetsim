@@ -117,6 +117,43 @@ fn host_unit_rejects_invalid_abi_pointers_before_deref() {
     assert!(host.dma_read(0, &mut []).is_ok());
 }
 
+unsafe extern "C" fn failing_dma_read(
+    _userdata: *mut c_void,
+    _addr: u64,
+    _buf: *mut u8,
+    _len: usize,
+    err: *mut RhErrorV1,
+) -> i32 {
+    assert!(err.is_null());
+    RH_ERR_ADDRESS
+}
+
+unsafe extern "C" fn failing_irq(
+    _userdata: *mut c_void,
+    _line: u32,
+    _level: u32,
+    err: *mut RhErrorV1,
+) -> i32 {
+    assert!(err.is_null());
+    RH_ERR_IRQ
+}
+
+#[test]
+fn host_unit_builds_errors_from_status_codes() {
+    let mut marker = 0u8;
+    let mut api = test_host_unit((&mut marker as *mut u8) as *mut c_void);
+    api.dma_read = failing_dma_read;
+    api.irq_set = failing_irq;
+    let host = unsafe { HostUnit::from_raw(&api) }.expect("valid host");
+    let mut buf = [0u8; 4];
+    let dma = host.dma_read(0, &mut buf).expect_err("DMA failure");
+    assert_eq!(dma.code, RH_ERR_ADDRESS);
+    assert_eq!(dma.message, "DMA read failed");
+    let irq = host.irq_set(0, true).expect_err("IRQ failure");
+    assert_eq!(irq.code, RH_ERR_IRQ);
+    assert_eq!(irq.message, "IRQ set failed");
+}
+
 #[test]
 fn entry_rejects_incompatible_host_abi() {
     let host = RhHostApiV1 {

@@ -11,13 +11,13 @@ use rhetsim_qemu_adapter::qmp::types::{
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Maximum number of queued QMP client requests.
 const MAX_PENDING: usize = 256;
@@ -35,6 +35,9 @@ pub(crate) struct QmpClientRequest {
 struct QmpState {
     clients: BTreeMap<u64, SyncSender<String>>,
     writers: Vec<std::thread::JoinHandle<()>>,
+    readers: Vec<std::thread::JoinHandle<()>>,
+    streams: BTreeMap<u64, Arc<UnixStream>>,
+    accept: Option<std::thread::JoinHandle<()>>,
     closing: bool,
     next_client: u64,
     pending: Vec<QmpClientRequest>,
@@ -68,14 +71,21 @@ impl QmpMonitor {
             let _ = fs::remove_file(&path);
             return Err(format!("chmod '{}': {error}", path.display()));
         }
+        listener
+            .set_nonblocking(true)
+            .map_err(|error| format!("nonblocking '{}': {error}", path.display()))?;
         let state = Arc::new(Mutex::new(QmpState {
             clients: BTreeMap::new(),
             writers: Vec::new(),
+            readers: Vec::new(),
+            streams: BTreeMap::new(),
+            accept: None,
             closing: false,
             next_client: 0,
             pending: Vec::new(),
         }));
-        spawn_accept(listener, Arc::clone(&state));
+        let accept = spawn_accept(listener, Arc::clone(&state));
+        lock(&state).accept = Some(accept);
         Ok(Self { state, path })
     }
 
@@ -122,22 +132,38 @@ impl QmpMonitor {
         }
     }
 
-    /// Stop accepting clients, flush queued responses/events and join writers.
+    /// Stop accepting clients, flush queued responses/events and join the
+    /// accept, reader and writer threads.
     pub(crate) fn close(&self) {
-        let writers = {
+        let (accept, writers, readers, streams) = {
             let mut state = lock(&self.state);
             state.closing = true;
             state.clients.clear();
-            std::mem::take(&mut state.writers)
+            (
+                state.accept.take(),
+                std::mem::take(&mut state.writers),
+                std::mem::take(&mut state.readers),
+                std::mem::take(&mut state.streams),
+            )
         };
+        for stream in streams.values() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        if let Some(accept) = accept {
+            let _ = accept.join();
+        }
         for writer in writers {
             let _ = writer.join();
+        }
+        for reader in readers {
+            let _ = reader.join();
         }
     }
 }
 
 impl Drop for QmpMonitor {
     fn drop(&mut self) {
+        self.close();
         let _ = fs::remove_file(&self.path);
     }
 }
@@ -206,35 +232,50 @@ fn broadcast(state: &Arc<Mutex<QmpState>>, line: &str) {
     }
 }
 
-fn spawn_accept(listener: UnixListener, state: Arc<Mutex<QmpState>>) {
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else {
-                continue;
-            };
-            let mut guard = lock(&state);
-            if guard.closing {
-                break;
-            }
-            if guard.clients.len() >= MAX_CLIENTS {
-                drop(guard);
-                reject(stream);
-                continue;
-            }
-            let Ok(writer) = stream.try_clone() else {
-                continue;
-            };
-            let client = guard.next_client;
-            guard.next_client += 1;
-            let (outbox, receiver) = sync_channel(OUTBOX);
-            let _ = outbox.try_send(greeting());
-            guard.clients.insert(client, outbox);
-            guard.writers.push(spawn_writer(writer, receiver));
-            drop(guard);
-
-            spawn_reader(stream, client, Arc::clone(&state));
+fn spawn_accept(
+    listener: UnixListener,
+    state: Arc<Mutex<QmpState>>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || loop {
+        if lock(&state).closing {
+            break;
         }
-    });
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let mut guard = lock(&state);
+                if guard.closing {
+                    break;
+                }
+                if guard.clients.len() >= MAX_CLIENTS {
+                    drop(guard);
+                    reject(stream);
+                    continue;
+                }
+                let Ok(writer) = stream.try_clone() else {
+                    continue;
+                };
+                let Ok(reader) = stream.try_clone() else {
+                    continue;
+                };
+                let client = guard.next_client;
+                guard.next_client += 1;
+                let (outbox, receiver) = sync_channel(OUTBOX);
+                let _ = outbox.try_send(greeting());
+                guard.clients.insert(client, outbox);
+                guard.streams.insert(client, Arc::new(stream));
+                guard.writers.push(spawn_writer(writer, receiver));
+                guard
+                    .readers
+                    .push(spawn_reader(reader, client, Arc::clone(&state)));
+                drop(guard);
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    })
 }
 
 fn reject(mut stream: UnixStream) {
@@ -260,7 +301,11 @@ fn spawn_writer(mut stream: UnixStream, receiver: Receiver<String>) -> std::thre
     })
 }
 
-fn spawn_reader(stream: UnixStream, client: u64, state: Arc<Mutex<QmpState>>) {
+fn spawn_reader(
+    stream: UnixStream,
+    client: u64,
+    state: Arc<Mutex<QmpState>>,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let reader = BufReader::new(stream);
         for line in reader.lines() {
@@ -308,6 +353,8 @@ fn spawn_reader(stream: UnixStream, client: u64, state: Arc<Mutex<QmpState>>) {
             }
             guard.pending.push(QmpClientRequest { client, request });
         }
-        lock(&state).clients.remove(&client);
-    });
+        let mut guard = lock(&state);
+        guard.clients.remove(&client);
+        guard.streams.remove(&client);
+    })
 }

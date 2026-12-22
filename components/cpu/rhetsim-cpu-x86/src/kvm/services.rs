@@ -123,8 +123,8 @@ pub(super) struct DeadlineChecker {
 }
 
 impl DeadlineChecker {
-    pub(super) fn arm(deadline: Instant, wake: Arc<WakeLatch>) -> Self {
-        install_stop_signal();
+    pub(super) fn arm(deadline: Instant, wake: Arc<WakeLatch>) -> RhetResult<Self> {
+        install_stop_signal().map_err(RhetError::Internal)?;
         let cancel = Arc::new((Mutex::new(false), Condvar::new()));
         let thread_cancel = Arc::clone(&cancel);
         // SAFETY: pthread_self has no preconditions and identifies the live
@@ -179,10 +179,10 @@ impl DeadlineChecker {
                 }
             }
         });
-        Self {
+        Ok(Self {
             cancel,
             handle: Some(handle),
-        }
+        })
     }
 }
 
@@ -503,7 +503,9 @@ impl PioHost for KvmHostServices {
 
 impl VirtioPciHost for KvmHostServices {
     fn prepare_host_io(&self) {
-        install_stop_signal();
+        if let Err(error) = install_stop_signal() {
+            tracing::warn!("x86 KVM: cannot install stop signal handler: {error}");
+        }
     }
 
     fn rx_kicker(&self) -> Arc<dyn RxKicker> {

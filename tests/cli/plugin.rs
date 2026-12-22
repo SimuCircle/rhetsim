@@ -40,11 +40,23 @@ period_ns = 1000
 id = "dma0"
 kind = "fixture-plugin-dma"
 
+[[units]]
+id = "plic0"
+kind = "rhetsim-intc-plic"
+
 [[buses]]
 kind = "mem"
 id = "sys-bus"
 initiators = ["dma0"]
-targets = [{ unit = "timer0", base = 0x1000, size = 0x100 }]
+targets = [
+  { unit = "timer0", base = 0x1000, size = 0x100 },
+  { unit = "plic0", base = 0x0c000000, size = 0x400000 },
+]
+
+[[buses]]
+kind = "irq"
+id = "irq-bus"
+connections = [{ from = "timer0", to = "plic0", irq = 1 }]
 "#;
 
 #[test]
@@ -158,4 +170,58 @@ fn cli_rejects_plugin_without_model_evidence() {
         "{}",
         stderr(&output)
     );
+}
+
+#[test]
+fn cli_rejects_unconnected_plugin_irq_source_at_realize() {
+    let dir = std::env::temp_dir().join(format!("rhetsim-plugin-irq-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let library = plugin_library();
+    let lib = library.to_str().unwrap();
+    let manifest = dir.join("unconnected.toml");
+    std::fs::write(
+        &manifest,
+        r#"name = "plugin-irq"
+
+[[units]]
+id = "timer0"
+kind = "fixture-plugin-timer"
+
+[units.config]
+period_ns = 1000
+
+[[units]]
+id = "dma0"
+kind = "fixture-plugin-dma"
+
+[[units]]
+id = "plic0"
+kind = "rhetsim-intc-plic"
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = ["dma0"]
+targets = [
+  { unit = "timer0", base = 0x1000, size = 0x100 },
+  { unit = "plic0", base = 0x0c000000, size = 0x400000 },
+]
+"#,
+    )
+    .expect("write manifest");
+    let output = run_cli(&[
+        "--plugin",
+        lib,
+        "run",
+        manifest.to_str().unwrap(),
+        "--batch",
+    ]);
+    assert_ne!(output.status.code(), Some(0), "{}", stdout(&output));
+    let text = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        text.contains("IRQ port 'irq'") || text.contains("not connected"),
+        "unexpected failure: {text}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -39,9 +39,11 @@ pub(crate) struct ConsoleState {
     /// Kept alive for the run so raw mode is restored on drop.
     pub(crate) _raw_guard: Option<RawTermGuard>,
     pub(crate) stop_slot: Arc<Mutex<Arc<AtomicBool>>>,
-    pub(crate) _stdin_thread: Option<std::thread::JoinHandle<()>>,
+    pub(crate) stdin_stop: Arc<AtomicBool>,
+    pub(crate) stdin_thread: Option<std::thread::JoinHandle<()>>,
     pub(crate) aux_uart_slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>>,
-    pub(crate) _aux_input_thread: Option<std::thread::JoinHandle<()>>,
+    pub(crate) aux_input_stop: Arc<AtomicBool>,
+    pub(crate) aux_input_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 pub(crate) fn prepare_console(
@@ -181,16 +183,18 @@ pub(crate) fn prepare_console(
 
     let raw_guard = if interactive_console {
         info!(target: "boot", "Booting interactive (Ctrl-A X to quit)...");
-        Some(RawTermGuard::enter())
+        RawTermGuard::enter()
     } else {
         None
     };
 
     let stop_slot: Arc<Mutex<Arc<AtomicBool>>> =
         Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
+    let stdin_stop = Arc::new(AtomicBool::new(false));
     let stdin_thread = if interactive_console {
         let uart_slot_ref = Arc::clone(&uart_slot);
         let slot_ref = stop_slot.clone();
+        let stdin_stop_ref = Arc::clone(&stdin_stop);
         Some(std::thread::spawn(move || {
             let mut stdin = std::io::stdin().lock();
             let mut buf = [0u8; 64];
@@ -202,6 +206,29 @@ pub(crate) fn prepare_console(
                 }
             };
             loop {
+                if stdin_stop_ref.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut fd = libc::pollfd {
+                    fd: libc::STDIN_FILENO,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one valid pollfd; 50 ms timeout lets Drop observe
+                // the stop latch without blocking shutdown.
+                let ready = unsafe { libc::poll(&mut fd, 1, 50) };
+                if ready < 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    break;
+                }
+                if ready == 0 {
+                    continue;
+                }
+                if stdin_stop_ref.load(Ordering::Relaxed) {
+                    break;
+                }
                 match stdin.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
@@ -225,6 +252,7 @@ pub(crate) fn prepare_console(
                             push(&[b]);
                         }
                     }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 }
             }
@@ -234,12 +262,16 @@ pub(crate) fn prepare_console(
     };
 
     let aux_uart_slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>> = Arc::new(Mutex::new(None));
+    let aux_input_stop = Arc::new(AtomicBool::new(false));
     let aux_input_thread = match aux_uart_input_fifo.as_deref() {
         Some(path) => {
             require_fifo(path, "--aux-uart-input-fifo")?;
             let slot = Arc::clone(&aux_uart_slot);
+            let stop = Arc::clone(&aux_input_stop);
             let path = path.to_string();
-            Some(std::thread::spawn(move || aux_uart_fifo_loop(&path, slot)))
+            Some(std::thread::spawn(move || {
+                aux_uart_fifo_loop(&path, slot, stop)
+            }))
         }
         None => None,
     };
@@ -262,10 +294,29 @@ pub(crate) fn prepare_console(
         dump_at_ticks,
         _raw_guard: raw_guard,
         stop_slot,
-        _stdin_thread: stdin_thread,
+        stdin_stop,
+        stdin_thread,
         aux_uart_slot,
-        _aux_input_thread: aux_input_thread,
+        aux_input_stop,
+        aux_input_thread,
     })
+}
+
+impl Drop for ConsoleState {
+    fn drop(&mut self) {
+        self.stdin_stop.store(true, Ordering::Relaxed);
+        self.aux_input_stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.stdin_thread.take() {
+            if handle.join().is_err() {
+                warn!(target: "console", "interactive stdin reader thread panicked");
+            }
+        }
+        if let Some(handle) = self.aux_input_thread.take() {
+            if handle.join().is_err() {
+                warn!(target: "console", "aux UART FIFO reader thread panicked");
+            }
+        }
+    }
 }
 
 /// One `--child-uart-input-at` chunk resolved to an active child index.
@@ -378,7 +429,11 @@ fn require_fifo(path: &str, flag: &str) -> Result<(), cli::CliError> {
 
 /// Push host bytes from an auxiliary-UART FIFO into the current boot's UART.
 /// The FIFO is opened non-blocking so startup does not wait for a writer.
-fn aux_uart_fifo_loop(path: &str, slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>>) {
+fn aux_uart_fifo_loop(
+    path: &str,
+    slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>>,
+    stop: Arc<AtomicBool>,
+) {
     let Ok(c_path) = std::ffi::CString::new(path) else {
         error!(target: "console", "aux UART FIFO path contains a NUL byte");
         return;
@@ -404,8 +459,14 @@ fn aux_uart_fifo_loop(path: &str, slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>>) 
     let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
     let mut buf = [0u8; 256];
     loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         match file.read(&mut buf) {
-            Ok(0) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(0) => {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
             Ok(n) => {
                 let uart = slot.lock_or_recover().clone();
                 if let Some(uart) = uart {
@@ -429,30 +490,50 @@ pub(crate) struct RawTermGuard {
 }
 
 impl RawTermGuard {
-    fn enter() -> Self {
+    fn enter() -> Option<Self> {
         // SAFETY: `orig` is a writable termios buffer and stdin is a valid
         // descriptor; tcgetattr/tcsetattr operate on the calling terminal.
         unsafe {
             let mut orig: libc::termios = std::mem::zeroed();
-            libc::tcgetattr(libc::STDIN_FILENO, &mut orig);
+            if libc::tcgetattr(libc::STDIN_FILENO, &mut orig) != 0 {
+                warn!(
+                    target: "console",
+                    "interactive console: tcgetattr(stdin) failed: {}",
+                    std::io::Error::last_os_error()
+                );
+                return None;
+            }
             let mut raw = orig;
             libc::cfmakeraw(&mut raw);
             // Keep output newline translation: cfmakeraw() clears OPOST, which
             // would make every simulator log and guest "\n" continue at the
             // previous column instead of returning to the left margin.
             raw.c_oflag |= libc::OPOST | libc::ONLCR;
-            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw);
-            Self { orig }
+            if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) != 0 {
+                warn!(
+                    target: "console",
+                    "interactive console: tcsetattr(stdin) failed: {}",
+                    std::io::Error::last_os_error()
+                );
+                return None;
+            }
+            Some(Self { orig })
         }
     }
 }
 
 impl Drop for RawTermGuard {
     fn drop(&mut self) {
-        // SAFETY: `self.orig` was filled by `tcgetattr` and remains a valid
+        // SAFETY: `self.orig` was filled by tcgetattr and remains a valid
         // termios record for stdin.
         unsafe {
-            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.orig);
+            if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.orig) != 0 {
+                warn!(
+                    target: "console",
+                    "interactive console: restoring termios failed: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
         }
     }
 }

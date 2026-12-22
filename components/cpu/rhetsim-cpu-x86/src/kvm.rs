@@ -50,7 +50,7 @@ use rhetsim_virtio_api::{
 use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::io::Write as IoWrite;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Once};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 mod backend;
@@ -222,6 +222,9 @@ pub struct KvmCpu {
     max_exits: u64,
     /// Host stdin feeds the COM1 receive path (firmware console).
     serial_input: bool,
+    /// Stop latch and join handle for the optional COM1 stdin reader.
+    serial_stop: Arc<AtomicBool>,
+    serial_thread: Option<std::thread::JoinHandle<()>>,
     /// Debug: count I/O port accesses when RHETSIM_X86_DEBUG is set.
     debug_io: bool,
     debug_ports: Mutex<std::collections::HashMap<u16, u64>>,

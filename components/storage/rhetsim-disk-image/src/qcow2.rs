@@ -376,6 +376,7 @@ pub fn cow_overlay_path(image: &Path) -> PathBuf {
 pub struct CowDisk {
     base: Box<dyn BlockDevice>,
     file: File,
+    path: PathBuf,
     size: u64,
     bitmap: Vec<u8>,
     data_offset: u64,
@@ -424,6 +425,7 @@ impl CowDisk {
                 return Ok(Self {
                     base,
                     file,
+                    path: path.to_path_buf(),
                     size,
                     bitmap: vec![0u8; bitmap_len as usize],
                     data_offset,
@@ -479,6 +481,7 @@ impl CowDisk {
         Ok(Self {
             base,
             file,
+            path: path.to_path_buf(),
             size,
             bitmap,
             data_offset: stored_data,
@@ -603,6 +606,11 @@ impl BlockDevice for CowDisk {
 
 impl Drop for CowDisk {
     fn drop(&mut self) {
-        let _ = self.flush();
+        if let Err(error) = self.flush() {
+            eprintln!(
+                "qcow2 COW overlay '{}': flush on drop failed: {error}",
+                self.path.display()
+            );
+        }
     }
 }

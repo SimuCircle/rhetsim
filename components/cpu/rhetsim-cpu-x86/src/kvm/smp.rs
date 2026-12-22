@@ -19,22 +19,35 @@ struct SmpShared {
     done: Vec<AtomicBool>,
 }
 
-static STOP_SIGNAL_INIT: Once = Once::new();
+static STOP_SIGNAL_INIT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
 
 extern "C" fn stop_signal_handler(_signal: libc::c_int) {}
 
-pub(super) fn install_stop_signal() {
-    STOP_SIGNAL_INIT.call_once(|| {
-        // SAFETY: installing a no-op handler with no SA_RESTART so KVM_RUN
-        // returns EINTR when a vCPU thread is asked to stop.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = stop_signal_handler as *const () as usize;
-            action.sa_flags = 0;
-            libc::sigemptyset(&mut action.sa_mask);
-            libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut());
-        }
-    });
+pub(super) fn install_stop_signal() -> Result<(), String> {
+    STOP_SIGNAL_INIT
+        .get_or_init(|| {
+            // SAFETY: installing a no-op handler with no SA_RESTART so KVM_RUN
+            // returns EINTR when a vCPU thread is asked to stop.
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = stop_signal_handler as *const () as usize;
+                action.sa_flags = 0;
+                if libc::sigemptyset(&mut action.sa_mask) != 0 {
+                    return Err(format!(
+                        "sigemptyset for SIGUSR1 failed: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                if libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()) != 0 {
+                    return Err(format!(
+                        "sigaction for SIGUSR1 failed: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+            }
+            Ok(())
+        })
+        .clone()
 }
 
 fn smp_poll_rx(shared: &SmpShared) -> RhetResult<()> {
@@ -255,7 +268,7 @@ impl KvmCpu {
         if self.vcpus.is_empty() {
             return Err(RhetError::Internal("x86 VM has no vCPUs".into()));
         }
-        install_stop_signal();
+        install_stop_signal().map_err(RhetError::Internal)?;
         let shared = Arc::new(SmpShared {
             host: Arc::clone(&self.host),
             rx: Arc::clone(&self.rx),

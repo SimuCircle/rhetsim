@@ -58,6 +58,15 @@ rhetsim_kit::unit::unit_capabilities! {
     }
 }
 
+impl Drop for KvmCpu {
+    fn drop(&mut self) {
+        self.serial_stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.serial_thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 impl ExecutionBackend for KvmCpu {
     fn exec(&mut self, budget_ns: u64) -> RhetResult<u64> {
         if self.halted || self.paused || budget_ns == 0 {
@@ -103,7 +112,7 @@ impl ExecutionBackend for KvmCpu {
         let mut vcpu = self.vcpus.pop().expect("single vCPU");
         let deadline = Instant::now() + Duration::from_nanos(budget_ns);
         let expired = Arc::new(WakeLatch::new());
-        let checker = DeadlineChecker::arm(deadline, Arc::clone(&expired));
+        let checker = DeadlineChecker::arm(deadline, Arc::clone(&expired))?;
         let result = self.run_one_inner(&mut vcpu, Some(deadline), Some(&expired));
         drop(checker);
         self.vcpus.push(vcpu);

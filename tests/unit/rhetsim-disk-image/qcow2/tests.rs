@@ -252,3 +252,21 @@ fn cow_overlay_rejects_a_different_base_of_the_same_size() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cow_overlay_drop_persists_dirty_bitmap() {
+    let dir = temp_dir("cow-drop");
+    let path = dir.join("base.qcow2");
+    build_image(&path);
+    let overlay = cow_overlay_path(&path);
+    {
+        let mut cow = CowDisk::open(Box::new(Qcow2Disk::open(&path).unwrap()), &overlay).unwrap();
+        cow.write_at(512, &[0x5a; 8]).unwrap();
+        // No explicit flush: Drop best-effort persists the dirty bitmap.
+    }
+    let mut cow = CowDisk::open(Box::new(Qcow2Disk::open(&path).unwrap()), &overlay).unwrap();
+    let mut buf = [0u8; 8];
+    cow.read_at(512, &mut buf).unwrap();
+    assert_eq!(buf, [0x5a; 8]);
+    let _ = fs::remove_dir_all(&dir);
+}

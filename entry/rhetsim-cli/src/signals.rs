@@ -10,7 +10,7 @@ extern "C" fn handle_shutdown_signal(signal: libc::c_int) {
 }
 
 /// Install SIGINT/SIGTERM handlers that latch a graceful shutdown request.
-pub(crate) fn install_shutdown_handlers() {
+pub(crate) fn install_shutdown_handlers() -> Result<(), String> {
     let handler = handle_shutdown_signal as *const () as libc::sighandler_t;
     for signal in [libc::SIGINT, libc::SIGTERM] {
         // SAFETY: `action` is zero-initialized and fully populated before
@@ -18,11 +18,22 @@ pub(crate) fn install_shutdown_handlers() {
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = handler;
-            libc::sigemptyset(&mut action.sa_mask);
             action.sa_flags = 0;
-            libc::sigaction(signal, &action, std::ptr::null_mut());
+            if libc::sigemptyset(&mut action.sa_mask) != 0 {
+                return Err(format!(
+                    "sigemptyset for signal {signal} failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
+                return Err(format!(
+                    "sigaction for signal {signal} failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
         }
     }
+    Ok(())
 }
 
 /// Clear any previously latched shutdown signal.

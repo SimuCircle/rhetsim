@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use tracing::{error, info, warn};
 
 use super::console::{drain_console, find_console, mute_console_output};
-use super::input::{current_mode, spawn_stdin, take_input, InputMode, InputState};
+use super::input::{current_mode, spawn_stdin, stop_stdin, take_input, InputMode, InputState};
 use super::markers::MarkerScanner;
 use super::metadata::{evidence_metadata, record_start_and_topology};
 use super::output::{dispatch_events, print_outcome, print_prompt, submit_line};
@@ -60,7 +60,9 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
     } = request;
     let document = &preparation.document;
     crate::signals::reset_shutdown_signal();
-    crate::signals::install_shutdown_handlers();
+    if let Err(error) = crate::signals::install_shutdown_handlers() {
+        warn!(target: "monitor", "cannot install shutdown signal handlers: {error}");
+    }
     let dev = match dev_monitor {
         Some(spec) => Some(DevMonitor::bind(spec)?),
         None => None,
@@ -159,15 +161,18 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
         lines: VecDeque::new(),
         quit: false,
         eof: false,
+        stop: false,
     }));
+    let mut stdin_thread = None;
     if stdio || console.is_some() {
-        spawn_stdin(Arc::clone(&shared), console.clone(), stdio);
+        stdin_thread = spawn_stdin(Arc::clone(&shared), console.clone(), stdio);
     }
 
     session.set_console_available(console.is_some());
     session.set_auto_finalize_evidence(false);
     session.attach_runtime(Box::new(SchedulerRuntime::new(built, &runtime_options, 0)));
     if let Err(error) = session.run() {
+        stop_stdin(&shared, stdin_thread.take());
         if let Some(dev) = &dev {
             dev.close();
         }
@@ -413,6 +418,7 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
         }
     }
 
+    stop_stdin(&shared, stdin_thread.take());
     let console_bytes = drain_console(console.as_ref(), &mut console_log, !json);
     marker_scanner.feed(&console_bytes, markers, &mut session);
     marker_scanner.flush(markers, &mut session);

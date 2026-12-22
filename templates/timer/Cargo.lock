@@ -167,7 +167,6 @@ name = "rhetsim-manifest"
 version = "0.1.0"
 dependencies = [
  "rhetsim-core",
- "rhetsim-fdt",
  "rhetsim-kit",
  "serde",
  "serde_json",

@@ -64,20 +64,29 @@ let value = exclusive.get_mut_or_recover();
 - host 侧所有 entry/vtable 调用（entry、validate_config、create、
   realize、reset、mmio_read/mmio_write、mmio_size、destroy）用
   `catch_unwind` 隔离，捕获到的 panic 转成 `RH_ERR_PANIC`/`RhetError`；
-  插件侧仍必须在导出边界内捕获 panic（独立 Rust cdylib 的 panic 跨 FFI
-  边界不受宿主 `catch_unwind` 保护）；
+  这只是 host 对 Rust 插件的防御层：插件仍必须在导出边界内捕获 panic，
+  非 SDK 插件若让 panic/unwind 或 C++ exception 跨 `extern "C"` 边界，
+  宿主 `catch_unwind` 无法保护（属于 UB/abort），必须自行捕获或返回错误码；
 - host 回调（`log`/`now_ns`/`trace_emit`/`dma_read`/`dma_write`/
-  `irq_set`）对 null userdata、null/非法 `RhStr`、超长文本/DMA 请求
-  （`RH_MAX_DMA_BYTES` = 64 MiB）、buffer/地址范围溢出和越界 IRQ line
-  返回错误码而非解引用；写回错误消息时只接受容量不超过
-  `RH_MAX_ERROR_BYTES` 的 out-buffer；
+  `irq_set`）通过 live `HostEnv` registry 解析 `userdata`，null/伪造/
+  已释放指针不会被解引用，而是返回错误或忽略调用；同时校验 null/非法
+  `RhStr`、超长文本/DMA 请求（`RH_MAX_DMA_BYTES` = 64 MiB）、
+  buffer/地址范围溢出和越界 IRQ line；
+- host 回调只写当前调用由 host 安装的 error buffer（TLS 记录）：传入的
+  `err` 指针等于该 buffer 且容量不超过 `RH_MAX_ERROR_BYTES` 时写回错误码
+  和消息，其他任意指针（含 `(RhErrorV1*)1` 这类伪造地址）保持不透明、只
+  返回错误码，绝不解引用；
 - host 只从自己传入的局部 error buffer 读取插件写入的 error message：
   指针不是该 buffer 或容量超过 buffer 长度时忽略内容并回退到默认诊断；
+- 声明了 IRQ_SOURCE/`irq_ports` 的动态插件在 `realize` 时要求每个端口都有
+  实际 IRQ 连接；缺失连接直接 fail-closed 返回 `RhetError::IrqNotFound`，
+  未连接的 line 调用 `host_irq_set` 返回 `RH_ERR_IRQ`，不再静默忽略；
 - plugin/class `version` 必须是严格 SemVer 2.0.0；ABI 兼容只由
   `abi_major`/`abi_minor` 决定（major 相等，plugin minor ≤ host minor）；
 - SDK 的 `guard_*`/`unit_mut`/`HostUnit::from_raw` 对 null 参数、panic、
   不匹配的 `struct_size`/ABI 版本与 null userdata 返回错误，错误消息长度
-  由 host buffer 截断到 capacity。
+  由 host buffer 截断到 capacity；`HostUnit` 调用 host 回调时以返回状态码
+  为准构造 `PluginError`，不依赖插件本地 scratch error buffer 被写入。
 
 安全测试分为三层：
 
@@ -88,8 +97,10 @@ let value = exclusive.get_mut_or_recover();
 3. `tests/plugin/abi.rs`：C 插件 descriptor 截断、null class table、缺省
    create/destroy、非法 stride（过小/超过上限）、非法 UTF-8、重复 class、
    超大 class_count 拒绝，以及
-   插件用非法参数/超长长度/溢出指针调用全部 host 回调、伪造 error buffer
-   字段、非法 SemVer/ABI minor 不匹配与 panic error code 的隔离测试。
+   插件用非法参数/超长长度/溢出指针调用全部 host 回调、伪造 userdata/
+   error buffer 字段与伪造 `err` 指针、非法 SemVer/ABI minor 不匹配与
+   panic error code 的隔离测试；`tests/cli/plugin.rs` 另外覆盖未连接
+   IRQ_SOURCE 插件在 realize 时 fail-closed。
 
 ## 3. 热点文件拆分
 

@@ -99,11 +99,23 @@ period_ns = 1000
 id = "dma0"
 kind = "fixture-plugin-dma"
 
+[[units]]
+id = "plic0"
+kind = "rhetsim-intc-plic"
+
 [[buses]]
 kind = "mem"
 id = "sys-bus"
 initiators = ["dma0"]
-targets = [{ unit = "timer0", base = 0x1000, size = 0x100 }]
+targets = [
+  { unit = "timer0", base = 0x1000, size = 0x100 },
+  { unit = "plic0", base = 0x0c000000, size = 0x400000 },
+]
+
+[[buses]]
+kind = "irq"
+id = "irq-bus"
+connections = [{ from = "timer0", to = "plic0", irq = 1 }]
 "#;
 
 const SIMPLE_MANIFEST: &str = r#"name = "ip-monitor"

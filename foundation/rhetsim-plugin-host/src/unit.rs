@@ -1,7 +1,7 @@
 //! Plugin unit wrapper bridging the host Unit/MemTarget contracts to plugin ops.
 
 use super::error::{catch_panic, take_error};
-use super::host::HostEnv;
+use super::host::{enter_error_context, HostEnv};
 use super::library::PluginLibrary;
 use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::irq::{IrqKind, IrqSourceDesc};
@@ -76,7 +76,7 @@ struct PluginUnit {
     kind: &'static str,
     handle: *mut c_void,
     ops: UnitOps,
-    env: Box<HostEnv>,
+    env: Arc<HostEnv>,
     irq_descs: Vec<IrqSourceDesc>,
     caps: UnitCaps,
     _library: Arc<PluginLibrary>,
@@ -136,13 +136,20 @@ pub(super) fn create_plugin_unit(
     let mut error = RhErrorV1::with_buffer(&mut bytes);
     // SAFETY: the ABI table and `env` stay alive for the call; `id_text` and
     // `config_json` are valid for the duration and `error` is a local buffer.
-    let handle = match catch_panic(|| unsafe {
-        (ops.create)(
-            RhStr::from_str(&id_text),
-            RhStr::from_str(&config_json),
-            &env.api,
-            &mut error,
-        )
+    let error_ptr = &mut error as *mut RhErrorV1;
+    let handle = match catch_panic(|| {
+        let _guard = enter_error_context(error_ptr);
+        // SAFETY: the ABI table and `env` stay alive for the call; `id_text`
+        // and `config_json` are valid for the duration and `error_ptr` is the
+        // host-owned local error buffer.
+        unsafe {
+            (ops.create)(
+                RhStr::from_str(&id_text),
+                RhStr::from_str(&config_json),
+                &env.api,
+                error_ptr,
+            )
+        }
     }) {
         Ok(handle) => handle,
         Err(payload) => {
@@ -203,7 +210,11 @@ fn call_plugin_status(
 ) -> RhetResult<()> {
     let mut bytes = [0u8; 512];
     let mut error = RhErrorV1::with_buffer(&mut bytes);
-    let status = match catch_panic(|| call(&mut error)) {
+    let error_ptr = &mut error as *mut RhErrorV1;
+    let status = match catch_panic(|| {
+        let _guard = enter_error_context(error_ptr);
+        call(error_ptr)
+    }) {
         Ok(status) => status,
         Err(payload) => {
             error.set(RH_ERR_PANIC, &payload);
@@ -232,14 +243,23 @@ impl Unit for PluginUnit {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx<'_>) -> RhetResult<()> {
+        let mut irq_lines = Vec::with_capacity(self.irq_descs.len());
+        for desc in &self.irq_descs {
+            let line = ctx
+                .irq_router
+                .get_line(&self.id, &desc.name)
+                .map_err(|error| {
+                    RhetError::IrqNotFound(format!(
+                        "unit '{}' IRQ port '{}': {error}",
+                        self.id, desc.name
+                    ))
+                })?;
+            irq_lines.push(Some(line));
+        }
         {
             let mut state = self.env.state.lock_or_recover();
             state.mem_bus = ctx.mem_bus.clone();
-            state.irq_lines = self
-                .irq_descs
-                .iter()
-                .map(|desc| ctx.irq_router.get_line(&self.id, &desc.name).ok())
-                .collect();
+            state.irq_lines = irq_lines;
         }
         if let Some(realize) = self.ops.realize {
             let handle = self.handle;

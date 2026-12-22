@@ -1150,7 +1150,9 @@ static int check_callbacks(const RhHostUnitV1 *host) {
     if (host->dma_read(host->userdata, UINT64_MAX - 3, &byte, 8, &forged) != RH_ERR_ADDRESS) {
         return 0;
     }
-    if (forged.code != RH_ERR_ADDRESS || forged.message_length != 0) {
+    // Host callbacks only write through the host-owned error buffer for the
+    // active plugin call; a forged/plugin-local pointer is left untouched.
+    if (forged.code != 0 || forged.message_length != 0) {
         return 0;
     }
     if (host->dma_read(host->userdata, 0, NULL, 0, &scratch) != RH_ERR_DMA) {
@@ -1214,6 +1216,109 @@ const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
     assert!(
         report.passed(),
         "host callback limits plugin failed:\n{}",
+        report.to_json()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn host_callbacks_treat_forged_userdata_and_error_pointers_as_opaque() {
+    let dir = std::env::temp_dir().join(format!(
+        "rhetsim-plugin-hostcb-forged-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
+    let src = r#"
+#include "rhetsim_plugin.h"
+#include <stdint.h>
+#include <stddef.h>
+
+static int dummy_unit;
+
+static void *opaque_create(RhStr id, RhStr config, const RhHostUnitV1 *host, RhErrorV1 *err) {
+    (void)id;
+    (void)config;
+    (void)err;
+    if (host == NULL || host->userdata == NULL) {
+        return NULL;
+    }
+    void *forged_userdata = (void *)(uintptr_t)1;
+    RhErrorV1 *forged_error = (RhErrorV1 *)(uintptr_t)1;
+    RhStr text = { "probe", 5 };
+    if (host->now_ns(forged_userdata) != 0) {
+        return NULL;
+    }
+    host->trace_emit(forged_userdata, text, text);
+    if (host->dma_read(forged_userdata, 0, NULL, 8, forged_error) != RH_ERR_INVALID_ARG) {
+        return NULL;
+    }
+    if (host->dma_write(forged_userdata, 0, NULL, 8, forged_error) != RH_ERR_INVALID_ARG) {
+        return NULL;
+    }
+    if (host->irq_set(forged_userdata, 0, 1, forged_error) != RH_ERR_INVALID_ARG) {
+        return NULL;
+    }
+    // A valid userdata with an arbitrary error pointer must not be
+    // dereferenced by host callbacks; only the return code is observable.
+    if (host->dma_read(host->userdata, 0, NULL, 8, forged_error) != RH_ERR_INVALID_ARG) {
+        return NULL;
+    }
+    if (host->dma_write(host->userdata, 0, NULL, 8, forged_error) != RH_ERR_INVALID_ARG) {
+        return NULL;
+    }
+    if (host->irq_set(host->userdata, 0, 1, forged_error) != RH_ERR_IRQ) {
+        return NULL;
+    }
+    if (host->dma_read(host->userdata, 0, NULL, 0, forged_error) != RH_ERR_DMA) {
+        return NULL;
+    }
+    return &dummy_unit;
+}
+static void opaque_destroy(void *unit) { (void)unit; }
+static const RhUnitOpsV1 OPS = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = opaque_create,
+    .destroy = opaque_destroy,
+};
+static const RhClassDescV1 CLASS = {
+    .struct_size = (uint32_t)sizeof(RhClassDescV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .kind = { "opaque-hostcb-plugin", sizeof("opaque-hostcb-plugin") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .category = RH_CATEGORY_MISC,
+    .roles = RH_ROLE_MMIO_DEVICE | RH_ROLE_IRQ_SOURCE,
+    .caps = RH_CAP_IRQ_SOURCE,
+    .fidelities = RH_FIDELITY_FUNCTIONAL,
+    .singleton = 0,
+    .concurrency = RH_CONCURRENCY_HOST_LOCKED,
+    .ops = &OPS,
+    .irq_ports = { "irq", sizeof("irq") - 1 },
+};
+static const RhPluginV1 PLUGIN = {
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = { "opaque-hostcb-plugin", sizeof("opaque-hostcb-plugin") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .class_count = 1,
+    .classes = &CLASS,
+};
+const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
+    (void)host;
+    (void)err;
+    return &PLUGIN;
+}
+"#;
+    let lib = compile_c(src, &include, &dir, "opaque_hostcb_plugin");
+    let loaded = load_plugin(&lib).expect("load opaque host callback plugin");
+    let class = loaded.class("opaque-hostcb-plugin").expect("class").clone();
+    let report = Conformance::new(class).config(json!({})).run();
+    assert!(
+        report.passed(),
+        "opaque host callback plugin failed:\n{}",
         report.to_json()
     );
     let _ = std::fs::remove_dir_all(&dir);
