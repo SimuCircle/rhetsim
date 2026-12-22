@@ -331,7 +331,7 @@ impl TestPlatform {
         fidelity: FidelityLevel,
         instances: usize,
     ) -> Result<Self, String> {
-        Self::new_with_companions(class, config, fidelity, instances, &[])
+        Self::new_with_companions(class, config, fidelity, instances, &[], &[])
     }
 
     /// Realize `instances` copies of `class` plus companion units declared in
@@ -342,6 +342,7 @@ impl TestPlatform {
         fidelity: FidelityLevel,
         instances: usize,
         companions: &[CompanionUnit],
+        extra_classes: &[ComponentClass],
     ) -> Result<Self, String> {
         if instances == 0 {
             return Err("conformance platform requires at least one instance".to_string());
@@ -359,6 +360,11 @@ impl TestPlatform {
         for companion in companions {
             catalog
                 .insert(companion.class.clone())
+                .map_err(|error| error.to_string())?;
+        }
+        for extra in extra_classes {
+            catalog
+                .insert(extra.clone())
                 .map_err(|error| error.to_string())?;
         }
         let irq_source = class.caps.contains(UnitCaps::IRQ_SOURCE);

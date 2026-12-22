@@ -34,6 +34,7 @@ pub struct Conformance {
     class: ComponentClass,
     config: Value,
     companions: Vec<CompanionUnit>,
+    extra_classes: Vec<ComponentClass>,
     cases: Vec<(String, CaseFn)>,
     cross_models: Vec<(String, CrossModelFn)>,
 }
@@ -45,6 +46,7 @@ impl Conformance {
             class,
             config: Value::Null,
             companions: Vec::new(),
+            extra_classes: Vec::new(),
             cases: Vec::new(),
             cross_models: Vec::new(),
         }
@@ -69,6 +71,13 @@ impl Conformance {
             class,
             config,
         });
+        self
+    }
+
+    /// Add a class to the platform catalog without materializing a top-level
+    /// unit (for composite child-domain classes).
+    pub fn catalog_class(mut self, class: ComponentClass) -> Self {
+        self.extra_classes.push(class);
         self
     }
 
@@ -111,6 +120,7 @@ impl Conformance {
             self.class.default_fidelity(),
             1,
             &self.companions,
+            &self.extra_classes,
         ) {
             Ok(platform) => {
                 if is_memory_class(&self.class) {
@@ -144,11 +154,21 @@ impl Conformance {
 
         report.add(
             "fidelity",
-            check_fidelity(&self.class, &self.config, &self.companions),
+            check_fidelity(
+                &self.class,
+                &self.config,
+                &self.companions,
+                &self.extra_classes,
+            ),
         );
         report.add(
             "multi_instance",
-            check_multi_instance(&self.class, &self.config, &self.companions),
+            check_multi_instance(
+                &self.class,
+                &self.config,
+                &self.companions,
+                &self.extra_classes,
+            ),
         );
         for (name, exercise) in &self.cross_models {
             report.add(
@@ -158,6 +178,7 @@ impl Conformance {
                     &self.config,
                     exercise.as_ref(),
                     &self.companions,
+                    &self.extra_classes,
                 ),
             );
         }
@@ -204,12 +225,19 @@ fn check_cross_model(
     config: &Value,
     exercise: &dyn Fn(FidelityLevel, &TestPlatform) -> Result<(), String>,
     companions: &[CompanionUnit],
+    extra_classes: &[ComponentClass],
 ) -> Result<(), String> {
     let mut observations = Vec::new();
     for level in &class.fidelities {
-        let platform =
-            TestPlatform::new_with_companions(class, config.clone(), *level, 1, companions)
-                .map_err(|error| format!("{}: {error}", level.name()))?;
+        let platform = TestPlatform::new_with_companions(
+            class,
+            config.clone(),
+            *level,
+            1,
+            companions,
+            extra_classes,
+        )
+        .map_err(|error| format!("{}: {error}", level.name()))?;
         exercise(*level, &platform).map_err(|error| format!("{}: {error}", level.name()))?;
         let canonical_events = platform.canonical_events();
         if class
@@ -510,11 +538,18 @@ fn check_fidelity(
     class: &ComponentClass,
     config: &Value,
     companions: &[CompanionUnit],
+    extra_classes: &[ComponentClass],
 ) -> Result<(), String> {
     for level in &class.fidelities {
-        let platform =
-            TestPlatform::new_with_companions(class, config.clone(), *level, 1, companions)
-                .map_err(|error| format!("fidelity {}: {error}", level.name()))?;
+        let platform = TestPlatform::new_with_companions(
+            class,
+            config.clone(),
+            *level,
+            1,
+            companions,
+            extra_classes,
+        )
+        .map_err(|error| format!("fidelity {}: {error}", level.name()))?;
         let actual = platform.fidelity(platform.dut_id());
         if actual != Some(*level) {
             return Err(format!(
@@ -532,7 +567,16 @@ fn check_fidelity(
         FidelityLevel::CycleAccurate,
     ];
     if let Some(level) = all.iter().find(|level| !class.fidelities.contains(level)) {
-        if TestPlatform::new_with_companions(class, config.clone(), *level, 1, companions).is_ok() {
+        if TestPlatform::new_with_companions(
+            class,
+            config.clone(),
+            *level,
+            1,
+            companions,
+            extra_classes,
+        )
+        .is_ok()
+        {
             return Err(format!("undeclared fidelity {} was accepted", level.name()));
         }
     }
@@ -543,6 +587,7 @@ fn check_multi_instance(
     class: &ComponentClass,
     config: &Value,
     companions: &[CompanionUnit],
+    extra_classes: &[ComponentClass],
 ) -> Result<(), String> {
     if class.singleton {
         return match TestPlatform::new_with_companions(
@@ -551,6 +596,7 @@ fn check_multi_instance(
             class.default_fidelity(),
             2,
             companions,
+            extra_classes,
         ) {
             Ok(_) => Err("singleton class realized twice in one domain".to_string()),
             Err(_) => Ok(()),
@@ -562,6 +608,7 @@ fn check_multi_instance(
         class.default_fidelity(),
         2,
         companions,
+        extra_classes,
     )
     .map_err(|error| format!("multi-instance realize: {error}"))?;
     if platform.dut_ids().len() != 2 {
