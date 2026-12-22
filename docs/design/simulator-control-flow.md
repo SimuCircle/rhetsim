@@ -148,7 +148,7 @@ Manifest（+ RunOptions）
 | `simulator/rhetsim-realizer` | Realizer/Platform（暴露 `SharedServices`）、boot asset plan/`BootPlan`、boot 资产与 DTB 准备（`BootContext` + 组件 `SystemDescriber` + `DtbOverlay`，辅助镜像经 `load_aux_image`）、scope/power 运行时 |
 | `simulator/rhetsim-runtime` | scheduler、boot sequencer、MTTCG 引擎（trait 在 foundation）；`SimClock` 包装共享 `rhetsim_kit::Clock`，由 scheduler 驱动并注入组件构建上下文；已移除空壳 `UnitThread`/`VmExitDispatcher` |
 | `components/cpu/rhetsim-cpu-*` | per-arch CPU 组件与执行适配；trait 在 foundation |
-| `foundation/rhetsim-plugin*` | 动态插件 ABI、loader 与作者 SDK |
+| `foundation/rhetsim-plugin*` | 动态插件 ABI、loader 与 Plugin API |
 
 `rhetsim-realizer` 持有 Realizer/Platform 实现与 boot 资产/DTB 准备；
 `rhetsim-manifest` 只保留声明数据、展开、校验与 loader。

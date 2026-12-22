@@ -1,4 +1,4 @@
-//! Rust author SDK for RhetSim dynamic component plugins (ABI v1).
+//! Rust Plugin API for RhetSim dynamic component plugins (ABI v1).
 //!
 //! The ABI itself is plain C ([`rhetsim_plugin_abi`]). This crate wraps the
 //! repetitive boundary code for Rust authors:
@@ -20,7 +20,7 @@ use std::any::Any;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-/// Error returned by Rust SDK helpers/plugin callbacks.
+/// Error returned by Rust Plugin API helpers/plugin callbacks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginError {
     /// ABI status code ([`RH_ERR_*`]).
@@ -69,7 +69,7 @@ impl PluginError {
     }
 }
 
-/// SDK result alias.
+/// Plugin API result alias.
 pub type PluginResult<T> = Result<T, PluginError>;
 
 fn panic_message(payload: Box<dyn Any + Send>) -> String {
@@ -84,7 +84,7 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
 
 fn write_error(err: *mut RhErrorV1, code: i32, message: &str) {
     if !err.is_null() {
-        // SAFETY: all SDK guards document that a non-null `err` points to a
+        // SAFETY: all Plugin API guards document that a non-null `err` points to a
         // live host-owned `RhErrorV1` buffer.
         unsafe {
             (*err).set(code, message);

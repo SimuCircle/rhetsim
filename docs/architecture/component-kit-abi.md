@@ -121,7 +121,7 @@ Simple memory vtable：
 - 所有 `extern "C"` ABI 入口**不得 unwind**；
 - Rust 插件模板在每个入口包 `catch_unwind`，panic →
   `RH_ERR_PANIC`；
-- host 侧 `catch_unwind` 只是防御层；非 SDK 插件若让 unwind/exception
+- host 侧 `catch_unwind` 只是防御层；未使用 Plugin API 的插件若让 unwind/exception
   跨 `extern "C"` 边界，不属于 Rust unwind 保证范围（UB/abort）；
 - C/C++ 插件不得 throw/longjmp，只能返回错误码；
 - host 把插件错误视为**组件失败**（Error/quarantine），默认不 abort
@@ -215,7 +215,7 @@ package/ABI/class/library/version/license；`ip install`/`ip load` 只接受
     create/destroy、非法 UTF-8、重复 class、超大 class_count、非法 profiles
     JSON）与 host 回调 null/越界参数；
   - host 侧 entry/vtable 调用的 `catch_unwind` panic 隔离（仅防御
-    Rust unwind；非 SDK 跨 FFI unwind 仍为 UB）、host 回调
+    Rust unwind；非 Plugin API 跨 FFI unwind 仍为 UB）、host 回调
     `RH_MAX_TEXT_BYTES`/`RH_MAX_DMA_BYTES`/空指针/地址溢出/伪造 userdata
     校验、伪造 `RhErrorV1` 指针/长度的回退处理，以及未连接 IRQ_SOURCE
     的 fail-closed realize；
@@ -243,7 +243,7 @@ package/ABI/class/library/version/license；`ip install`/`ip load` 只接受
   [`../design/runtime-safety.md`](../design/runtime-safety.md)）；entry/vtable
   调用有 `catch_unwind` 防御性隔离，host 回调经 live registry 校验
   userdata、error buffer 仅在为 host-owned 当前 buffer 时写入，并有
-  C/Rust 插件负向安全测试；`catch_unwind` 不能拦截非 SDK `extern "C"`
+  C/Rust 插件负向安全测试；`catch_unwind` 不能拦截非 Plugin API `extern "C"`
   unwind，这仍不是沙箱；
 - 签名/registry/进程隔离/WASM 以后。
 

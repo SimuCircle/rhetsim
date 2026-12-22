@@ -361,7 +361,7 @@ rhetsim/
 │   ├── rhetsim-riscv-isa/   # 共享 RV64 指令解码器（架构专用）
 │   ├── rhetsim-plugin-abi/  # 插件 C ABI v1 头文件/类型
 │   ├── rhetsim-plugin-host/ # dlopen 插件 loader 与 host 适配
-│   └── rhetsim-plugin/      # Rust 插件作者 SDK
+│   └── rhetsim-plugin/      # Rust Plugin API（ABI v1）
 ├── simulator/               # 模拟器产品机制
 │   ├── rhetsim-manifest/    # 声明式平台描述、expander、validator
 │   ├── rhetsim-realizer/    # Realizer/Platform、boot 准备、DTB/电源运行时

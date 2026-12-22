@@ -20,4 +20,4 @@ rhetsim --plugin <target>/libplugin_timer_rs.so --list-units --json
 rhetsim --plugin <target>/libplugin_timer_rs.so validate manifest.toml
 ```
 
-For a C plugin without the Rust SDK, see `templates/plugin-timer-c`.
+For a C plugin without the Rust Plugin API, see `templates/plugin-timer-c`.

@@ -380,7 +380,7 @@ rhetsim/
 │   ├── rhetsim-riscv-isa/   # shared RV64 instruction decoder (architecture-exclusive)
 │   ├── rhetsim-plugin-abi/  # plugin C ABI v1 headers/types
 │   ├── rhetsim-plugin-host/ # dlopen plugin loader and host adapter
-│   └── rhetsim-plugin/      # Rust plugin author SDK
+│   └── rhetsim-plugin/      # Rust Plugin API (ABI v1)
 ├── simulator/               # Simulator product mechanisms
 │   ├── rhetsim-manifest/    # declarative platform description, expander, validator
 │   ├── rhetsim-realizer/    # Realizer/Platform, boot preparation, DTB/power runtime

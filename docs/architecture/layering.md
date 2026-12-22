@@ -31,7 +31,7 @@ rhetsim/
 
 含义：
 
-- **foundation**：稳定契约 + 可复用基础/机制；组件、插件、SDK、模拟器
+- **foundation**：稳定契约 + 可复用基础/机制；组件、插件、Plugin API、模拟器
   机制都可以依赖；**policy-free**，不含设备 IP、模拟器产品策略或入口。
 - **simulator**：模拟器产品机制；设备组件**不可依赖**。
 - **components**：IP / 设备模型。
@@ -103,7 +103,7 @@ foundation/
 ├── rhetsim-riscv-isa/            # RISC-V 指令解码基础（架构专用）
 ├── rhetsim-plugin-abi/           # C ABI v1 头文件与描述符/回调类型
 ├── rhetsim-plugin-host/          # dlopen 插件 loader 与 host 适配
-└── rhetsim-plugin/               # Rust 插件作者 SDK（ABI 封装）
+└── rhetsim-plugin/               # Rust Plugin API（ABI 封装）
 ```
 
 - `rhetsim-core::capability` 是 Unit 横切能力的唯一注册表：`Unit` trait 只保留

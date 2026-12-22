@@ -27,7 +27,7 @@ Component/IP，在统一时间线与可观测/证据模型下运行真实固件�
 ## 2. 分层与依赖
 
 ```text
-foundation/     # 稳定契约 + 可复用基础/机制（组件/SDK 可依赖）
+foundation/     # 稳定契约 + 可复用基础/机制（组件/Plugin API 可依赖）
 simulator/      # 模拟器产品机制（组件不可依赖）
 components/     # IP / 设备模型
 entry/          # 入口 / 组合根

@@ -65,7 +65,7 @@ let value = exclusive.get_mut_or_recover();
   realize、reset、mmio_read/mmio_write、mmio_size、destroy）用
   `catch_unwind` 隔离，捕获到的 panic 转成 `RH_ERR_PANIC`/`RhetError`；
   这只是 host 对 Rust 插件的防御层：插件仍必须在导出边界内捕获 panic，
-  非 SDK 插件若让 panic/unwind 或 C++ exception 跨 `extern "C"` 边界，
+  未使用 Plugin API 的插件若让 panic/unwind 或 C++ exception 跨 `extern "C"` 边界，
   宿主 `catch_unwind` 无法保护（属于 UB/abort），必须自行捕获或返回错误码；
 - host 回调（`log`/`now_ns`/`trace_emit`/`dma_read`/`dma_write`/
   `irq_set`）通过 live `HostEnv` registry 解析 `userdata`，null/伪造/
@@ -83,7 +83,7 @@ let value = exclusive.get_mut_or_recover();
   未连接的 line 调用 `host_irq_set` 返回 `RH_ERR_IRQ`，不再静默忽略；
 - plugin/class `version` 必须是严格 SemVer 2.0.0；ABI 兼容只由
   `abi_major`/`abi_minor` 决定（major 相等，plugin minor ≤ host minor）；
-- SDK 的 `guard_*`/`unit_mut`/`HostUnit::from_raw` 对 null 参数、panic、
+- Plugin API 的 `guard_*`/`unit_mut`/`HostUnit::from_raw` 对 null 参数、panic、
   不匹配的 `struct_size`/ABI 版本与 null userdata 返回错误，错误消息长度
   由 host buffer 截断到 capacity；`HostUnit` 调用 host 回调时以返回状态码
   为准构造 `PluginError`，不依赖插件本地 scratch error buffer 被写入。
