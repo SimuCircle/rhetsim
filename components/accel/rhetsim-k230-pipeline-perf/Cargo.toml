@@ -1,0 +1,10 @@
+[package]
+name = "rhetsim-k230-pipeline-perf"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rhetsim-kit = { workspace = true }
+rhetsim-ai2d-k230-model-api = { workspace = true }
+rhetsim-kpu-k230-model-api = { workspace = true }
+serde_json = { workspace = true }

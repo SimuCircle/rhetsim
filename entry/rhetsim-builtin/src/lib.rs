@@ -22,6 +22,7 @@ pub use rhetsim_io_rng;
 pub use rhetsim_io_sdhci;
 pub use rhetsim_io_uart;
 pub use rhetsim_k230_ai2d;
+pub use rhetsim_k230_pipeline_perf;
 pub use rhetsim_kit;
 pub use rhetsim_kpu_k230;
 pub use rhetsim_kpu_k230_perf;
@@ -40,7 +41,7 @@ pub use rhetsim_virtio_net;
 pub use rhetsim_virtio_rng;
 
 pub mod boot;
-pub mod pipeline;
+pub use rhetsim_k230_pipeline_perf::pipeline;
 pub mod profile;
 pub use profile::profile_composers;
 

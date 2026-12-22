@@ -213,7 +213,7 @@ fn print_models_reports_families_guarantees_and_metrics() {
     assert_eq!(accurate["evidence"]["confidence"], "low");
     assert_eq!(
         accurate["evidence"]["reference"],
-        "components/accel/rhetsim-ai2d-k230-perf/src/timing.rs (Ai2dTiming)"
+        "components/accel/rhetsim-ai2d-k230-model-api/src/timing.rs (Ai2dTiming)"
     );
     assert_eq!(accurate["tolerances"][0]["metric"], "last_duration_ns");
     assert_eq!(accurate["tolerances"][0]["reference"], "performance");

@@ -155,9 +155,11 @@ foundation/
   `rhetsim-gpgpu-hetero` 共用；GICv3 模型在
   `components/intc/rhetsim-intc-gicv3`。
 - `rhetsim-core` 的 `ProfileHook`/`ProfileComposer` 是组件 profile 摘要与
-  报告契约：组件通过 `ProfileHookCapability` 暴露自身格式，组合报告由
-  `rhetsim-builtin` 的 composer 实现；entry 只按 `ProfileDesc` 与 hook key
-  驱动，不引用具体加速器/性能模型类型。
+  报告契约：组件通过 `ProfileHookCapability` 暴露自身格式；组合报告由
+  组件侧 crate（如 `rhetsim-k230-pipeline-perf`）实现并通过
+  `register_profile_composer!` 自注册；`rhetsim-builtin` 只做 link anchor
+  与注册表聚合，entry 按 `ProfileDesc` 与 hook key 驱动，不 downcast 具体
+  加速器/性能模型类型。
 - `rhetsim-kit` 的 `register_model_provider!`/`ModelProvider` 是独立
   模型 crate 接入 class 的契约：`ComponentCatalog::builtin()` 把 provider
   提供的 `ModelDesc` + factory 合并进已有 `ComponentClass`。

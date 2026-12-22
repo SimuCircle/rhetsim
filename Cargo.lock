@@ -535,6 +535,7 @@ version = "0.1.0"
 dependencies = [
  "rhetsim-kit",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -571,6 +572,7 @@ dependencies = [
  "rhetsim-io-sdhci",
  "rhetsim-io-uart",
  "rhetsim-k230-ai2d",
+ "rhetsim-k230-pipeline-perf",
  "rhetsim-kit",
  "rhetsim-kpu-k230",
  "rhetsim-kpu-k230-perf",
@@ -910,6 +912,16 @@ dependencies = [
  "rhetsim-ai2d-k230-model-api",
  "rhetsim-kit",
  "tracing",
+]
+
+[[package]]
+name = "rhetsim-k230-pipeline-perf"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-ai2d-k230-model-api",
+ "rhetsim-kit",
+ "rhetsim-kpu-k230-model-api",
+ "serde_json",
 ]
 
 [[package]]

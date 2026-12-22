@@ -20,7 +20,7 @@
 //! Defaults are architectural assumptions, not measurements; the report
 //! exposes them alongside the measured work.
 
-use crate::prepare::Ai2dWorkCounters;
+use crate::work_counters::Ai2dWorkCounters;
 use rhetsim_kit::backend::timing::FidelityLevel;
 
 /// One run's modeled breakdown.

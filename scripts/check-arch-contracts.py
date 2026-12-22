@@ -29,12 +29,8 @@ RULES = [
             r'"(?:rhetsim-(?:cpu|intc|misc|io|bus|x86|mem|accel|storage|net|char|'
             r'virtio|kpu|npu|dpu|gpgpu|k230)-[a-z0-9-]+)"'
         ),
-        # Machine presets hold the declarative kind templates; the pipeline
-        # report id in builtin/pipeline.rs is a schema name, not a unit kind.
-        "exclude": (
-            "simulator/rhetsim-control/src/builtin_presets.rs",
-            "entry/rhetsim-builtin/src/pipeline.rs",
-        ),
+        # Quick preset templates are declarative data in rhetsim-manifest.
+        "exclude": (),
         "message": "concrete component kind literal in platform code",
     },
     {
@@ -63,7 +59,7 @@ RULES = [
     },
     {
         "id": "ARCH-005",
-        "roots": ("simulator", "entry/rhetsim-cli"),
+        "roots": ("simulator", "entry/rhetsim-cli", "entry/rhetsim-builtin"),
         "pattern": re.compile(r"\.downcast::<|\.into_any\(|\.shared_handle\("),
         "message": "type escape/downcast in platform code",
     },
@@ -317,7 +313,7 @@ ENTRY_CLI_BOOT_LINE_BUDGET = 3773
 # Ratchets for platform extension seams: machine topology/preset data lives in
 # rhetsim-manifest, and profile composition stays thin glue.
 CONTROL_PRESETS_LINE_BUDGET = 866
-BUILTIN_PROFILE_LINE_BUDGET = 111
+BUILTIN_PROFILE_LINE_BUDGET = 4
 
 
 def source_budget_violations(src: Path):
@@ -381,6 +377,18 @@ def source_budget_violations(src: Path):
                     "SIZE-002",
                     rel,
                     "embedded machine layer data belongs in rhetsim-manifest::embedded_platforms, not control code",
+                )
+            )
+        if rel.endswith("entry/rhetsim-builtin/src/profile.rs") and (
+            "downcast" in text
+            or "rhetsim_kpu_k230_perf" in text
+            or "rhetsim_ai2d_k230_perf" in text
+        ):
+            violations.append(
+                (
+                    "SIZE-002",
+                    rel,
+                    "profile composition belongs in the component-side composer crate, not builtin glue",
                 )
             )
     return violations

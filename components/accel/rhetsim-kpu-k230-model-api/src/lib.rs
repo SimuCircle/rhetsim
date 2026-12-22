@@ -9,9 +9,12 @@
 pub mod analyze;
 pub mod isa;
 pub mod report;
+pub mod snapshot;
 pub mod state;
 pub mod timing;
 pub mod work_counters;
+
+pub use snapshot::PerfSnapshot;
 
 use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricUnit};
 

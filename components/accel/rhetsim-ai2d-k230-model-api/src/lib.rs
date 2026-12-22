@@ -7,9 +7,13 @@
 
 pub mod job;
 pub mod metrics;
+pub mod snapshot;
+pub mod timing;
 pub mod work_counters;
 
 pub use job::{decode, execute, validate_dma, Outcome, TileConfig};
+pub use snapshot::PerfSnapshot;
+pub use timing::{Ai2dTiming, Ai2dTimingBreakdown};
 pub use work_counters::{measure, Ai2dWorkCounters};
 
 /// Canonical manifest kind of the AI2D component class.
