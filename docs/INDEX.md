@@ -57,13 +57,19 @@
 | [`archive/legacy/ip-model-plugin-abi-v0.1-draft.md`](./archive/legacy/ip-model-plugin-abi-v0.1-draft.md) | 早期插件 ABI v0.1 草案 |
 
 旧 roadmap 文档已归档到
-`rhetsim-dev-platform:docs/memory/archive/sim-legacy/`；当前计划与 live
-状态见 `rhetsim-dev-platform:docs/status/`。
+`rhetsim-dev-platform:docs/memory/archive/sim-legacy/`；当前计划见
+`rhetsim-dev-platform:docs/plans/`（`PLAN-REL` / `PLAN-MASTER` / `DEC-###`
+与子项目计划），live 状态见 `rhetsim-dev-platform:docs/status/`。
 
 ## 相关仓库文档
 
 - dev-platform 文档地图：`rhetsim-dev-platform:docs/README.md`
+- 计划体系与计划注册表：`rhetsim-dev-platform:docs/plans/README.md`
+- 路线图（`PLAN-REL`）：`rhetsim-dev-platform:docs/plans/roadmap.md`
+- 顶层计划（`PLAN-MASTER`）：`rhetsim-dev-platform:docs/plans/master-plan.md`
+- 决策台账（`DEC-###`）：`rhetsim-dev-platform:docs/plans/decisions.md`
+- 子项目计划：`rhetsim-dev-platform:docs/plans/projects/`（如 `PLAN-DPU`、
+  `PLAN-GPGPU`、`PLAN-ARM-M6G`、`PLAN-RVSRV`、`PLAN-RDMA`）
 - live 状态：`rhetsim-dev-platform:docs/status/status.json`
-- 路线图与计划：`rhetsim-dev-platform:docs/status/roadmap.md`
 - 覆盖矩阵：`rhetsim-dev-platform:docs/status/coverage.md`
 - 实现收口与历史经验：`rhetsim-dev-platform:docs/memory/`

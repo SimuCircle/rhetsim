@@ -136,6 +136,15 @@ Simple memory vtable：
     `Arc<PluginLibrary>` 释放时 `dlclose`；
   - 有实例时拒绝 unload（`busy`）；
 - 静态插件走同一个 `ComponentClass` 路径，只是 linkme 注册。
+- CLI 进程生命周期约定：
+  - `--plugin <path>` 是进程级作者/调试注册，没有 CLI 卸载路径；嵌入
+    frontend 或测试在丢弃旧 catalog/session 后可调用
+    `reset_composition_state()` 释放进程级状态；
+  - `--ip <spec>` 启动预加载的强引用所有权移交给首个 `IpSession`，
+    composition root 只保留弱引用与记录；因此 dev monitor 的 `ip unload`
+    同样移除共享 catalog 中的 class，并在最后一个 `Arc<PluginLibrary>`
+    释放时 `dlclose`；
+  - 运行期 `ip load/unload` 只改变当前 Session registry/catalog。
 
 ## 6. 所有权 / 生命周期（M1）
 
@@ -300,6 +309,9 @@ IP 管理命令与准入语义见
 remove/list` 操作本地库，`ip load/unload` 只改变当前 Session registry，
 `component add/del` 映射到预声明 slot 的 plug/unplug；load/unload 是
 canonical Session event，有 live unit 时 unload 拒绝（`busy`）。
+启动 `--ip` 包预加载到首个 Session 后由 Session 持有强引用；dev monitor
+卸载它同样释放共享 catalog 引用并走正常 `dlclose`；`--plugin` 仍是进程
+生命周期注册。
 
 ## 15. 与其他子系统的关系
 

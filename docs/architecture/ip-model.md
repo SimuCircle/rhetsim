@@ -190,6 +190,14 @@ component add|del                    预声明 slot/template 的拓扑别名
 可以直接引用插件提供的 kind。产品侧的控制通道（用户 monitor / 开发者
 monitor）与场景/实例生命周期见 `docs/architecture/platform-model.md`。
 
+CLI 进程生命周期：`--plugin <path>` 是进程级作者/调试注册（无 CLI 卸载
+路径；嵌入 frontend/测试可在丢弃旧 catalog/session 后调用
+`reset_composition_state()` 释放）。`--ip <spec>` 启动预加载进入首个
+`IpSession` 的强引用所有权，composition root 只保留弱引用与记录，因此
+dev monitor 的 `ip unload` 会移除共享 catalog 中的 class 并在最后一个
+`Arc<PluginLibrary>` 释放时 `dlclose`；运行期 `ip load/unload` 只改变当前
+Session registry。
+
 ## 5. 插件 ABI
 
 插件 ABI 的规范与决策见 [`component-kit-abi.md`](component-kit-abi.md)：

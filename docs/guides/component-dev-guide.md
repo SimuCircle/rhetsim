@@ -357,7 +357,9 @@ rhetsim run manifest.toml --ip acme-uart16550
 - `--ip <name[@version]>` 在启动时校验已安装包 digest 与报告后加载；
   `--plugin <path>` 直接加载原始动态库（作者/调试用）；
 - 开发者 monitor 提供 `ip list|install|remove|load|unload`；卸载时存在
-  活跃实例会被拒绝（`busy`）。
+  活跃实例会被拒绝（`busy`）。`--plugin` 注册是进程生命周期；
+  `--ip` 启动预加载由 Session 接管强引用，monitor 的 `ip unload` 会移除
+  class 并在最后一个库引用释放时 `dlclose`。
 
 生命周期与包格式细节见 [`../architecture/ip-model.md`](../architecture/ip-model.md)
 §3–§4。
