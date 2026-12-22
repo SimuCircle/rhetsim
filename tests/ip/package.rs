@@ -4,6 +4,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 use rhetsim_ip::{IpLibrary, IpSession};
+use rhetsim_kit::ComponentCatalog;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -282,21 +283,23 @@ fn session_load_unload_tracks_live_instances_and_evidence_audit() {
     let library = IpLibrary::new(library_root(&dir));
     let reserved = BTreeSet::new();
 
-    let mut session = IpSession::new(
-        library.clone(),
-        Vec::new(),
-        BTreeMap::new(),
-        reserved.clone(),
-    );
+    let mut session = IpSession::new(library.clone(), Vec::new(), reserved.clone());
+    let mut catalog = ComponentCatalog::new();
     let outcome = session.install(Path::new(path)).expect("session install");
     assert!(!outcome.already_installed);
     let evidence = session.evidence().expect("audit evidence");
     assert_eq!(evidence["audit"][0]["action"], "install");
     assert!(evidence["loaded"].as_array().unwrap().is_empty());
 
-    let loaded = session.load("fixture-plugin-timer").expect("session load");
+    let loaded = session
+        .load("fixture-plugin-timer", &mut catalog)
+        .expect("session load");
     assert_eq!(loaded.name, "fixture-plugin-timer");
-    let error = session.load("fixture-plugin-timer").unwrap_err();
+    assert!(catalog.get("fixture-plugin-timer").is_some());
+    assert!(catalog.get("fixture-plugin-dma").is_some());
+    let error = session
+        .load("fixture-plugin-timer", &mut catalog)
+        .unwrap_err();
     assert!(error.to_string().contains("already loaded"), "{error}");
     let evidence = session.evidence().expect("loaded evidence");
     assert_eq!(evidence["loaded"].as_array().unwrap().len(), 1);
@@ -311,9 +314,14 @@ fn session_load_unload_tracks_live_instances_and_evidence_audit() {
         .starts_with("sha256:"));
     assert_eq!(evidence["loaded"][0]["license"], "MIT");
 
-    let unloaded = session.unload("fixture-plugin-timer").expect("unload");
+    let no_live = BTreeMap::new();
+    let unloaded = session
+        .unload("fixture-plugin-timer", &no_live, &mut catalog)
+        .expect("unload");
     assert_eq!(unloaded.name, "fixture-plugin-timer");
     assert!(session.loaded_records().is_empty());
+    assert!(catalog.get("fixture-plugin-timer").is_none());
+    assert!(catalog.get("fixture-plugin-dma").is_none());
     assert_eq!(
         session.evidence().unwrap()["packages"]
             .as_array()
@@ -337,25 +345,35 @@ fn session_load_unload_tracks_live_instances_and_evidence_audit() {
 
     let mut busy_live = BTreeMap::new();
     busy_live.insert("fixture-plugin-timer".to_string(), 1);
-    let mut busy = IpSession::new(library.clone(), Vec::new(), busy_live, reserved.clone());
+    let mut busy = IpSession::new(library.clone(), Vec::new(), reserved.clone());
+    let mut busy_catalog = ComponentCatalog::new();
     let _ = busy.install(Path::new(path)).expect("install for busy");
-    busy.load("fixture-plugin-timer").expect("load for busy");
-    let error = busy.unload("fixture-plugin-timer").unwrap_err();
+    busy.load("fixture-plugin-timer", &mut busy_catalog)
+        .expect("load for busy");
+    let error = busy
+        .unload("fixture-plugin-timer", &busy_live, &mut busy_catalog)
+        .unwrap_err();
     let message = error.to_string();
     assert!(message.contains("live instance"), "{message}");
     assert!(
         message.contains("fixture-plugin-timer (1 live)"),
         "{message}"
     );
+    assert!(busy_catalog.get("fixture-plugin-timer").is_some());
+    assert!(busy_catalog.get("fixture-plugin-dma").is_some());
 
     let mut reserved_kinds = BTreeSet::new();
     reserved_kinds.insert("fixture-plugin-dma".to_string());
-    let mut conflict = IpSession::new(library, Vec::new(), BTreeMap::new(), reserved_kinds);
+    let mut conflict = IpSession::new(library, Vec::new(), reserved_kinds);
+    let mut conflict_catalog = ComponentCatalog::new();
     conflict
         .install(Path::new(path))
         .expect("install for conflict");
-    let error = conflict.load("fixture-plugin-timer").unwrap_err();
+    let error = conflict
+        .load("fixture-plugin-timer", &mut conflict_catalog)
+        .unwrap_err();
     assert!(error.to_string().contains("conflicts"), "{error}");
+    assert!(conflict_catalog.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

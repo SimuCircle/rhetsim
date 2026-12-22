@@ -14,7 +14,7 @@ use crate::cli::{runtime_error, CliError};
 use rhetsim_ip::{IpLibrary, IpSession, LoadedIp};
 use rhetsim_kit::ComponentCatalog;
 use rhetsim_plugin_host::{load_plugin, LoadedPlugin};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
 struct ProcessIps {
@@ -83,23 +83,14 @@ pub(crate) fn insert_ip_into(catalog: &mut ComponentCatalog) -> Result<(), Strin
     Ok(())
 }
 
-/// Build a session IP registry with the startup-preloaded packages and the
-/// current live unit-kind counts.
-pub(crate) fn build_ip_session(
-    live_kinds: BTreeMap<String, usize>,
-    reserved_kinds: BTreeSet<String>,
-) -> Result<IpSession, String> {
+/// Build a session IP registry with the startup-preloaded packages.
+pub(crate) fn build_ip_session(reserved_kinds: BTreeSet<String>) -> Result<IpSession, String> {
     let library = IpLibrary::open_default().map_err(|error| error.to_string())?;
     let preloaded = STATE
         .get()
         .map(|state| state.ips.clone())
         .unwrap_or_default();
-    Ok(IpSession::new(
-        library,
-        preloaded,
-        live_kinds,
-        reserved_kinds,
-    ))
+    Ok(IpSession::new(library, preloaded, reserved_kinds))
 }
 
 /// Verify scenario-required external IP packages were startup-loaded.

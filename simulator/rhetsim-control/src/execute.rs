@@ -15,7 +15,7 @@ use rhetsim_core::unit::Unit;
 use rhetsim_hotplug::{
     HotplugController, SlotCompletion, SlotOutcome, SlotRealizeEnv, SlotSnapshot,
 };
-use rhetsim_kit::{DomainPath, ExecutionScopeKind, ScopeId};
+use rhetsim_kit::{DomainPath, ExecutionScopeKind, ScopeId, SharedCatalog};
 use rhetsim_pci::PciHost;
 use rhetsim_realizer::Platform;
 use rhetsim_runtime::{FreeRunningLifecycle, FreeRunningScope, Scheduler};
@@ -121,6 +121,22 @@ impl BuiltPlatform {
             kvm_backend,
             non_deterministic_model,
         )
+    }
+
+    /// Count live unit kinds in the realized platform and container-owned
+    /// hotplug children.
+    pub fn live_unit_kinds(&self) -> BTreeMap<String, usize> {
+        let mut kinds = BTreeMap::new();
+        for unit in self.platform.all_units() {
+            let guard = unit.lock_or_recover();
+            *kinds.entry(guard.kind().to_string()).or_insert(0) += 1;
+        }
+        if let Some(hotplug) = &self.hotplug {
+            for (kind, count) in hotplug.live_unit_kinds() {
+                *kinds.entry(kind).or_insert(0) += count;
+            }
+        }
+        kinds
     }
 
     /// Snapshot the initial/current slot state and completion history.
@@ -305,6 +321,8 @@ pub struct BuiltPlatform {
     pub clock: rhetsim_kit::Clock,
     /// Realized platform graph.
     pub platform: Platform,
+    /// Shared runtime component catalog (updated by session `ip load/unload`).
+    pub catalog: SharedCatalog,
     /// Container-owned hotplug slots, when the manifest declares any.
     pub hotplug: Option<HotplugController>,
     /// Shared PCI host backing domain-bound slots, when declared.

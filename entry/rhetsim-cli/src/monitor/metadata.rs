@@ -2,33 +2,14 @@
 
 use rhetsim_control::{Audience, BuiltPlatform, EvidenceMetadata, Session};
 use rhetsim_core::checker::CheckerMode;
-use rhetsim_core::sync::MutexExt;
 use rhetsim_manifest::ManifestDocument;
-use std::collections::BTreeMap;
 
-/// Count live unit kinds in a realized platform for IP unload checks.
-pub fn live_unit_kinds(platform: &rhetsim_realizer::Platform) -> BTreeMap<String, usize> {
-    let mut kinds = BTreeMap::new();
-    for unit in platform.all_units() {
-        {
-            let guard = unit.lock_or_recover();
-            *kinds.entry(guard.kind().to_string()).or_insert(0) += 1;
-        }
-    }
-    kinds
-}
-
-/// Build the session IP registry from startup-preloaded packages and the
-/// realized platform's live unit kinds.
-pub fn prepare_ip_session(
-    built: Option<&BuiltPlatform>,
-) -> Result<(rhetsim_ip::IpSession, Vec<rhetsim_ip::IpEvidence>), String> {
-    let live_kinds = built
-        .map(|built| live_unit_kinds(&built.platform))
-        .unwrap_or_default();
+/// Build the session IP registry from startup-preloaded packages.
+pub fn prepare_ip_session() -> Result<(rhetsim_ip::IpSession, Vec<rhetsim_ip::IpEvidence>), String>
+{
     let reserved_kinds = crate::composition::catalog::base_known_kinds()
         .map_err(|error| format!("build IP reservation set: {error}"))?;
-    let ip_session = crate::composition::plugins::build_ip_session(live_kinds, reserved_kinds)
+    let ip_session = crate::composition::plugins::build_ip_session(reserved_kinds)
         .map_err(|error| format!("open IP library: {error}"))?;
     let preloaded = ip_session.preloaded_records();
     Ok((ip_session, preloaded))

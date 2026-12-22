@@ -244,6 +244,20 @@ impl HotplugController {
         self.slots.len()
     }
 
+    /// Live unit kind counts across all realized slot children.
+    pub fn live_unit_kinds(&self) -> BTreeMap<String, usize> {
+        let mut kinds = BTreeMap::new();
+        for slot in self.slots.values() {
+            let Some(child) = slot.child.as_ref() else {
+                continue;
+            };
+            for (kind, count) in child.live_unit_kinds() {
+                *kinds.entry(kind).or_insert(0) += count;
+            }
+        }
+        kinds
+    }
+
     /// Validate and enqueue one mutating request.
     pub fn submit(&mut self, request: SlotRequest) -> SlotSubmit {
         let action_name = request.action.name().to_string();

@@ -5,14 +5,14 @@ use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::irq::{IrqLine, IrqSink};
 use rhetsim_core::mem::MemAttrs;
 use rhetsim_core::security::SecurityWorld;
-use rhetsim_core::sync::MutexExt;
+use rhetsim_core::sync::{MutexExt, RwLockExt};
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::{IrqSinkCapability, TimerSourceCapability, UnitId};
 use rhetsim_hotplug::{
     HotplugContainer, HotplugController, SlotChildFactory, SlotRealizeEnv, SlotTemplateSpec,
     UnitContainer,
 };
-use rhetsim_kit::{Clock, ComponentBuildCtx, ComponentCatalog, ComponentFactory, DomainPath};
+use rhetsim_kit::{Clock, ComponentBuildCtx, ComponentFactory, DomainPath, SharedCatalog};
 use rhetsim_manifest::expanded::DomainTemplateDesc;
 use rhetsim_manifest::SlotTemplateDesc;
 use rhetsim_pci::{PciEcamTarget, PciHost, PciMmioTarget};
@@ -117,7 +117,7 @@ pub(super) fn slot_bus_map(platform: &Platform) -> BTreeMap<String, Arc<MemBus>>
 
 pub(super) fn build_hotplug(
     platform: &mut Platform,
-    catalog: &Arc<ComponentCatalog>,
+    catalog: &SharedCatalog,
     manifest_dir: &Path,
     clock: Clock,
     timeline: Option<TimelineHandle>,
@@ -290,12 +290,11 @@ pub(super) fn build_hotplug(
     let domain_templates = Arc::new(domain_templates);
     let contexts = Arc::new(contexts);
     let factory_contexts = Arc::clone(&contexts);
-    let catalog = Arc::clone(catalog);
     let manifest_dir = manifest_dir.to_path_buf();
     let clock = clock.clone();
     let timeline = timeline.clone();
     let services = platform.services.clone();
-    let factory_catalog = Arc::clone(&catalog);
+    let factory_catalog = Arc::clone(catalog);
     let factory_manifest_dir = manifest_dir.clone();
     let factory_clock = clock.clone();
     let factory_timeline = timeline.clone();
@@ -319,8 +318,10 @@ pub(super) fn build_hotplug(
         let template = template_configs
             .get(&template_ref.id)
             .ok_or_else(|| format!("unknown slot template '{}'", template_ref.id))?;
-        let class = catalog
+        let class = factory_catalog
+            .read_or_recover()
             .get(&template.kind)
+            .cloned()
             .ok_or_else(|| format!("unknown component kind '{}'", template.kind))?;
         class
             .validate_config_value(&template.config)

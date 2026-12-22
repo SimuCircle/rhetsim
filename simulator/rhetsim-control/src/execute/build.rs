@@ -7,11 +7,11 @@ use crate::metrics::collect_unit_models;
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingBridge};
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
-use rhetsim_core::sync::MutexExt;
+use rhetsim_core::sync::{MutexExt, RwLockExt};
 use rhetsim_core::time::{ClockDomain, TimelineHandle};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::TraceSink;
-use rhetsim_kit::{Clock, ComponentCatalog, ExecutionScopeKind, ScopeId};
+use rhetsim_kit::{shared_catalog, Clock, ComponentCatalog, ExecutionScopeKind, ScopeId};
 use rhetsim_manifest::{FidelityRequest, ManifestDocument};
 use rhetsim_realizer::Realizer;
 use std::collections::BTreeMap;
@@ -57,11 +57,12 @@ pub fn build_platform(
     canonical: Option<Arc<CanonicalEventRecorder>>,
     memory_override: Option<u64>,
 ) -> Result<BuiltPlatform, String> {
-    let catalog = Arc::new(catalog);
+    let catalog = shared_catalog(catalog);
+    let snapshot = Arc::new(catalog.read_or_recover().clone());
     let timeline_for_scopes = timeline.clone();
     let timeline_for_hotplug = timeline.clone();
     let clock = Clock::manual();
-    let mut realizer = Realizer::with_catalog(Arc::clone(&catalog))
+    let mut realizer = Realizer::with_catalog(Arc::clone(&snapshot))
         .with_clock(clock.clone())
         .with_memory_override(memory_override);
     let mut trace_sinks: Vec<Arc<dyn TraceSink>> = Vec::new();
@@ -82,20 +83,20 @@ pub fn build_platform(
         ManifestDocument::Author(manifest) => {
             let validator = rhetsim_manifest::Validator::new();
             let report = validator
-                .validate_with_catalog(manifest, &catalog)
+                .validate_with_catalog(manifest, snapshot.as_ref())
                 .map_err(|error| error.to_string())?;
             if !report.is_ok() {
                 return Err(report.errors.join("; "));
             }
             let expanded = rhetsim_manifest::Expander::new()
-                .expand_with_catalog(manifest, &catalog)
+                .expand_with_catalog(manifest, snapshot.as_ref())
                 .map_err(|error| error.to_string())?;
             realizer.realize_expanded_author(&expanded, manifest_dir, manifest)
         }
         ManifestDocument::Expanded(expanded) => realizer.realize_expanded(expanded, manifest_dir),
     }
     .map_err(|error| error.to_string())?;
-    let unit_models = collect_unit_models(&platform, &catalog);
+    let unit_models = collect_unit_models(&platform, &snapshot);
 
     let checker = if checker_mode == CheckerMode::Off {
         None
@@ -127,10 +128,11 @@ pub fn build_platform(
         );
     }
 
-    let exit_sinks = crate::free_running::collect_platform_exit_sinks(&platform, Some(&catalog));
+    let exit_sinks =
+        crate::free_running::collect_platform_exit_sinks(&platform, Some(snapshot.as_ref()));
     let (free_running, free_running_lifecycles) = crate::free_running::build_domain_scopes(
         &mut platform,
-        &catalog,
+        &snapshot,
         manifest_dir,
         timeline_for_scopes,
     )?;
@@ -253,6 +255,7 @@ pub fn build_platform(
     Ok(BuiltPlatform {
         clock,
         platform,
+        catalog,
         hotplug,
         hotplug_host,
         hotplug_initial,

@@ -4,31 +4,31 @@ use crate::{
     class_kinds, live_kind_conflicts, parse_spec, validate_id, InstalledOutcome, InstalledRecord,
     IpAuditEvidence, IpError, IpEvidence, IpLibrary, LoadedIp,
 };
+use rhetsim_kit::ComponentCatalog;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
 /// Session-scoped view of the local IP library: installed package access,
-/// loaded packages, audit entries and live-instance tracking.
+/// loaded packages and audit entries. Loaded classes are registered in the
+/// runtime's shared [`ComponentCatalog`].
 pub struct IpSession {
     library: IpLibrary,
     loaded: Vec<Arc<LoadedIp>>,
     packages: Vec<IpEvidence>,
     preloaded: Vec<IpEvidence>,
     audit: Vec<IpAuditEvidence>,
-    live_kinds: BTreeMap<String, usize>,
     reserved_kinds: BTreeSet<String>,
 }
 
 impl IpSession {
     /// Create a session view over `library`, with optional preloaded packages
-    /// (for example from `--ip`), live unit counts and class kinds reserved
-    /// by built-in/static plugins.
+    /// (for example from `--ip`) and class kinds reserved by built-in/static
+    /// plugins.
     pub fn new(
         library: IpLibrary,
         preloaded: Vec<Arc<LoadedIp>>,
-        live_kinds: BTreeMap<String, usize>,
         reserved_kinds: BTreeSet<String>,
     ) -> Self {
         let mut packages = Vec::new();
@@ -47,7 +47,6 @@ impl IpSession {
             packages,
             preloaded: initial,
             audit: Vec::new(),
-            live_kinds,
             reserved_kinds,
         }
     }
@@ -109,8 +108,14 @@ impl IpSession {
         Ok(record)
     }
 
-    /// Verify and load an installed package into this session.
-    pub fn load(&mut self, spec: &str) -> Result<IpEvidence, IpError> {
+    /// Verify and load an installed package into this session, registering
+    /// its classes in `catalog`. Registration is rolled back when the catalog
+    /// rejects a class.
+    pub fn load(
+        &mut self,
+        spec: &str,
+        catalog: &mut ComponentCatalog,
+    ) -> Result<IpEvidence, IpError> {
         let loaded = Arc::new(self.library.load(spec)?);
         let record = loaded.record.clone();
         if self.loaded.iter().any(|existing| {
@@ -155,6 +160,21 @@ impl IpSession {
                 conflicts.join(", ")
             )));
         }
+        if let Some(existing) = kinds
+            .iter()
+            .find(|kind| catalog.get(kind.as_str()).is_some())
+        {
+            return Err(IpError::Library(format!(
+                "IP {}@{} conflicts with existing catalog class kind '{}'",
+                record.name, record.version, existing
+            )));
+        }
+        if let Err(error) = loaded.plugin.insert_into(catalog) {
+            for kind in &kinds {
+                catalog.remove(kind);
+            }
+            return Err(IpError::Plugin(error));
+        }
         if !self.packages.contains(&record) {
             self.packages.push(record.clone());
         }
@@ -162,9 +182,14 @@ impl IpSession {
         Ok(record)
     }
 
-    /// Unload a package from this session; fails when any class has a live
-    /// instance.
-    pub fn unload(&mut self, spec: &str) -> Result<IpEvidence, IpError> {
+    /// Unload a package from this session, removing its classes from
+    /// `catalog`; fails when any class has a live instance.
+    pub fn unload(
+        &mut self,
+        spec: &str,
+        live_kinds: &BTreeMap<String, usize>,
+        catalog: &mut ComponentCatalog,
+    ) -> Result<IpEvidence, IpError> {
         let (name, version) = parse_spec(spec)?;
         validate_id(&name, "IP name")?;
         if let Some(version) = &version {
@@ -194,7 +219,7 @@ impl IpSession {
             }
         };
         let kinds = class_kinds(&self.loaded[index].plugin);
-        let busy = live_kind_conflicts(&self.live_kinds, &kinds);
+        let busy = live_kind_conflicts(live_kinds, &kinds);
         if !busy.is_empty() {
             let detail: Vec<String> = busy
                 .into_iter()
@@ -206,6 +231,9 @@ impl IpSession {
             )));
         }
         let loaded = self.loaded.remove(index);
+        for kind in class_kinds(&loaded.plugin) {
+            catalog.remove(&kind);
+        }
         Ok(loaded.record.clone())
     }
 

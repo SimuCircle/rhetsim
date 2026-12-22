@@ -486,7 +486,8 @@ pub fn run(
     let _cleanup = TempRunDir(replay_dir.clone());
     let run_dir = RunDir::new(&replay_dir);
 
-    let (ip_session, preloaded_ips) = match monitor::prepare_ip_session(Some(&built)) {
+    let shared_catalog = built.catalog.clone();
+    let (ip_session, preloaded_ips) = match monitor::prepare_ip_session() {
         Ok(prepared) => prepared,
         Err(error) => {
             let message = format!("replay: prepare IP session: {error}");
@@ -500,6 +501,7 @@ pub fn run(
         }
     };
     let mut session = Session::with_builtins_and_ip(ip_session);
+    session.attach_catalog(shared_catalog);
     session.set_label(document.name());
     session.attach_timeline(Arc::clone(&timeline));
     let mut metadata = monitor::evidence_metadata(

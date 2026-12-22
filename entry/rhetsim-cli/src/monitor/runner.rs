@@ -88,6 +88,7 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
     let mut runtime_options = options.clone();
     runtime_options.timeline = Some(Arc::clone(&timeline));
     let built = preparation.build_platform(checker_mode, runtime_options.timeline.clone())?;
+    let shared_catalog = built.catalog.clone();
     let executed = !built.exec_units.is_empty() || !built.free_running.is_empty();
     let checker = built.checker.clone();
     let catalog = crate::catalog().ok();
@@ -98,8 +99,9 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
         Some(path) => RunDir::new(path),
         None => RunDir::for_session(&session_id),
     };
-    let (ip_session, preloaded_ips) = super::metadata::prepare_ip_session(Some(&built))?;
+    let (ip_session, preloaded_ips) = super::metadata::prepare_ip_session()?;
     let mut session = Session::with_builtins_and_ip(ip_session);
+    session.attach_catalog(shared_catalog);
     session.set_label(document.name());
     session.attach_timeline(Arc::clone(&timeline));
     let metadata = evidence_metadata(

@@ -52,8 +52,8 @@ pub use boundary::{
     CHANNEL_WINDOW_SIZE,
 };
 pub use catalog::{
-    ClassFactory, ComponentCatalog, ModelProvider, ModelProviderFactory, COMPONENT_CLASSES,
-    MODEL_PROVIDERS,
+    shared_catalog, ClassFactory, ComponentCatalog, ModelProvider, ModelProviderFactory,
+    SharedCatalog, COMPONENT_CLASSES, MODEL_PROVIDERS,
 };
 pub use class::{
     BuiltMemory, Component, ComponentCategory, ComponentClass, ComponentClassBuilder,

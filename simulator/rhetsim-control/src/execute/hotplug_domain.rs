@@ -3,7 +3,7 @@
 use rhetsim_core::error::RhetResult;
 use rhetsim_core::service::SharedServices;
 use rhetsim_core::slot::SlotSpec;
-use rhetsim_core::sync::MutexExt;
+use rhetsim_core::sync::{MutexExt, RwLockExt};
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::{
     BootSide, HostPollCapability, QuiesceStatus, SlotBinding, SlotEndpointCapability, Unit,
@@ -11,7 +11,7 @@ use rhetsim_core::unit::{
 };
 use rhetsim_hotplug::{HotplugContainer, ReadyGate, ReadyPoll, SlotRealizeEnv};
 use rhetsim_kit::{
-    Boundary, BoundaryProbe, BoundarySideId, Clock, ComponentCatalog, DomainPath, ScopeId,
+    Boundary, BoundaryProbe, BoundarySideId, Clock, DomainPath, ScopeId, SharedCatalog,
 };
 use rhetsim_manifest::expanded::DomainTemplateDesc;
 use rhetsim_realizer::{HotplugDomainRequest, HotplugDomainRuntime, Realizer};
@@ -61,7 +61,7 @@ fn slot_scope_id(slot_id: &str) -> ScopeId {
 pub(super) struct DomainSlotContainer {
     slot_id: String,
     template: DomainTemplateDesc,
-    catalog: Arc<ComponentCatalog>,
+    catalog: SharedCatalog,
     manifest_dir: PathBuf,
     clock: Clock,
     timeline: Option<TimelineHandle>,
@@ -82,7 +82,7 @@ impl DomainSlotContainer {
     pub(super) fn new(
         slot_id: String,
         template: DomainTemplateDesc,
-        catalog: Arc<ComponentCatalog>,
+        catalog: SharedCatalog,
         manifest_dir: PathBuf,
         clock: Clock,
         timeline: Option<TimelineHandle>,
@@ -191,7 +191,8 @@ impl DomainSlotContainer {
 impl HotplugContainer for DomainSlotContainer {
     fn realize(&mut self, spec: &SlotSpec, env: &mut SlotRealizeEnv<'_>) -> Result<(), String> {
         let _ = env;
-        let mut realizer = Realizer::with_catalog(Arc::clone(&self.catalog));
+        let catalog = Arc::new(self.catalog.read_or_recover().clone());
+        let mut realizer = Realizer::with_catalog(catalog);
         realizer = realizer.with_clock(self.clock.clone());
         if let Some(timeline) = self.timeline.clone() {
             realizer = realizer.with_timeline(timeline);
@@ -431,6 +432,18 @@ impl HotplugContainer for DomainSlotContainer {
 
     fn child_kind(&self) -> String {
         self.child_kind.clone()
+    }
+
+    fn live_unit_kinds(&self) -> std::collections::BTreeMap<String, usize> {
+        let Some(runtime) = self.runtime.as_ref() else {
+            return std::collections::BTreeMap::new();
+        };
+        let mut kinds = std::collections::BTreeMap::new();
+        for unit in runtime.domain.units.inner().all_units() {
+            let guard = unit.lock_or_recover();
+            *kinds.entry(guard.kind().to_string()).or_insert(0) += 1;
+        }
+        kinds
     }
 
     fn needs_detach_step(&self) -> bool {

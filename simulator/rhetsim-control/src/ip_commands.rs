@@ -2,11 +2,16 @@
 
 use crate::command::{Audience, CommandClass, CommandError, CommandRegistry, TypedCommand};
 use crate::session::Session;
+use rhetsim_core::sync::RwLockExt;
 use serde_json::Value;
 use std::path::Path;
 
 fn missing_ip() -> CommandError {
     CommandError::Handler("IP library is not attached to this session".to_string())
+}
+
+fn missing_catalog() -> CommandError {
+    CommandError::Handler("component catalog is not attached to this session".to_string())
 }
 
 fn required_string(args: &Value, keys: &[&str], label: &str) -> Result<String, CommandError> {
@@ -155,7 +160,9 @@ impl TypedCommand for IpLoadCommand {
         let spec = required_string(&args, &["spec", "name"], "ip load")?;
         let record = {
             let ip = session.ip.as_mut().ok_or_else(missing_ip)?;
-            ip.load(&spec)
+            let catalog = session.catalog.as_ref().ok_or_else(missing_catalog)?;
+            let mut catalog = catalog.write_or_recover();
+            ip.load(&spec, &mut catalog)
                 .map_err(|error| CommandError::Handler(error.to_string()))?
         };
         let detail = record.event_detail();
@@ -185,9 +192,12 @@ impl TypedCommand for IpUnloadCommand {
 
     fn run(&self, session: &mut Session, args: Value) -> Result<Value, CommandError> {
         let spec = required_string(&args, &["spec", "name"], "ip unload")?;
+        let live_kinds = session.live_unit_kinds();
         let record = {
             let ip = session.ip.as_mut().ok_or_else(missing_ip)?;
-            ip.unload(&spec)
+            let catalog = session.catalog.as_ref().ok_or_else(missing_catalog)?;
+            let mut catalog = catalog.write_or_recover();
+            ip.unload(&spec, &live_kinds, &mut catalog)
                 .map_err(|error| CommandError::Handler(error.to_string()))?
         };
         let detail = record.event_detail();

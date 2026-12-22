@@ -129,6 +129,88 @@ base = 2147483648
 size = 1048576
 "#;
 
+const RUNTIME_IP_MANIFEST: &str = r#"name = "ip-runtime-hotplug"
+
+[[domain_templates]]
+id = "ipdom"
+pcie_function = "func0"
+
+[domain_templates.ready]
+boundary = "chan0"
+register = 0
+value = 1
+window_base = 0x10000000
+window_size = 0x1000
+timeout_steps = 8
+
+[[domain_templates.units]]
+id = "func0"
+kind = "rhetsim-io-virtio-blk-pci"
+[domain_templates.units.config]
+backend = "memory"
+size = 4096
+
+[[domain_templates.units]]
+id = "ready0"
+kind = "rhetsim-misc-hotplug-ready"
+[domain_templates.units.config]
+after_polls = 1
+value = 1
+
+[[domain_templates.units]]
+id = "inner_mem"
+kind = "rhetsim-mem-dram"
+[domain_templates.units.config]
+base = 536870912
+size = 4096
+
+[[domain_templates.units]]
+id = "dma0"
+kind = "fixture-plugin-dma"
+
+[[domain_templates.buses]]
+kind = "mem"
+id = "dom-bus"
+initiators = ["func0", "dma0"]
+
+[[domain_templates.buses.targets]]
+unit = "inner_mem"
+base = 536870912
+
+[[domain_templates.buses.targets]]
+unit = "dma0"
+base = 536875008
+size = 256
+
+[[slots]]
+id = "slot0"
+template = "ipdom"
+intx = 32
+guest_requests = true
+[slots.bdf]
+bus = 1
+device = 0
+function = 0
+[slots.window]
+base = 0x40000000
+size = 0x4000
+
+[[units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+[units.config]
+base = 2147483648
+size = 1048576
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = []
+[[buses.targets]]
+unit = "dram0"
+base = 2147483648
+"#;
+
 #[test]
 fn cli_ip_install_list_preload_and_remove() {
     let dir = temp_dir("cli");
@@ -776,6 +858,188 @@ fn batch_evidence_records_preloaded_ip_and_replays() {
         stdout(&replay).contains("replay: matched"),
         "{}",
         stdout(&replay)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn runtime_ip_load_drives_hotplug_catalog_and_live_unload_checks() {
+    let dir = temp_dir("runtime-load-hotplug");
+    let ip_root = dir.join("ip-root");
+    let package = write_package(&dir, None);
+    let installed = run_cli_env(&ip_root, &["ip", "install", package.to_str().unwrap()]);
+    assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+    let manifest = dir.join("manifest.toml");
+    std::fs::write(&manifest, RUNTIME_IP_MANIFEST).expect("write manifest");
+    let (child, socket, run_dir) = spawn_monitor(
+        &dir,
+        &manifest,
+        &ip_root,
+        Some("fixture-plugin-timer@0.1.0"),
+    );
+    let (mut reader, mut writer) = connect(&socket);
+    let mut events = Vec::new();
+    let mut id = 1u64;
+
+    // Unloading the startup-preloaded IP succeeds while no slot child exists,
+    // and removes its classes from the session's shared catalog.
+    let unloaded = call_args(
+        &mut reader,
+        &mut writer,
+        id,
+        "ip unload",
+        json!({"spec": "fixture-plugin-timer@0.1.0"}),
+        &mut events,
+    );
+    id += 1;
+    assert!(unloaded.get("error").is_none(), "{unloaded}");
+    assert_eq!(unloaded["result"]["name"], "fixture-plugin-timer");
+
+    // Runtime load must re-register the classes into the shared catalog.
+    let loaded = call_args(
+        &mut reader,
+        &mut writer,
+        id,
+        "ip load",
+        json!({"spec": "fixture-plugin-timer@0.1.0"}),
+        &mut events,
+    );
+    id += 1;
+    assert!(loaded.get("error").is_none(), "{loaded}");
+    assert_eq!(loaded["result"]["name"], "fixture-plugin-timer");
+
+    // Plugging the H2 slot realizes a child domain containing the runtime-loaded
+    // fixture-plugin-dma class through the shared catalog.
+    let added = call_args(
+        &mut reader,
+        &mut writer,
+        id,
+        "component add",
+        json!({"slot": "slot0", "template": "ipdom"}),
+        &mut events,
+    );
+    id += 1;
+    assert_eq!(added["result"]["accepted"], true, "{added}");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let plugged = loop {
+        std::thread::sleep(Duration::from_millis(10));
+        let status = call_args(
+            &mut reader,
+            &mut writer,
+            id,
+            "slot status",
+            json!({"slot": "slot0"}),
+            &mut events,
+        );
+        id += 1;
+        assert!(status.get("error").is_none(), "{status}");
+        if status["result"]["presence"] == "present" {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "slot did not become present: {status}; events={:?}",
+            events
+                .iter()
+                .filter(|event| event["event"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("slot") || kind.starts_with("ip")))
+                .collect::<Vec<_>>()
+        );
+    };
+    assert_eq!(plugged["result"]["child_kind"], "domain:ipdom", "{plugged}");
+
+    // Live counts come from the runtime (including the H2 child domain), so
+    // unloading the loaded IP is rejected while fixture-plugin-dma is live.
+    let busy = call_args(
+        &mut reader,
+        &mut writer,
+        id,
+        "ip unload",
+        json!({"spec": "fixture-plugin-timer@0.1.0"}),
+        &mut events,
+    );
+    id += 1;
+    let busy_error = busy["error"].as_str().unwrap_or("");
+    assert!(busy_error.contains("live instance"), "{busy}");
+    assert!(busy_error.contains("fixture-plugin-dma (1 live)"), "{busy}");
+
+    let removed = call_args(
+        &mut reader,
+        &mut writer,
+        id,
+        "component del",
+        json!({"slot": "slot0"}),
+        &mut events,
+    );
+    id += 1;
+    assert_eq!(removed["result"]["accepted"], true, "{removed}");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        std::thread::sleep(Duration::from_millis(10));
+        let status = call_args(
+            &mut reader,
+            &mut writer,
+            id,
+            "slot status",
+            json!({"slot": "slot0"}),
+            &mut events,
+        );
+        id += 1;
+        assert!(status.get("error").is_none(), "{status}");
+        if status["result"]["presence"] == "absent" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "slot did not become absent: {status}"
+        );
+    }
+
+    let unloaded_again = call_args(
+        &mut reader,
+        &mut writer,
+        id,
+        "ip unload",
+        json!({"spec": "fixture-plugin-timer@0.1.0"}),
+        &mut events,
+    );
+    id += 1;
+    assert!(unloaded_again.get("error").is_none(), "{unloaded_again}");
+    assert_eq!(unloaded_again["result"]["name"], "fixture-plugin-timer");
+
+    let shutdown = call_args(
+        &mut reader,
+        &mut writer,
+        id,
+        "shutdown",
+        Value::Null,
+        &mut events,
+    );
+    assert_eq!(shutdown["result"], "destroyed", "{shutdown}");
+    drop(reader);
+    drop(writer);
+    let output = child.wait_with_output().expect("wait for monitor");
+    assert!(
+        output.status.success(),
+        "monitor failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(events.iter().any(|event| event["event"] == "ip.loaded"));
+    assert!(events.iter().any(|event| event["event"] == "ip.unloaded"));
+    let evidence: Value = serde_json::from_str(
+        &std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence"),
+    )
+    .expect("parse evidence");
+    assert!(
+        evidence["ips"]["loaded"].as_array().unwrap().is_empty(),
+        "{evidence}"
+    );
+    assert_eq!(
+        evidence["ips"]["packages"][0]["name"],
+        "fixture-plugin-timer"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

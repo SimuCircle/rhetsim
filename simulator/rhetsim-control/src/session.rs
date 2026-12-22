@@ -17,9 +17,10 @@ use rhetsim_core::host::{ExitKind, ExitRequest};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::{ClockDomain, EventId, Timeline, TimelineHandle};
 use rhetsim_hotplug::{HotplugSnapshot, SlotCompletion, SlotRequest, SlotSubmit};
+use rhetsim_kit::SharedCatalog;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -186,6 +187,10 @@ pub trait SessionRuntime {
     fn request_guest_poweroff(&mut self) -> Result<bool, String> {
         Ok(false)
     }
+    /// Real-time live unit counts by component kind, when available.
+    fn live_unit_kinds(&self) -> Option<BTreeMap<String, usize>> {
+        None
+    }
 }
 
 #[derive(Clone, Default)]
@@ -243,6 +248,7 @@ pub struct Session {
     timeline_metrics_recorded: bool,
     timeline_explicit: bool,
     pub(crate) ip: Option<rhetsim_ip::IpSession>,
+    pub(crate) catalog: Option<SharedCatalog>,
     active_request: Option<RequestId>,
     slot_evidence: Option<SlotEvidenceState>,
 }
@@ -291,6 +297,7 @@ impl Session {
             timeline_metrics_recorded: false,
             timeline_explicit: false,
             ip: None,
+            catalog: None,
             active_request: None,
             slot_evidence: None,
         }
@@ -305,6 +312,19 @@ impl Session {
     /// The session's timeline handle.
     pub fn timeline_handle(&self) -> TimelineHandle {
         Arc::clone(&self.timeline)
+    }
+
+    /// Attach the runtime's shared component catalog.
+    pub fn attach_catalog(&mut self, catalog: SharedCatalog) {
+        self.catalog = Some(catalog);
+    }
+
+    /// Real-time live unit kind counts from the attached runtime.
+    pub(crate) fn live_unit_kinds(&self) -> BTreeMap<String, usize> {
+        self.runtime
+            .as_ref()
+            .and_then(|runtime| runtime.live_unit_kinds())
+            .unwrap_or_default()
     }
 
     /// Attach a realized runtime and capture the initial slot topology.

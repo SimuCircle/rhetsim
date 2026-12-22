@@ -653,7 +653,7 @@ fn finalize_batch_evidence(
             false,
         ),
     };
-    let (ip_session, preloaded_ips) = monitor::prepare_ip_session(built).map_err(|error| {
+    let (ip_session, preloaded_ips) = monitor::prepare_ip_session().map_err(|error| {
         cli::CliError::runtime(format!("prepare IP session for batch evidence: {error}"))
     })?;
     let mut session = Session::with_builtins_and_ip(ip_session);
@@ -670,6 +670,7 @@ fn finalize_batch_evidence(
     })?;
     session.set_auto_finalize_evidence(false);
     if let Some(built) = built {
+        session.attach_catalog(built.catalog.clone());
         session.set_evidence_snapshots(Some(built.metrics_bundle()), Some(built.checker_bundle()));
         if let Some((initial, current, history)) = built.slot_evidence() {
             session.set_slot_evidence(initial, current, history);

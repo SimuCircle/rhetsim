@@ -5,7 +5,18 @@ use crate::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentFactory, ModelDesc,
 };
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
+
+/// Shared mutable catalog handle used by runtime session registries.
+///
+/// Session load/unload commands update this handle while the realizer,
+/// hotplug factories and slot containers read from the same catalog.
+pub type SharedCatalog = Arc<RwLock<ComponentCatalog>>;
+
+/// Wrap a catalog in a runtime shared handle.
+pub fn shared_catalog(catalog: ComponentCatalog) -> SharedCatalog {
+    Arc::new(RwLock::new(catalog))
+}
 
 /// A function that constructs one component class.
 pub type ClassFactory = fn() -> Result<ComponentClass, ComponentError>;
@@ -103,6 +114,11 @@ impl ComponentCatalog {
     /// Look up a class by canonical kind.
     pub fn get(&self, kind: &str) -> Option<&Arc<ComponentClass>> {
         self.classes.get(kind)
+    }
+
+    /// Remove a class by canonical kind, returning it when present.
+    pub fn remove(&mut self, kind: &str) -> Option<Arc<ComponentClass>> {
+        self.classes.remove(kind)
     }
 
     /// Sorted list of known kinds.

@@ -15,6 +15,7 @@ use rhetsim_hotplug::{
 use rhetsim_kit::ExecutionScopeState;
 use rhetsim_realizer::Platform;
 use rhetsim_runtime::{Scheduler, SimClock};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Register the platform's authoritative execution scope handles on a
@@ -295,6 +296,10 @@ impl SessionRuntime for SchedulerRuntime {
 
     fn hotplug_snapshot(&self) -> Option<HotplugSnapshot> {
         self.built.hotplug.as_ref().map(HotplugController::snapshot)
+    }
+
+    fn live_unit_kinds(&self) -> Option<BTreeMap<String, usize>> {
+        Some(self.built.live_unit_kinds())
     }
 
     fn summary(&self) -> Option<RuntimeSummary> {

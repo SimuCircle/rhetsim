@@ -7,6 +7,7 @@ use super::model::SlotTemplateSpec;
 use super::ready::ReadyPoll;
 use rhetsim_core::slot::SlotSpec;
 use rhetsim_core::unit::{QuiesceStatus, RealizeCtx, Unit};
+use std::collections::BTreeMap;
 
 /// Container-owned child lifecycle used by the slot controller.
 ///
@@ -78,6 +79,11 @@ pub trait HotplugContainer: Send {
 
     /// Child kind shown in slot snapshots.
     fn child_kind(&self) -> String;
+
+    /// Live unit kind counts owned by this container's realized child.
+    fn live_unit_kinds(&self) -> BTreeMap<String, usize> {
+        BTreeMap::new()
+    }
 
     /// Whether unplug exposes a distinct `Detaching` step.
     fn needs_detach_step(&self) -> bool {
@@ -167,5 +173,11 @@ impl HotplugContainer for UnitContainer {
 
     fn child_kind(&self) -> String {
         self.unit.kind().to_string()
+    }
+
+    fn live_unit_kinds(&self) -> BTreeMap<String, usize> {
+        let mut kinds = BTreeMap::new();
+        *kinds.entry(self.unit.kind().to_string()).or_insert(0) += 1;
+        kinds
     }
 }
