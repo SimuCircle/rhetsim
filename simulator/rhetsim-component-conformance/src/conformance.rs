@@ -11,7 +11,7 @@
 //! deterministic evidence to `RHETSIM_CONFORMANCE_DIR` is an explicit
 //! simulator-side opt-in through [`write_evidence_if_requested`].
 
-use crate::platform::{TestPlatform, DUT_BASE};
+use crate::platform::{CompanionUnit, TestPlatform, DUT_BASE};
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::conformance::{
     check_config, check_metadata, check_models, compare_cross_model_observations,
@@ -33,6 +33,7 @@ type CrossModelFn = Box<dyn Fn(FidelityLevel, &TestPlatform) -> Result<(), Strin
 pub struct Conformance {
     class: ComponentClass,
     config: Value,
+    companions: Vec<CompanionUnit>,
     cases: Vec<(String, CaseFn)>,
     cross_models: Vec<(String, CrossModelFn)>,
 }
@@ -43,6 +44,7 @@ impl Conformance {
         Self {
             class,
             config: Value::Null,
+            companions: Vec::new(),
             cases: Vec::new(),
             cross_models: Vec::new(),
         }
@@ -51,6 +53,22 @@ impl Conformance {
     /// Set the representative configuration.
     pub fn config(mut self, config: Value) -> Self {
         self.config = config;
+        self
+    }
+
+    /// Add a companion unit materialized before the DUT for classes that
+    /// require platform topology (for example a PCI host bridge).
+    pub fn companion(
+        mut self,
+        id: impl Into<String>,
+        class: ComponentClass,
+        config: Value,
+    ) -> Self {
+        self.companions.push(CompanionUnit {
+            id: id.into(),
+            class,
+            config,
+        });
         self
     }
 
@@ -87,11 +105,12 @@ impl Conformance {
         report.add("models", check_models(&self.class));
         report.add("config", check_config(&self.class, &self.config));
 
-        match TestPlatform::new(
+        match TestPlatform::new_with_companions(
             &self.class,
             self.config.clone(),
             self.class.default_fidelity(),
             1,
+            &self.companions,
         ) {
             Ok(platform) => {
                 if is_memory_class(&self.class) {
@@ -123,15 +142,23 @@ impl Conformance {
             }
         }
 
-        report.add("fidelity", check_fidelity(&self.class, &self.config));
+        report.add(
+            "fidelity",
+            check_fidelity(&self.class, &self.config, &self.companions),
+        );
         report.add(
             "multi_instance",
-            check_multi_instance(&self.class, &self.config),
+            check_multi_instance(&self.class, &self.config, &self.companions),
         );
         for (name, exercise) in &self.cross_models {
             report.add(
                 name,
-                check_cross_model(&self.class, &self.config, exercise.as_ref()),
+                check_cross_model(
+                    &self.class,
+                    &self.config,
+                    exercise.as_ref(),
+                    &self.companions,
+                ),
             );
         }
         report
@@ -176,11 +203,13 @@ fn check_cross_model(
     class: &ComponentClass,
     config: &Value,
     exercise: &dyn Fn(FidelityLevel, &TestPlatform) -> Result<(), String>,
+    companions: &[CompanionUnit],
 ) -> Result<(), String> {
     let mut observations = Vec::new();
     for level in &class.fidelities {
-        let platform = TestPlatform::new(class, config.clone(), *level, 1)
-            .map_err(|error| format!("{}: {error}", level.name()))?;
+        let platform =
+            TestPlatform::new_with_companions(class, config.clone(), *level, 1, companions)
+                .map_err(|error| format!("{}: {error}", level.name()))?;
         exercise(*level, &platform).map_err(|error| format!("{}: {error}", level.name()))?;
         let canonical_events = platform.canonical_events();
         if class
@@ -477,10 +506,15 @@ fn check_roles(
     Ok(())
 }
 
-fn check_fidelity(class: &ComponentClass, config: &Value) -> Result<(), String> {
+fn check_fidelity(
+    class: &ComponentClass,
+    config: &Value,
+    companions: &[CompanionUnit],
+) -> Result<(), String> {
     for level in &class.fidelities {
-        let platform = TestPlatform::new(class, config.clone(), *level, 1)
-            .map_err(|error| format!("fidelity {}: {error}", level.name()))?;
+        let platform =
+            TestPlatform::new_with_companions(class, config.clone(), *level, 1, companions)
+                .map_err(|error| format!("fidelity {}: {error}", level.name()))?;
         let actual = platform.fidelity(platform.dut_id());
         if actual != Some(*level) {
             return Err(format!(
@@ -498,22 +532,38 @@ fn check_fidelity(class: &ComponentClass, config: &Value) -> Result<(), String> 
         FidelityLevel::CycleAccurate,
     ];
     if let Some(level) = all.iter().find(|level| !class.fidelities.contains(level)) {
-        if TestPlatform::new(class, config.clone(), *level, 1).is_ok() {
+        if TestPlatform::new_with_companions(class, config.clone(), *level, 1, companions).is_ok() {
             return Err(format!("undeclared fidelity {} was accepted", level.name()));
         }
     }
     Ok(())
 }
 
-fn check_multi_instance(class: &ComponentClass, config: &Value) -> Result<(), String> {
+fn check_multi_instance(
+    class: &ComponentClass,
+    config: &Value,
+    companions: &[CompanionUnit],
+) -> Result<(), String> {
     if class.singleton {
-        return match TestPlatform::new(class, config.clone(), class.default_fidelity(), 2) {
+        return match TestPlatform::new_with_companions(
+            class,
+            config.clone(),
+            class.default_fidelity(),
+            2,
+            companions,
+        ) {
             Ok(_) => Err("singleton class realized twice in one domain".to_string()),
             Err(_) => Ok(()),
         };
     }
-    let platform = TestPlatform::new(class, config.clone(), class.default_fidelity(), 2)
-        .map_err(|error| format!("multi-instance realize: {error}"))?;
+    let platform = TestPlatform::new_with_companions(
+        class,
+        config.clone(),
+        class.default_fidelity(),
+        2,
+        companions,
+    )
+    .map_err(|error| format!("multi-instance realize: {error}"))?;
     if platform.dut_ids().len() != 2 {
         return Err("expected two DUT instances".to_string());
     }

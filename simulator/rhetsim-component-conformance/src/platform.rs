@@ -21,8 +21,9 @@ use rhetsim_kit::{
     TraceEvent, TraceSink,
 };
 use rhetsim_manifest::{
-    BusDesc, DomainDesc, ExpandedManifest, ExpandedUnit, FidelityRequest, IrqConnectionDesc,
-    MemTargetDesc, EXPANDED_SCHEMA_VERSION,
+    BoundaryDesc, BoundaryKind, BoundarySideDesc, BusDesc, DomainDesc, ExpandedManifest,
+    ExpandedUnit, FidelityRequest, IrqConnectionDesc, MemTargetDesc, TranslationDomainDesc,
+    EXPANDED_SCHEMA_VERSION,
 };
 use rhetsim_realizer::{Platform, Realizer};
 use std::collections::BTreeMap;
@@ -302,6 +303,14 @@ fn ram_class(ram: Arc<TestRam>) -> ComponentClass {
         .expect("conformance RAM class")
 }
 
+/// A companion class instance materialized before the DUT (for example a
+/// PCI host bridge required by a PCI device class).
+pub(crate) struct CompanionUnit {
+    pub id: String,
+    pub class: ComponentClass,
+    pub config: serde_json::Value,
+}
+
 /// A realized test platform with the DUT, IRQ recorder and DMA RAM.
 pub struct TestPlatform {
     platform: Platform,
@@ -322,6 +331,18 @@ impl TestPlatform {
         fidelity: FidelityLevel,
         instances: usize,
     ) -> Result<Self, String> {
+        Self::new_with_companions(class, config, fidelity, instances, &[])
+    }
+
+    /// Realize `instances` copies of `class` plus companion units declared in
+    /// order before the DUT.
+    pub(crate) fn new_with_companions(
+        class: &ComponentClass,
+        config: serde_json::Value,
+        fidelity: FidelityLevel,
+        instances: usize,
+        companions: &[CompanionUnit],
+    ) -> Result<Self, String> {
         if instances == 0 {
             return Err("conformance platform requires at least one instance".to_string());
         }
@@ -335,20 +356,39 @@ impl TestPlatform {
         catalog
             .insert(class.clone())
             .map_err(|error| error.to_string())?;
+        for companion in companions {
+            catalog
+                .insert(companion.class.clone())
+                .map_err(|error| error.to_string())?;
+        }
         let irq_source = class.caps.contains(UnitCaps::IRQ_SOURCE);
         let addressable = class.caps.contains(UnitCaps::ADDRESSABLE);
-        if irq_source {
+        let needs_mem = addressable || !companions.is_empty();
+        let needs_irq = irq_source || !companions.is_empty();
+        if needs_irq {
             catalog
                 .insert(sink_class(Arc::clone(&irq)))
                 .map_err(|error| error.to_string())?;
         }
-        if addressable {
+        if needs_mem {
             catalog
                 .insert(ram_class(Arc::clone(&ram)))
                 .map_err(|error| error.to_string())?;
         }
 
         let mut units = Vec::new();
+        for companion in companions {
+            units.push(ExpandedUnit {
+                id: companion.id.clone(),
+                kind: companion.class.kind.clone(),
+                backend: BackendKind::default(),
+                timing: TimingKind::default(),
+                fidelity: None,
+                config: companion.config.clone(),
+                execution: None,
+                depends_on: Vec::new(),
+            });
+        }
         let mut dut_ids = Vec::new();
         let mut mem_bases = BTreeMap::new();
         for index in 0..instances {
@@ -364,7 +404,7 @@ impl TestPlatform {
                 execution: None,
                 depends_on: Vec::new(),
             });
-            if irq_source {
+            if needs_irq {
                 units.push(ExpandedUnit {
                     id: format!("irq{index}"),
                     kind: "conformance-irq-sink".to_string(),
@@ -379,7 +419,7 @@ impl TestPlatform {
             mem_bases.insert(unit_id.clone(), DUT_BASE + index as u64 * 0x0100_0000);
             dut_ids.push(unit_id);
         }
-        if addressable {
+        if needs_mem {
             units.push(ExpandedUnit {
                 id: "ram0".to_string(),
                 kind: "conformance-ram".to_string(),
@@ -393,15 +433,17 @@ impl TestPlatform {
         }
 
         let mut buses = Vec::new();
-        if addressable {
+        if needs_mem {
             let mut targets = Vec::new();
-            for (id, base) in &mem_bases {
-                targets.push(MemTargetDesc {
-                    unit: id.as_str().to_string(),
-                    base: *base,
-                    size: None,
-                    visible_to: None,
-                });
+            if addressable {
+                for (id, base) in &mem_bases {
+                    targets.push(MemTargetDesc {
+                        unit: id.as_str().to_string(),
+                        base: *base,
+                        size: None,
+                        visible_to: None,
+                    });
+                }
             }
             targets.push(MemTargetDesc {
                 unit: "ram0".to_string(),
@@ -422,12 +464,14 @@ impl TestPlatform {
                 targets,
             });
         }
-        if irq_source {
+        if needs_irq {
             let connections = (0..instances)
                 .map(|index| IrqConnectionDesc {
                     from: format!("dev{index}"),
                     to: format!("irq{index}"),
-                    port: None,
+                    // Capability-less PCI functions ask for the named "irq"
+                    // line; IRQ_SOURCE classes keep the first-port fallback.
+                    port: (!irq_source).then(|| "irq".to_string()),
                     irq: Some(index as u32 + 1),
                 })
                 .collect();
@@ -435,6 +479,29 @@ impl TestPlatform {
                 id: "irq-bus".to_string(),
                 connections,
             });
+        }
+
+        let mut boundaries = Vec::new();
+        if class.behavior.translation_domain {
+            let side = || BoundarySideDesc {
+                domain: "root".to_string(),
+                view: None,
+                bus: None,
+                window_base: 0,
+                window_size: 0,
+                irq: None,
+                irq_sink: None,
+            };
+            for index in 0..instances {
+                let id = format!("dev{index}");
+                boundaries.push(BoundaryDesc {
+                    id: id.clone(),
+                    kind: BoundaryKind::TranslationDomain,
+                    sides: vec![side(), side()],
+                    translation: Some(TranslationDomainDesc::default()),
+                    ..BoundaryDesc::default()
+                });
+            }
         }
 
         let manifest = ExpandedManifest {
@@ -454,7 +521,7 @@ impl TestPlatform {
                 shared_devices: None,
                 clock: None,
             }],
-            boundaries: Vec::new(),
+            boundaries,
             power_grants: Vec::new(),
             profile: None,
             slots: Vec::new(),
@@ -473,7 +540,7 @@ impl TestPlatform {
             mem_bases,
             clock,
             irq: irq_source.then_some(irq),
-            ram: addressable.then_some(ram),
+            ram: needs_mem.then_some(ram),
             trace,
             canonical,
         })
