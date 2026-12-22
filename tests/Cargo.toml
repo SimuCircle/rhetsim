@@ -162,6 +162,14 @@ name = "components-accel-ai2d-functional"
 path = "components/accel-ai2d/functional.rs"
 
 [[test]]
+name = "components-accel-dpu-conformance"
+path = "components/accel-dpu/conformance.rs"
+
+[[test]]
+name = "components-accel-gpgpu-conformance"
+path = "components/accel-gpgpu/conformance.rs"
+
+[[test]]
 name = "components-bus-pci-conformance"
 path = "components/bus-pci/conformance.rs"
 

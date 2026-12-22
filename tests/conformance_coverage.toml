@@ -16,6 +16,14 @@ kind = "rhetsim-bus-pci"
 suite = "components/bus-pci/conformance.rs"
 
 [[covered]]
+kind = "rhetsim-dpu-sapphire"
+suite = "components/accel-dpu/conformance.rs"
+
+[[covered]]
+kind = "rhetsim-gpgpu-hetero"
+suite = "components/accel-gpgpu/conformance.rs"
+
+[[covered]]
 kind = "rhetsim-cpu-arm"
 suite = "components/cpu-arm/conformance.rs"
 
@@ -100,28 +108,20 @@ kind = "rhetsim-cpu-x86"
 reason = "baseline waiver: x86 KVM boot/CLI integration tests cover behavior; Conformance suite pending"
 
 [[waived]]
-kind = "rhetsim-dpu-sapphire"
-reason = "priority follow-up: covered by DPU integration/hotplug tests; Conformance suite pending"
-
-[[waived]]
 kind = "rhetsim-dpu-sapphire-doorbell"
-reason = "priority follow-up: covered by DPU integration/hotplug tests; Conformance suite pending"
+reason = "priority follow-up: composite child unit requiring a live DpuBridge; exercised through dpu-sapphire composite conformance and dpu_child runtime tests"
 
 [[waived]]
 kind = "rhetsim-dpu-sapphire-hostwin"
-reason = "priority follow-up: covered by DPU integration/hotplug tests; Conformance suite pending"
+reason = "priority follow-up: composite child unit requiring a live DpuBridge; exercised through dpu-sapphire composite conformance and dpu_child runtime tests"
 
 [[waived]]
 kind = "rhetsim-dpu-sapphire-service"
-reason = "priority follow-up: covered by DPU integration/hotplug tests; Conformance suite pending"
+reason = "priority follow-up: composite child unit requiring a live DpuBridge; exercised through dpu-sapphire composite conformance and dpu_child runtime tests"
 
 [[waived]]
 kind = "rhetsim-dpu-sapphire-soc"
-reason = "priority follow-up: covered by DPU integration/hotplug tests; Conformance suite pending"
-
-[[waived]]
-kind = "rhetsim-gpgpu-hetero"
-reason = "priority follow-up: covered by GPGPU functional/model tests; Conformance suite pending"
+reason = "priority follow-up: composite child unit requiring a live DpuBridge; exercised through dpu-sapphire composite conformance and dpu_child runtime tests"
 
 [[waived]]
 kind = "rhetsim-io-gpio-k230"
