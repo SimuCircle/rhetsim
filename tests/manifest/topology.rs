@@ -535,9 +535,7 @@ fn aarch64_is_canonical_and_quick_platforms_are_table_driven() {
         .collect();
     assert_eq!(quick, vec!["riscv-virt", "canmv-k230", "visionfive2"]);
     assert_eq!(
-        rhetsim_manifest::find_quick_platform("virt")
-            .map(|quick| quick.platform)
-            .as_deref(),
+        rhetsim_manifest::find_quick_platform("virt").map(|quick| quick.platform),
         Some("riscv-virt")
     );
     for quick in rhetsim_manifest::quick_platforms() {
