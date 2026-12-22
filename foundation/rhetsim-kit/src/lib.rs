@@ -21,6 +21,7 @@ pub mod dma_port;
 pub mod execution;
 pub mod irq;
 pub mod power;
+pub mod profile;
 pub mod registry;
 pub mod regs;
 pub mod scope;
@@ -37,7 +38,7 @@ pub use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit
 /// nested path.
 pub use rhetsim_core::{
     backend, boot, bus, checker, diag, error, function_reset, host, iommu, mem, memory_model,
-    metrics, pio, profile, security, service, sync, time, unit, wake,
+    metrics, pio, security, service, sync, time, unit, wake,
 };
 
 pub use behavior::{
@@ -155,5 +156,15 @@ macro_rules! register_model_provider {
         #[$crate::linkme::distributed_slice($crate::catalog::MODEL_PROVIDERS)]
         #[linkme(crate = $crate::linkme)]
         static $name: $crate::catalog::ModelProviderFactory = $factory;
+    };
+}
+
+/// Register a profile-level composite report composer.
+#[macro_export]
+macro_rules! register_profile_composer {
+    ($factory:path, $name:ident) => {
+        #[$crate::linkme::distributed_slice($crate::profile::PROFILE_COMPOSERS)]
+        #[linkme(crate = $crate::linkme)]
+        static $name: $crate::profile::ProfileComposerFactory = $factory;
     };
 }

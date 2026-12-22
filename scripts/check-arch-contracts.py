@@ -314,10 +314,14 @@ def text_violations(src: Path):
 # control or realizer, not in the CLI.
 ENTRY_CLI_SOURCE_LINE_BUDGET = 13126
 ENTRY_CLI_BOOT_LINE_BUDGET = 3773
+# Ratchets for platform extension seams: machine topology/preset data lives in
+# rhetsim-manifest, and profile composition stays thin glue.
+CONTROL_PRESETS_LINE_BUDGET = 866
+BUILTIN_PROFILE_LINE_BUDGET = 111
 
 
 def source_budget_violations(src: Path):
-    """Ratchet: the CLI entry stays thin (production lines, tests excluded)."""
+    """Ratchet: platform extension seams stay thin (production lines, tests excluded)."""
     total = 0
     boot = 0
     for path, rel in iter_sources(src, "entry/rhetsim-cli/src"):
@@ -344,6 +348,41 @@ def source_budget_violations(src: Path):
                 f"(budget {ENTRY_CLI_BOOT_LINE_BUDGET}); move logic to control/realizer",
             )
         )
+    for rel, budget, hint in (
+        (
+            "simulator/rhetsim-control/src/builtin_presets.rs",
+            CONTROL_PRESETS_LINE_BUDGET,
+            "move machine topology/option data to rhetsim-manifest or a provider",
+        ),
+        (
+            "entry/rhetsim-builtin/src/profile.rs",
+            BUILTIN_PROFILE_LINE_BUDGET,
+            "move profile composition/report logic into the owning component",
+        ),
+    ):
+        path = src / rel
+        if not path.is_file():
+            continue
+        text = strip_tests(path.read_text(encoding="utf-8"))
+        lines = len(text.splitlines())
+        if lines > budget:
+            violations.append(
+                (
+                    "SIZE-002",
+                    rel,
+                    f"{rel} production lines grew to {lines} (budget {budget}); {hint}",
+                )
+            )
+        if rel.endswith("builtin_presets.rs") and (
+            "include_str!" in text or "include_bytes!" in text
+        ):
+            violations.append(
+                (
+                    "SIZE-002",
+                    rel,
+                    "embedded machine layer data belongs in rhetsim-manifest::embedded_platforms, not control code",
+                )
+            )
     return violations
 
 
@@ -419,7 +458,9 @@ def self_test() -> int:
             "foundation/rhetsim-kit/src",
             "foundation/rhetsim-riscv-isa/src",
             "simulator/rhetsim-test/src",
+            "simulator/rhetsim-control/src",
             "entry/rhetsim-cli/src",
+            "entry/rhetsim-builtin/src",
         ]
         for rel in dirs:
             (tmp / rel).mkdir(parents=True, exist_ok=True)
@@ -514,6 +555,14 @@ def self_test() -> int:
             "pub fn filler() {}\n" * (ENTRY_CLI_BOOT_LINE_BUDGET + 1),
             encoding="utf-8",
         )
+        (tmp / "simulator/rhetsim-control/src/builtin_presets.rs").write_text(
+            "pub fn filler() {}\n" * (CONTROL_PRESETS_LINE_BUDGET + 1),
+            encoding="utf-8",
+        )
+        (tmp / "entry/rhetsim-builtin/src/profile.rs").write_text(
+            "pub fn filler() {}\n" * (BUILTIN_PROFILE_LINE_BUDGET + 1),
+            encoding="utf-8",
+        )
         (tmp / "foundation/rhetsim-arm-intc-api").mkdir(parents=True, exist_ok=True)
         (tmp / "foundation/rhetsim-kit/Cargo.toml").write_text(
             '[package]\nname = "rhetsim-kit"\nversion = "0.1.0"\nedition = "2021"\n'
@@ -534,6 +583,7 @@ def self_test() -> int:
             "UNIT-001",
             "UNIT-002",
             "SIZE-001",
+            "SIZE-002",
         ]
         missing = [rule for rule in expected if rule not in joined]
         if missing:

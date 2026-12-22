@@ -5,12 +5,19 @@
 //! lives in `rhetsim-core::profile`; this crate owns the built-in K230
 //! AI2D -> KPU pipeline composition because it links both performance models.
 
-use rhetsim_core::profile::{CompositeReportRequest, ProfileComposer};
+use rhetsim_core::profile::CompositeReportRequest;
+use rhetsim_kit::profile::ProfileComposer;
 use std::any::Any;
 use std::path::Path;
 
 /// Composes the K230 AI2D -> KPU pipeline report.
 pub struct PipelineComposer;
+
+fn pipeline_composer() -> &'static dyn ProfileComposer {
+    &PipelineComposer
+}
+
+rhetsim_kit::register_profile_composer!(pipeline_composer, PIPELINE_COMPOSER_REGISTRATION);
 
 fn downcast<T: 'static>(value: Option<&Box<dyn Any + Send + Sync>>) -> Option<&T> {
     value.and_then(|value| value.downcast_ref::<T>())
@@ -93,7 +100,12 @@ impl ProfileComposer for PipelineComposer {
     }
 }
 
-/// Profile-level report composers contributed by the built-in components.
+/// Profile-level report composers contributed by linked components.
 pub fn profile_composers() -> Vec<&'static dyn ProfileComposer> {
-    vec![&PipelineComposer]
+    let mut composers: Vec<_> = rhetsim_kit::profile::PROFILE_COMPOSERS
+        .iter()
+        .map(|factory| factory())
+        .collect();
+    composers.sort_by_key(|composer| composer.profile_key());
+    composers
 }

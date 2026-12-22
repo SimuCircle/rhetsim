@@ -68,6 +68,17 @@ fn ai2d_snapshot() -> rhetsim_ai2d_k230_perf::PerfSnapshot {
 }
 
 #[test]
+fn profile_composers_are_self_registered() {
+    let composers = profile_composers();
+    assert!(
+        composers
+            .iter()
+            .any(|composer| composer.profile_key() == "pipeline"),
+        "pipeline composer was not discovered through the registration slice"
+    );
+}
+
+#[test]
 fn pipeline_composer_writes_report_and_summary() {
     let dir = temp_dir();
     let stages = [
