@@ -1,0 +1,62 @@
+# Declarative quick-mode preset data.
+#
+# Quick providers identify units by role instead of embedding component kind
+# literals in control code, and x86 quick devices are synthesized from the
+# templates below.
+
+[roles]
+riscv_cpu = "rhetsim-cpu-riscv"
+riscv_dram = "rhetsim-mem-dram"
+riscv_intc = "rhetsim-intc-plic"
+riscv_virtio_blk_mmio = "rhetsim-io-virtio-blk"
+x86_cpu = "rhetsim-cpu-x86"
+x86_service = "rhetsim-x86-kvm-service"
+
+[flat_boot]
+mode = "real16"
+load_addr = 0x1000
+stack = 0x8000
+
+[[x86_device]]
+key = "virtio-blk"
+id = "virtio-blk"
+kind = "rhetsim-io-virtio-blk-pci"
+pci = true
+iommu = false
+repeatable = true
+config = { backend = "file" }
+
+[[x86_device]]
+key = "virtio-iommu"
+id = "virtio-iommu0"
+kind = "rhetsim-io-virtio-iommu-pci"
+pci = true
+iommu = false
+
+[[x86_device]]
+key = "virtio-console"
+id = "virtio-console0"
+kind = "rhetsim-io-virtio-console-pci"
+pci = true
+iommu = true
+
+[[x86_device]]
+key = "virtio-rng"
+id = "virtio-rng0"
+kind = "rhetsim-io-virtio-rng-pci"
+pci = true
+iommu = true
+
+[[x86_device]]
+key = "virtio-net"
+id = "virtio-net0"
+kind = "rhetsim-io-virtio-net-pci"
+pci = true
+iommu = true
+
+[[x86_device]]
+key = "dpu"
+id = "dpu"
+kind = "rhetsim-dpu-sapphire"
+pci = false
+iommu = false

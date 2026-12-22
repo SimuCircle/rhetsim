@@ -550,6 +550,27 @@ fn aarch64_is_canonical_and_quick_platforms_are_table_driven() {
 }
 
 #[test]
+fn quick_presets_are_declarative_data() {
+    let presets = rhetsim_manifest::quick_presets::quick_presets();
+    assert_eq!(presets.roles.riscv_cpu, "rhetsim-cpu-riscv");
+    assert_eq!(presets.roles.x86_cpu, "rhetsim-cpu-x86");
+    assert_eq!(presets.flat_boot.mode, "real16");
+    for key in [
+        "virtio-blk",
+        "virtio-iommu",
+        "virtio-console",
+        "virtio-rng",
+        "virtio-net",
+        "dpu",
+    ] {
+        assert!(presets.device(key).is_some(), "missing device {key}");
+    }
+    let blk = presets.device("virtio-blk").expect("virtio-blk template");
+    assert!(blk.pci && blk.repeatable);
+    assert_eq!(blk.config.get("backend").map(String::as_str), Some("file"));
+}
+
+#[test]
 fn arch_only_machine_selects_embedded_default_platform() {
     for (arch, expected_cpu_kind, expected_cpus) in [
         ("riscv64", "rhetsim-cpu-riscv", 2),

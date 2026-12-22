@@ -3,7 +3,7 @@ pub(crate) mod diagnostics;
 pub mod pipeline;
 
 pub use composite::expand_composites;
-pub use data::{expanded, layers, manifest, profile, view};
+pub use data::{expanded, layers, manifest, profile, quick_presets, view};
 pub use expanded::{
     BoundaryDesc, BoundaryOwner, BoundarySideDesc, BoundarySync, ChipletDesc, ChipletLinkDesc,
     CxlDesc, CxlHdmDesc, DmaPortDesc, DomainClockDesc, DomainDesc, DomainPlan, DomainTemplateDesc,

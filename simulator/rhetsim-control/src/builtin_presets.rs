@@ -12,6 +12,7 @@ use rhetsim_manifest::layers::load_layered_from_strs;
 use rhetsim_manifest::manifest::{
     BootRoute, BusDesc, IrqConnectionDesc, Manifest, MemTargetDesc, MemoryDesc, UnitDesc,
 };
+use rhetsim_manifest::quick_presets::quick_presets;
 use rhetsim_manifest::{
     find_platform, find_quick_platform, quick_platforms, EmbeddedPlatform, EmbeddedQuickPlatform,
 };
@@ -229,9 +230,6 @@ pub fn canonical_name(machine: &str) -> Result<&'static str, String> {
     Ok(provider_for(machine)?.0.name)
 }
 
-/// CPU kind used by the built-in RISC-V quick machine presets.
-const RISCV_CPU_KIND: &str = "rhetsim-cpu-riscv";
-
 /// Public RISC-V profile names known to the quick presets. Component class
 /// validation remains the authority for profile semantics and features.
 const RISCV_PROFILE_NAMES: &[&str] = &["virt", "u74", "c908", "c908v"];
@@ -296,12 +294,13 @@ fn apply_riscv_overrides(
         .map(normalize_cpu_profile)
         .transpose()?;
 
+    let roles = &quick_presets().roles;
     if let Some(memory) = overrides.memory {
         if memory == 0 {
             return Err("memory size must be greater than zero".to_string());
         }
         for unit in manifest.units.iter_mut() {
-            if unit.kind != "rhetsim-mem-dram" {
+            if unit.kind != roles.riscv_dram.as_str() {
                 continue;
             }
             let config = config_object(unit);
@@ -322,7 +321,7 @@ fn apply_riscv_overrides(
         .units
         .iter()
         .enumerate()
-        .filter(|(_, unit)| unit.kind == RISCV_CPU_KIND)
+        .filter(|(_, unit)| unit.kind == roles.riscv_cpu.as_str())
         .map(|(index, _)| index)
         .collect();
     if cpu_indices.is_empty() {
@@ -353,7 +352,7 @@ fn apply_riscv_overrides(
         let mut used_ids: BTreeSet<String> = manifest
             .units
             .iter()
-            .filter(|unit| unit.kind != RISCV_CPU_KIND)
+            .filter(|unit| unit.kind != roles.riscv_cpu.as_str())
             .map(|unit| unit.id.clone())
             .collect();
         while new_cpus.len() < target_count {
@@ -406,7 +405,7 @@ fn apply_riscv_overrides(
             }
         }
         for unit in manifest.units.iter_mut() {
-            if unit.kind == RISCV_CPU_KIND {
+            if unit.kind == roles.riscv_cpu.as_str() {
                 continue;
             }
             if let Some(config) = unit.config.as_object_mut() {
@@ -439,6 +438,7 @@ fn add_virtio_blk(manifest: &mut Manifest, disks: &[std::path::PathBuf]) -> Resu
     if disks.is_empty() {
         return Ok(());
     }
+    let roles = &quick_presets().roles;
     let mut ranges: Vec<(u64, u64)> = manifest
         .buses
         .iter()
@@ -476,7 +476,7 @@ fn add_virtio_blk(manifest: &mut Manifest, disks: &[std::path::PathBuf]) -> Resu
             manifest
                 .units
                 .iter()
-                .find(|unit| unit.kind == "rhetsim-intc-plic")
+                .find(|unit| unit.kind == roles.riscv_intc.as_str())
                 .map(|unit| unit.id.clone())
         })
         .ok_or_else(|| "no interrupt controller in machine manifest".to_string())?;
@@ -515,7 +515,7 @@ fn add_virtio_blk(manifest: &mut Manifest, disks: &[std::path::PathBuf]) -> Resu
         };
         new_units.push(unit(
             &id,
-            "rhetsim-io-virtio-blk",
+            &roles.riscv_virtio_blk_mmio,
             json!({
                 "backend": "file",
                 "path": disk.to_string_lossy().into_owned(),
@@ -583,6 +583,8 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
     }
 
     let platform = x86_platform();
+    let presets = quick_presets();
+    let roles = &presets.roles;
     let mut manifest = load_layered_from_strs(
         platform.machine,
         platform.board,
@@ -616,10 +618,11 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
         manifest.boot.kernel = Some(path_text(payload));
     }
     if !bzimage {
-        let mode = x86.mode.clone().unwrap_or_else(|| "real16".to_string());
-        let load_addr = x86.load_addr.unwrap_or(0x1000);
-        let entry = x86.entry.unwrap_or(load_addr);
-        let stack = x86.stack.unwrap_or(0x8000);
+        let flat = &presets.flat_boot;
+        let mode = x86.mode.clone().unwrap_or_else(|| flat.mode.clone());
+        let load_addr = x86.load_addr.unwrap_or(flat.load_addr);
+        let entry = x86.entry.or(flat.entry).unwrap_or(load_addr);
+        let stack = x86.stack.unwrap_or(flat.stack);
         manifest.boot.mode = Some(mode);
         manifest.boot.load_addr = Some(load_addr);
         manifest.boot.entry = Some(entry);
@@ -639,7 +642,7 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
     if let Some(service) = manifest
         .units
         .iter_mut()
-        .find(|unit| unit.kind == "rhetsim-x86-kvm-service")
+        .find(|unit| unit.kind == roles.x86_service.as_str())
     {
         let config = config_object(service);
         config.insert("irqchip".to_string(), json!(kernel_irqchip));
@@ -648,7 +651,7 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
     let host_id = manifest
         .units
         .iter()
-        .find(|unit| unit.kind == "rhetsim-cpu-x86")
+        .find(|unit| unit.kind == roles.x86_cpu.as_str())
         .map(|unit| unit.id.clone())
         .ok_or_else(|| "x86-kvm reference machine has no x86 CPU unit".to_string())?;
     {
@@ -696,25 +699,23 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
     let dpu_inner = x86.riscv_soc_virtio_inner || dpu_vdpa;
     let dpu_blk = x86.riscv_soc_virtio_blk || dpu_inner;
     let dpu_iommu = x86.riscv_soc_iommu || dpu_vdpa;
+    let iommu_template = presets.require_device("virtio-iommu");
     let iommu_id = if x86.virtio_iommu || dpu_iommu {
-        Some("virtio-iommu0".to_string())
+        Some(iommu_template.id.clone())
     } else {
         None
     };
     let mut connections: Vec<IrqConnectionDesc> = Vec::new();
     let mut next_gsi = u32::from(rhetsim_pci::ROOT_PORT_GSI_BASE);
+    let blk_template = presets.require_device("virtio-blk");
     for (index, path) in disks.iter().enumerate() {
         add_x86_pci_unit(
             &mut manifest,
             &mut connections,
             &mut next_gsi,
-            format!("virtio-blk{index}"),
-            "rhetsim-io-virtio-blk-pci",
-            x86_pci_config(
-                &host_id,
-                None,
-                &[("backend", json!("file")), ("path", json!(path_text(path)))],
-            ),
+            format!("{}{index}", blk_template.id),
+            &blk_template.kind,
+            blk_template.config_with(&host_id, None, &[("path", json!(path_text(path)))]),
         );
     }
     if let Some(iommu_id) = &iommu_id {
@@ -723,8 +724,8 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
             &mut connections,
             &mut next_gsi,
             iommu_id.clone(),
-            "rhetsim-io-virtio-iommu-pci",
-            x86_pci_config(&host_id, None, &[]),
+            &iommu_template.kind,
+            iommu_template.config_with(&host_id, None, &[]),
         );
     }
     let binding_iommu = if x86.virtio_iommu {
@@ -733,34 +734,37 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
         None
     };
     if x86.virtio_console {
+        let template = presets.require_device("virtio-console");
         add_x86_pci_unit(
             &mut manifest,
             &mut connections,
             &mut next_gsi,
-            "virtio-console0".to_string(),
-            "rhetsim-io-virtio-console-pci",
-            x86_pci_config(&host_id, binding_iommu, &[]),
+            template.id.clone(),
+            &template.kind,
+            template.config_with(&host_id, binding_iommu, &[]),
         );
     }
     if x86.virtio_rng {
+        let template = presets.require_device("virtio-rng");
         add_x86_pci_unit(
             &mut manifest,
             &mut connections,
             &mut next_gsi,
-            "virtio-rng0".to_string(),
-            "rhetsim-io-virtio-rng-pci",
-            x86_pci_config(&host_id, binding_iommu, &[]),
+            template.id.clone(),
+            &template.kind,
+            template.config_with(&host_id, binding_iommu, &[]),
         );
     }
     if x86.virtio_net {
         let backend = x86.net_backend.as_deref().unwrap_or("null");
+        let template = presets.require_device("virtio-net");
         add_x86_pci_unit(
             &mut manifest,
             &mut connections,
             &mut next_gsi,
-            "virtio-net0".to_string(),
-            "rhetsim-io-virtio-net-pci",
-            x86_pci_config(&host_id, binding_iommu, &[("backend", json!(backend))]),
+            template.id.clone(),
+            &template.kind,
+            template.config_with(&host_id, binding_iommu, &[("backend", json!(backend))]),
         );
     }
     if dpu_enabled {
@@ -792,10 +796,11 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
         if let Some(vf_net) = x86.riscv_soc_vf_net.as_deref() {
             entries.push(("vf_net", json!(vf_net)));
         }
+        let template = presets.require_device("dpu");
         manifest.units.push(unit(
-            "dpu",
-            "rhetsim-dpu-sapphire",
-            x86_pci_config(&host_id, None, &entries),
+            &template.id,
+            &template.kind,
+            template.config_with(&host_id, None, &entries),
         ));
     }
     if !connections.is_empty() {
@@ -805,22 +810,6 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
         });
     }
     Ok(manifest)
-}
-
-fn x86_pci_config(
-    host: &str,
-    iommu: Option<&str>,
-    extra: &[(&str, serde_json::Value)],
-) -> serde_json::Value {
-    let mut object = serde_json::Map::new();
-    object.insert("host".to_string(), json!(host));
-    if let Some(iommu) = iommu {
-        object.insert("iommu".to_string(), json!(iommu));
-    }
-    for (key, value) in extra {
-        object.insert((*key).to_string(), value.clone());
-    }
-    serde_json::Value::Object(object)
 }
 
 fn add_x86_pci_unit(
