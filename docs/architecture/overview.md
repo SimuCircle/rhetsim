@@ -65,6 +65,7 @@ platforms/      # 声明式平台数据（TOML）
 | 热插拔 H1/H2、slot 模型、ready gate | [`../design/hotplug.md`](../design/hotplug.md) |
 | Power / Clock / Reset | [`../design/power-clock-reset.md`](../design/power-clock-reset.md) |
 | Security / world / PMP | [`../design/security.md`](../design/security.md) |
+| CXL / coherency 数据面 | [`../design/cxl-coherency.md`](../design/cxl-coherency.md) |
 | x86 / KVM、ACPI、PCIe、DPU endpoint | [`../design/x86-kvm.md`](../design/x86-kvm.md) |
 | Monitor / Control Plane / Session | [`../design/control-plane.md`](../design/control-plane.md) |
 | CLI 人机接口 | [`../design/cli-ux.md`](../design/cli-ux.md) |

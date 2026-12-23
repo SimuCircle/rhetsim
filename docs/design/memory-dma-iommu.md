@@ -178,7 +178,8 @@ v1 functional fabric：
   event queue；
 - async DMA / in-flight tracking / completion IRQ；
 - QoS/NoC/仲裁/credit/backpressure；
-- cache coherence；
+- cache coherence：CXL/coherency 数据面规格见
+  [`docs/design/cxl-coherency.md`](cxl-coherency.md)；
 - Realm memory；
 - 更多地址空间/alias/内存区域属性表达；
 - DMA 硬件级 fault/error injection 与更细 checker 规则；
