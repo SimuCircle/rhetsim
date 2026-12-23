@@ -146,7 +146,7 @@ impl MemBus {
         // Off/Warn no longer let a violating access proceed.
         let checker = self.load_checker();
         let mapping = self.find_or_report_unmapped(addr, size, kind, initiator_id, &checker)?;
-        self.validate_mapping(
+        Self::validate_mapping(
             &mapping,
             addr,
             size,
@@ -192,7 +192,6 @@ impl MemBus {
     }
 
     fn validate_mapping(
-        &self,
         mapping: &MemMapping,
         addr: u64,
         size: MemAccessSize,
@@ -317,7 +316,7 @@ impl MemBus {
         validate_access_size(size)?;
         let checker = self.load_checker();
         let mapping = self.find_or_report_unmapped(addr, size, kind, initiator_id, &checker)?;
-        self.validate_mapping(
+        Self::validate_mapping(
             &mapping,
             addr,
             size,
