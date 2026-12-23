@@ -32,19 +32,76 @@ impl RiscvCpu {
     pub(crate) fn step_one_interp(&mut self) {
         let (arch, mut ops) = self.split_for_isa();
         let pc = arch.pc;
-        let fetch_pa = match ops.translate(arch, pc, mmu::AccessType::Fetch, 2) {
-            Ok(pa) => pa,
-            Err(fault) => {
-                let _ = arch.take_trap(fault.cause, fault.tval);
-                return;
+        let mode = arch.effective_priv(mmu::AccessType::Fetch);
+        // Fast path: fetch an aligned 32-bit word in one bus access when it
+        // stays inside the page and the translated physical address is aligned.
+        // Fall back to the two-halfword path on any failure so boundary and
+        // fault semantics stay identical.
+        let fast_word = if pc & 0xfff <= 0xffc {
+            match ops.translate(arch, pc, mmu::AccessType::Fetch, 4) {
+                Ok(pa) if pa & 0x3 == 0 => ops
+                    .phys_read_checked(arch, pa, 4)
+                    .ok()
+                    .map(|word| word as u32),
+                _ => None,
             }
+        } else {
+            None
         };
-
-        let half = match ops.phys_read_checked(arch, fetch_pa, 2) {
-            Ok(value) => value as u16,
-            Err(_) => {
-                let _ = arch.take_trap(1, pc);
-                return;
+        let (half, hi_opt) = if let Some(word) = fast_word {
+            let half = word as u16;
+            let hi = (word & 0x3 == 0x3).then_some((word >> 16) as u16);
+            (half, hi)
+        } else {
+            let fetch_pa = match ops.translate(arch, pc, mmu::AccessType::Fetch, 2) {
+                Ok(pa) => pa,
+                Err(fault) => {
+                    let _ = arch.take_trap(fault.cause, fault.tval);
+                    return;
+                }
+            };
+            let half = match ops.phys_read_checked(arch, fetch_pa, 2) {
+                Ok(value) => value as u16,
+                Err(_) => {
+                    let _ = arch.take_trap(1, pc);
+                    return;
+                }
+            };
+            if half & 0x3 != 0x3 {
+                (half, None)
+            } else {
+                // A 32-bit instruction crossing a page boundary needs its own
+                // translation for the second halfword; physical pages are not
+                // guaranteed to be contiguous.
+                let hi_pa = if pc & 0xfff == 0xffe {
+                    match ops.translate(arch, pc.wrapping_add(2), mmu::AccessType::Fetch, 2) {
+                        Ok(pa) => pa,
+                        Err(fault) => {
+                            let _ = arch.take_trap(fault.cause, fault.tval);
+                            return;
+                        }
+                    }
+                } else {
+                    let Some(hi_pa) = fetch_pa.checked_add(2) else {
+                        let _ = arch.take_trap(1, pc);
+                        return;
+                    };
+                    hi_pa
+                };
+                if !pmp::check(&arch.csr, mode, fetch_pa, 2, mmu::AccessType::Fetch)
+                    || !pmp::check(&arch.csr, mode, hi_pa, 2, mmu::AccessType::Fetch)
+                {
+                    let _ = arch.take_trap(1, pc);
+                    return;
+                }
+                let hi = match ops.phys_read_checked(arch, hi_pa, 2) {
+                    Ok(value) => value as u16,
+                    Err(_) => {
+                        let _ = arch.take_trap(1, pc);
+                        return;
+                    }
+                };
+                (half, Some(hi))
             }
         };
 
@@ -58,39 +115,8 @@ impl RiscvCpu {
             (half as u32, decode_compressed(half))
         } else {
             arch.insn_size = 4;
-            let mode = arch.effective_priv(mmu::AccessType::Fetch);
-            // A 32-bit instruction crossing a page boundary needs its own
-            // translation for the second halfword; physical pages are not
-            // guaranteed to be contiguous.
-            let hi_pa = if pc & 0xfff == 0xffe {
-                match ops.translate(arch, pc.wrapping_add(2), mmu::AccessType::Fetch, 2) {
-                    Ok(pa) => pa,
-                    Err(fault) => {
-                        let _ = arch.take_trap(fault.cause, fault.tval);
-                        return;
-                    }
-                }
-            } else {
-                let Some(hi_pa) = fetch_pa.checked_add(2) else {
-                    let _ = arch.take_trap(1, pc);
-                    return;
-                };
-                hi_pa
-            };
-            if !pmp::check(&arch.csr, mode, fetch_pa, 2, mmu::AccessType::Fetch)
-                || !pmp::check(&arch.csr, mode, hi_pa, 2, mmu::AccessType::Fetch)
-            {
-                let _ = arch.take_trap(1, pc);
-                return;
-            }
-            let hi = match ops.phys_read_checked(arch, hi_pa, 2) {
-                Ok(value) => value as u32,
-                Err(_) => {
-                    let _ = arch.take_trap(1, pc);
-                    return;
-                }
-            };
-            let raw = (hi << 16) | half as u32;
+            let raw =
+                (u32::from(hi_opt.expect("32-bit instruction hi half")) << 16) | u32::from(half);
             (raw, decode(raw))
         };
 
