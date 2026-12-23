@@ -9,7 +9,7 @@ use crate::mem::{
 use crate::memory_model::{FenceKind, MemoryModel};
 use crate::security::{MemSecurity, SecurityWorld};
 use crate::sync::RwLockExt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// 地址映射重叠策略
@@ -53,6 +53,9 @@ pub struct MemBus {
     mappings: Vec<MemMapping>,
     /// Runtime-added mappings (hotplug slots and similar).
     dynamic_mappings: RwLock<Vec<MemMapping>>,
+    /// Number of dynamic mappings; lets the per-access lookup skip the lock
+    /// when no runtime mapping exists.
+    dynamic_count: AtomicUsize,
     /// 地址重叠策略：Strict 拒绝重叠，Shadow 允许后注册映射遮蔽前者。
     overlap_policy: OverlapPolicy,
     checker: RwLock<Option<Arc<dyn Checker>>>,
@@ -72,6 +75,7 @@ impl MemBus {
             id: id.into(),
             mappings: Vec::new(),
             dynamic_mappings: RwLock::new(Vec::new()),
+            dynamic_count: AtomicUsize::new(0),
             overlap_policy,
             checker: RwLock::new(None),
             checker_enabled: AtomicBool::new(false),
@@ -128,15 +132,6 @@ impl MemBus {
         self.check_access_inner(addr, size, kind, false, initiator_id)
     }
 
-    fn check_atomic_access(
-        &self,
-        addr: u64,
-        size: MemAccessSize,
-        initiator_id: u32,
-    ) -> RhetResult<()> {
-        self.check_access_inner(addr, size, MemAccessKind::Write, true, initiator_id)
-    }
-
     fn check_access_inner(
         &self,
         addr: u64,
@@ -149,16 +144,39 @@ impl MemBus {
         // The checker records violations; its Fail mode can still abort the
         // access. Enforcement below is independent of the checker mode, so
         // Off/Warn no longer let a violating access proceed.
-        let checker = if self.checker_enabled.load(Ordering::Acquire) {
+        let checker = self.load_checker();
+        let mapping = self.find_or_report_unmapped(addr, size, kind, initiator_id, &checker)?;
+        self.validate_mapping(
+            &mapping,
+            addr,
+            size,
+            kind,
+            require_read,
+            initiator_id,
+            &checker,
+        )
+    }
+
+    fn load_checker(&self) -> Option<Arc<dyn Checker>> {
+        if self.checker_enabled.load(Ordering::Acquire) {
             self.checker()
         } else {
             None
-        };
+        }
+    }
 
-        let mapping = match self.find(addr, initiator_id) {
-            Ok(mapping) => mapping,
+    fn find_or_report_unmapped(
+        &self,
+        addr: u64,
+        size: MemAccessSize,
+        kind: MemAccessKind,
+        initiator_id: u32,
+        checker: &Option<Arc<dyn Checker>>,
+    ) -> RhetResult<MemMapping> {
+        match self.find(addr, initiator_id) {
+            Ok(mapping) => Ok(mapping),
             Err(_) => {
-                if let Some(checker) = &checker {
+                if let Some(checker) = checker {
                     checker.report(Violation {
                         rule: "unmapped",
                         addr,
@@ -168,13 +186,24 @@ impl MemBus {
                         detail: format!("no mapping covers {addr:#x}"),
                     })?;
                 }
-                return Err(RhetError::AddressNotMapped(addr));
+                Err(RhetError::AddressNotMapped(addr))
             }
-        };
+        }
+    }
 
+    fn validate_mapping(
+        &self,
+        mapping: &MemMapping,
+        addr: u64,
+        size: MemAccessSize,
+        kind: MemAccessKind,
+        require_read: bool,
+        initiator_id: u32,
+        checker: &Option<Arc<dyn Checker>>,
+    ) -> RhetResult<()> {
         let width = size as u64;
         if !addr.is_multiple_of(width) {
-            if let Some(checker) = &checker {
+            if let Some(checker) = checker {
                 checker.report(Violation {
                     rule: "misaligned",
                     addr,
@@ -194,7 +223,7 @@ impl MemBus {
             .ok_or(RhetError::AddressNotMapped(addr))?;
         let end = offset.checked_add(width);
         if end.is_none_or(|end| end > mapping.size) {
-            if let Some(checker) = &checker {
+            if let Some(checker) = checker {
                 checker.report(Violation {
                     rule: "out_of_bounds",
                     addr,
@@ -213,7 +242,7 @@ impl MemBus {
         }
 
         if require_read && !mapping.attrs.readable {
-            if let Some(checker) = &checker {
+            if let Some(checker) = checker {
                 checker.report(Violation {
                     rule: "unreadable",
                     addr,
@@ -228,7 +257,7 @@ impl MemBus {
             )));
         }
         if kind == MemAccessKind::Write && !mapping.attrs.writable {
-            if let Some(checker) = &checker {
+            if let Some(checker) = checker {
                 checker.report(Violation {
                     rule: "read_only",
                     addr,
@@ -242,7 +271,7 @@ impl MemBus {
                 "write to read-only mapping at {addr:#x}"
             )));
         } else if kind == MemAccessKind::Read && !mapping.attrs.readable {
-            if let Some(checker) = &checker {
+            if let Some(checker) = checker {
                 checker.report(Violation {
                     rule: "unreadable",
                     addr,
@@ -258,6 +287,47 @@ impl MemBus {
         }
 
         Ok(())
+    }
+
+    fn check_mapping_security(mapping: &MemMapping, world: SecurityWorld) -> RhetResult<()> {
+        let allowed = match mapping.attrs.security {
+            MemSecurity::NonSecure => true,
+            MemSecurity::Secure => matches!(world, SecurityWorld::Secure | SecurityWorld::Root),
+            MemSecurity::Realm => matches!(world, SecurityWorld::Realm | SecurityWorld::Root),
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(RhetError::SecurityViolation(
+                format!("{world:?}"),
+                format!("{:?}", mapping.attrs.security),
+            ))
+        }
+    }
+
+    fn resolve_access(
+        &self,
+        addr: u64,
+        size: MemAccessSize,
+        kind: MemAccessKind,
+        require_read: bool,
+        initiator_id: u32,
+        world: SecurityWorld,
+    ) -> RhetResult<MemMapping> {
+        validate_access_size(size)?;
+        let checker = self.load_checker();
+        let mapping = self.find_or_report_unmapped(addr, size, kind, initiator_id, &checker)?;
+        self.validate_mapping(
+            &mapping,
+            addr,
+            size,
+            kind,
+            require_read,
+            initiator_id,
+            &checker,
+        )?;
+        Self::check_mapping_security(&mapping, world)?;
+        Ok(mapping)
     }
 
     /// 注册一个地址映射
@@ -346,14 +416,15 @@ impl MemBus {
             attrs,
             visible_to,
         });
+        self.dynamic_count.store(dynamic.len(), Ordering::Release);
         Ok(())
     }
 
     /// Remove a runtime-added mapping by base address.
     pub fn unmap_dynamic(&self, base: u64) -> RhetResult<()> {
-        self.dynamic_mappings
-            .write_or_recover()
-            .retain(|m| m.base != base);
+        let mut dynamic = self.dynamic_mappings.write_or_recover();
+        dynamic.retain(|m| m.base != base);
+        self.dynamic_count.store(dynamic.len(), Ordering::Release);
         Ok(())
     }
 
@@ -365,10 +436,11 @@ impl MemBus {
         initiator_id: u32,
         world: SecurityWorld,
     ) -> RhetResult<u64> {
-        self.check_access(addr, size, MemAccessKind::Read, initiator_id)?;
-        self.check_security(addr, initiator_id, world)?;
-        let m = self.find(addr, initiator_id)?;
-        m.target.read_from(addr - m.base, size, initiator_id)
+        let mapping =
+            self.resolve_access(addr, size, MemAccessKind::Read, false, initiator_id, world)?;
+        mapping
+            .target
+            .read_from(addr - mapping.base, size, initiator_id)
     }
 
     /// 以指定发起者身份写入地址
@@ -380,10 +452,11 @@ impl MemBus {
         initiator_id: u32,
         world: SecurityWorld,
     ) -> RhetResult<()> {
-        self.check_access(addr, size, MemAccessKind::Write, initiator_id)?;
-        self.check_security(addr, initiator_id, world)?;
-        let m = self.find(addr, initiator_id)?;
-        m.target.write_from(addr - m.base, size, val, initiator_id)
+        let mapping =
+            self.resolve_access(addr, size, MemAccessKind::Write, false, initiator_id, world)?;
+        mapping
+            .target
+            .write_from(addr - mapping.base, size, val, initiator_id)
     }
 
     /// Read a byte range as `initiator_id` in `world`, splitting at mapping
@@ -504,10 +577,9 @@ impl MemBus {
         initiator_id: u32,
         world: SecurityWorld,
     ) -> RhetResult<u64> {
-        self.check_access(addr, size, MemAccessKind::Read, initiator_id)?;
-        self.check_security(addr, initiator_id, world)?;
-        let m = self.find(addr, initiator_id)?;
-        m.target.atomic_load(addr - m.base, size)
+        let mapping =
+            self.resolve_access(addr, size, MemAccessKind::Read, false, initiator_id, world)?;
+        mapping.target.atomic_load(addr - mapping.base, size)
     }
 
     /// 以指定发起者身份执行原子读-改-写
@@ -520,10 +592,11 @@ impl MemBus {
         initiator_id: u32,
         world: SecurityWorld,
     ) -> RhetResult<u64> {
-        self.check_atomic_access(addr, size, initiator_id)?;
-        self.check_security(addr, initiator_id, world)?;
-        let m = self.find(addr, initiator_id)?;
-        m.target.atomic_rmw(addr - m.base, size, op, src)
+        let mapping =
+            self.resolve_access(addr, size, MemAccessKind::Write, true, initiator_id, world)?;
+        mapping
+            .target
+            .atomic_rmw(addr - mapping.base, size, op, src)
     }
 
     /// 以指定发起者身份执行原子比较交换
@@ -536,10 +609,11 @@ impl MemBus {
         initiator_id: u32,
         world: SecurityWorld,
     ) -> RhetResult<u64> {
-        self.check_atomic_access(addr, size, initiator_id)?;
-        self.check_security(addr, initiator_id, world)?;
-        let m = self.find(addr, initiator_id)?;
-        m.target.atomic_cas(addr - m.base, size, expected, new)
+        let mapping =
+            self.resolve_access(addr, size, MemAccessKind::Write, true, initiator_id, world)?;
+        mapping
+            .target
+            .atomic_cas(addr - mapping.base, size, expected, new)
     }
 
     /// Copy this bus's static mappings into `dest` as shared-device views.
@@ -588,7 +662,7 @@ impl MemBus {
                     None => true,
                 }
         };
-        {
+        if self.dynamic_count.load(Ordering::Acquire) != 0 {
             let dynamic = self.dynamic_mappings.read_or_recover();
             if let Some(mapping) = dynamic.iter().rev().find(matches) {
                 return Ok(mapping.clone());
@@ -613,18 +687,6 @@ impl MemBus {
         world: SecurityWorld,
     ) -> RhetResult<()> {
         let mapping = self.find(addr, initiator_id)?;
-        let allowed = match mapping.attrs.security {
-            MemSecurity::NonSecure => true,
-            MemSecurity::Secure => matches!(world, SecurityWorld::Secure | SecurityWorld::Root),
-            MemSecurity::Realm => matches!(world, SecurityWorld::Realm | SecurityWorld::Root),
-        };
-        if allowed {
-            Ok(())
-        } else {
-            Err(RhetError::SecurityViolation(
-                format!("{world:?}"),
-                format!("{:?}", mapping.attrs.security),
-            ))
-        }
+        Self::check_mapping_security(&mapping, world)
     }
 }
