@@ -66,6 +66,7 @@ platforms/      # 声明式平台数据（TOML）
 | Power / Clock / Reset | [`../design/power-clock-reset.md`](../design/power-clock-reset.md) |
 | Security / world / PMP | [`../design/security.md`](../design/security.md) |
 | CXL / coherency 数据面 | [`../design/cxl-coherency.md`](../design/cxl-coherency.md) |
+| 外部模拟器适配器（ExternalDomain 进程传输） | [`../design/external-adapters.md`](../design/external-adapters.md) |
 | x86 / KVM、ACPI、PCIe、DPU endpoint | [`../design/x86-kvm.md`](../design/x86-kvm.md) |
 | Monitor / Control Plane / Session | [`../design/control-plane.md`](../design/control-plane.md) |
 | CLI 人机接口 | [`../design/cli-ux.md`](../design/cli-ux.md) |
