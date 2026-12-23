@@ -20,6 +20,7 @@ pub mod run_dir;
 pub mod scenario;
 pub mod session;
 mod slot_commands;
+pub mod stdin_raw;
 
 pub use checker::{
     cross_model_summary, cross_model_violations, CheckerBundle, CrossModelChecker,

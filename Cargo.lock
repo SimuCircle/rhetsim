@@ -643,6 +643,7 @@ dependencies = [
 name = "rhetsim-control"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rhetsim-core",
  "rhetsim-hotplug",
  "rhetsim-ip",

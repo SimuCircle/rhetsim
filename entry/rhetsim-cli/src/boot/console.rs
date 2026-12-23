@@ -2,6 +2,7 @@
 
 use crate::cli;
 use crate::cli::args::ParsedArgs;
+use rhetsim_control::stdin_raw::read_stdin_raw;
 use rhetsim_core::host::ConsoleIo;
 use rhetsim_core::sync::MutexExt;
 use std::io::{Read as IoRead, Write as IoWrite};
@@ -196,7 +197,6 @@ pub(crate) fn prepare_console(
         let slot_ref = stop_slot.clone();
         let stdin_stop_ref = Arc::clone(&stdin_stop);
         Some(std::thread::spawn(move || {
-            let mut stdin = std::io::stdin().lock();
             let mut buf = [0u8; 64];
             let mut ctrl_a = false;
             let push = |bytes: &[u8]| {
@@ -229,7 +229,7 @@ pub(crate) fn prepare_console(
                 if stdin_stop_ref.load(Ordering::Relaxed) {
                     break;
                 }
-                match stdin.read(&mut buf) {
+                match read_stdin_raw(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
                         for &b in &buf[..n] {

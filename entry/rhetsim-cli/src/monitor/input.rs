@@ -1,9 +1,9 @@
 //! Interactive stdin input mode and reader thread.
 
+use rhetsim_control::stdin_raw::read_stdin_raw;
 use rhetsim_core::host::ConsoleIo;
 use rhetsim_core::sync::MutexExt;
 use std::collections::VecDeque;
-use std::io::Read;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -39,7 +39,6 @@ pub(super) fn spawn_stdin(
     stdio: bool,
 ) -> Option<std::thread::JoinHandle<()>> {
     Some(std::thread::spawn(move || {
-        let mut stdin = std::io::stdin().lock();
         let mut buf = [0u8; 128];
         let mut ctrl_a = false;
         loop {
@@ -66,7 +65,7 @@ pub(super) fn spawn_stdin(
             if shared.lock_or_recover().stop {
                 break;
             }
-            match stdin.read(&mut buf) {
+            match read_stdin_raw(&mut buf) {
                 Ok(0) => {
                     let mut state = shared.lock_or_recover();
                     state.eof = true;
