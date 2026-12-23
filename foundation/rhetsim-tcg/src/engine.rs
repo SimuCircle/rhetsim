@@ -15,10 +15,10 @@ const FAST_TB_CACHE_SIZE: usize = 1 << 14;
 
 /// Default maximum number of translation-block cache entries before the
 /// engine drops all cached blocks and rebuilds its host JIT module.
-pub const MAX_TB_ENTRIES: usize = 8192;
+pub const MAX_TB_ENTRIES: usize = 32768;
 /// Default maximum number of finalized functions in one host JIT module.
 /// Reaching it also rebuilds the module so finalized code is reclaimed.
-pub const MAX_JIT_FUNCTIONS: usize = 2048;
+pub const MAX_JIT_FUNCTIONS: usize = 32768;
 
 #[derive(Clone, Copy)]
 struct FastTbEntry<K: Copy, B: Copy> {
@@ -238,6 +238,16 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
         self.backend.reset_module();
     }
 
+    /// Evict cold (not yet compiled) block entries so cold-code churn does
+    /// not discard hot compiled translations or rebuild the JIT module.
+    /// Returns true when at least one entry was removed.
+    fn evict_cold_entries(&mut self) -> bool {
+        let before = self.blocks.len();
+        self.blocks
+            .retain(|_, entry| matches!(entry, BlockEntry::Compiled(_)));
+        self.blocks.len() < before
+    }
+
     /// Run one translation block selected by `key`.
     ///
     /// Returns `false` when the block is still cold and the caller should run
@@ -315,8 +325,11 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
                 }
                 Lookup::InsertCold => {
                     if self.blocks.len() >= self.max_tb_entries {
-                        self.rebuild_module();
-                        return false;
+                        self.evict_cold_entries();
+                        if self.blocks.len() >= self.max_tb_entries {
+                            self.rebuild_module();
+                            return false;
+                        }
                     }
                     self.blocks.insert(key, BlockEntry::Cold(1));
                     self.tier_skips += 1;

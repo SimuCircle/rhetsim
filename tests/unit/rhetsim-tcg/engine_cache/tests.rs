@@ -128,8 +128,8 @@ fn dispatch(
 
 #[test]
 fn default_cache_limits_are_documented_constants() {
-    assert_eq!(MAX_TB_ENTRIES, 8192);
-    assert_eq!(MAX_JIT_FUNCTIONS, 2048);
+    assert_eq!(MAX_TB_ENTRIES, 32768);
+    assert_eq!(MAX_JIT_FUNCTIONS, 32768);
 }
 
 #[test]
@@ -211,11 +211,39 @@ fn cold_block_entries_are_bounded_too() {
     assert_eq!(engine.cached_blocks(), 2);
     assert_eq!(shared.resets.load(Ordering::Acquire), 0);
 
+    // Cold entries are evicted to make room instead of rebuilding the module.
     assert!(!dispatch(&mut engine, &mut state, 3));
-    assert_eq!(shared.resets.load(Ordering::Acquire), 1);
-    assert_eq!(engine.cached_blocks(), 0);
+    assert_eq!(shared.resets.load(Ordering::Acquire), 0);
+    assert_eq!(engine.module_rebuilds(), 0);
+    assert_eq!(engine.cached_blocks(), 1);
     assert!(state.executed.is_empty());
 
     assert!(!dispatch(&mut engine, &mut state, 3));
     assert_eq!(engine.cached_blocks(), 1);
+}
+
+#[test]
+fn cold_eviction_preserves_compiled_blocks() {
+    let shared = Arc::new(BackendShared::default());
+    let mut engine = new_engine(&shared);
+    let mut state = FakeState {
+        executed: Vec::new(),
+    };
+    engine.set_cache_limits(3, 100);
+    engine.set_hot_threshold(2);
+
+    assert!(!dispatch(&mut engine, &mut state, 1));
+    assert!(dispatch(&mut engine, &mut state, 1));
+    assert_eq!(engine.compiled_functions(), 1);
+
+    engine.set_hot_threshold(8);
+    assert!(!dispatch(&mut engine, &mut state, 2));
+    assert!(!dispatch(&mut engine, &mut state, 3));
+    assert!(!dispatch(&mut engine, &mut state, 4));
+    assert_eq!(shared.resets.load(Ordering::Acquire), 0);
+    assert_eq!(engine.module_rebuilds(), 0);
+    assert_eq!(engine.compiled_functions(), 1);
+    assert_eq!(engine.cached_blocks(), 2);
+    assert!(dispatch(&mut engine, &mut state, 1));
+    assert_eq!(state.executed.len(), 2);
 }
