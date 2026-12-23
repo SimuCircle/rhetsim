@@ -149,12 +149,12 @@ pub const EMBEDDED_DEVICES: &[EmbeddedDevice] = &[
         soc: include_str!("../../../../platforms/device/dpu/sapphire/soc/sapphire.toml"),
     },
     EmbeddedDevice {
-        name: "hetero",
-        aliases: &["hetero-board"],
-        board_name: "hetero-board",
-        soc_name: "hetero",
-        board: include_str!("../../../../platforms/device/gpgpu/hetero/board.toml"),
-        soc: include_str!("../../../../platforms/device/gpgpu/hetero/soc/hetero.toml"),
+        name: "sagora",
+        aliases: &["sagora-board"],
+        board_name: "sagora-board",
+        soc_name: "sagora",
+        board: include_str!("../../../../platforms/device/gpgpu/sagora/board.toml"),
+        soc: include_str!("../../../../platforms/device/gpgpu/sagora/soc/sagora.toml"),
     },
 ];
 

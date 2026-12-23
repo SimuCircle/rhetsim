@@ -73,7 +73,7 @@ tests/       -> 所有层
 - `components/` 不依赖 simulator。IP class crate 的普通依赖只允许
   `rhetsim-kit` façade + allowlist foundation（`rhetsim-tcg`/`rhetsim-fdt`/
   `rhetsim-acpi`/`rhetsim-pci`/`rhetsim-virtio-api`，以及仅允许
-  `rhetsim-cpu-riscv` 与 `rhetsim-gpgpu-hetero` 使用的架构专属
+  `rhetsim-cpu-riscv` 与 `rhetsim-gpgpu-sagora` 使用的架构专属
   `rhetsim-riscv-isa`）+ 模型 API crate（`*-model-api`）+ 共享支持库
   `rhetsim-disk-image`；禁止直接依赖 `rhetsim-core`、`linkme` 或兄弟组件。
   模型 crate（`*-perf`，如 `rhetsim-kpu-k230-perf`、
@@ -152,7 +152,7 @@ foundation/
   分发，不持有具体设备模型。guest RAM/firmware flash 是域内存/启动资源，
   不是 Unit。
 - `rhetsim-riscv-isa` 只含 RV64 解码器，供 `rhetsim-cpu-riscv` 与
-  `rhetsim-gpgpu-hetero` 共用；GICv3 模型在
+  `rhetsim-gpgpu-sagora` 共用；GICv3 模型在
   `components/intc/rhetsim-intc-gicv3`。
 - `rhetsim-core` 的 `ProfileHook`/`ProfileComposer` 是组件 profile 摘要与
   报告契约：组件通过 `ProfileHookCapability` 暴露自身格式；组合报告由

@@ -10,7 +10,7 @@ pub use rhetsim_cpu_arm;
 pub use rhetsim_cpu_riscv;
 pub use rhetsim_cpu_x86;
 pub use rhetsim_dpu_sapphire;
-pub use rhetsim_gpgpu_hetero;
+pub use rhetsim_gpgpu_sagora;
 pub use rhetsim_intc_clint;
 pub use rhetsim_intc_gicv3;
 pub use rhetsim_intc_plic;

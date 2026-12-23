@@ -84,10 +84,10 @@ fn all_reference_machines_still_load() {
 fn device_project_board_and_soc_load() {
     for (project, soc_name, machine_name, device_kind, host_cpus) in [
         (
-            "gpgpu/hetero",
-            "hetero",
+            "gpgpu/sagora",
+            "sagora",
             "x86-kvm-gpgpu",
-            "rhetsim-gpgpu-hetero",
+            "rhetsim-gpgpu-sagora",
             0,
         ),
         (
@@ -427,7 +427,7 @@ fn machine_logical_gpgpu_device_reference_loads() {
 name = "x86-kvm-gpgpu"
 arch = "x86_64"
 board = "x86-kvm"
-devices = ["hetero"]
+devices = ["sagora"]
 
 [boot]
 route = "platform"
@@ -442,8 +442,8 @@ route = "platform"
         .units
         .iter()
         .find(|unit| unit.id == "gpgpu0")
-        .expect("embedded hetero gpgpu unit");
-    assert_eq!(gpgpu.kind, "rhetsim-gpgpu-hetero");
+        .expect("embedded sagora gpgpu unit");
+    assert_eq!(gpgpu.kind, "rhetsim-gpgpu-sagora");
     std::fs::remove_dir_all(&dir).ok();
 }
 

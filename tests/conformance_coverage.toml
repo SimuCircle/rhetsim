@@ -20,7 +20,7 @@ kind = "rhetsim-dpu-sapphire"
 suite = "components/accel-dpu/conformance.rs"
 
 [[covered]]
-kind = "rhetsim-gpgpu-hetero"
+kind = "rhetsim-gpgpu-sagora"
 suite = "components/accel-gpgpu/conformance.rs"
 
 [[covered]]

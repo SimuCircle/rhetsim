@@ -1,7 +1,0 @@
-# Heterogeneous GPGPU device SoC layer: the device itself. The host platform
-# units live in the CPU platform board (for example platforms/cpu/server/x86-kvm).
-name = "hetero"
-
-[[units]]
-id = "gpgpu0"
-kind = "rhetsim-gpgpu-hetero"

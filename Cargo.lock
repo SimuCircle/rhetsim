@@ -560,7 +560,7 @@ dependencies = [
  "rhetsim-cpu-riscv",
  "rhetsim-cpu-x86",
  "rhetsim-dpu-sapphire",
- "rhetsim-gpgpu-hetero",
+ "rhetsim-gpgpu-sagora",
  "rhetsim-intc-clint",
  "rhetsim-intc-gicv3",
  "rhetsim-intc-plic",
@@ -778,7 +778,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhetsim-gpgpu-hetero"
+name = "rhetsim-gpgpu-sagora"
 version = "0.1.0"
 dependencies = [
  "rhetsim-kit",
@@ -1221,7 +1221,7 @@ dependencies = [
  "rhetsim-fdt",
  "rhetsim-fixture-cross-model",
  "rhetsim-fixture-vcpu",
- "rhetsim-gpgpu-hetero",
+ "rhetsim-gpgpu-sagora",
  "rhetsim-hotplug",
  "rhetsim-intc-clint",
  "rhetsim-intc-gicv3",

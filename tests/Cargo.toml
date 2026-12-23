@@ -38,7 +38,7 @@ rhetsim-intc-gicv3 = { path = "../components/intc/rhetsim-intc-gicv3" }
 rhetsim-npu-selfdef = { path = "../components/accel/rhetsim-npu-selfdef" }
 rhetsim-kpu-k230 = { path = "../components/accel/rhetsim-kpu-k230" }
 rhetsim-k230-ai2d = { path = "../components/accel/rhetsim-k230-ai2d" }
-rhetsim-gpgpu-hetero = { path = "../components/accel/rhetsim-gpgpu-hetero" }
+rhetsim-gpgpu-sagora = { path = "../components/accel/rhetsim-gpgpu-sagora" }
 rhetsim-dpu-sapphire = { path = "../components/accel/rhetsim-dpu-sapphire" }
 rhetsim-kpu-k230-perf = { path = "../components/accel/rhetsim-kpu-k230-perf" }
 rhetsim-ai2d-k230-perf = { path = "../components/accel/rhetsim-ai2d-k230-perf" }
@@ -865,12 +865,12 @@ name = "unit-rhetsim-dpu-sapphire-virtio_service-tests"
 path = "unit/rhetsim-dpu-sapphire/virtio_service/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-gpgpu-hetero-tests"
-path = "unit/rhetsim-gpgpu-hetero/tests.rs"
+name = "unit-rhetsim-gpgpu-sagora-tests"
+path = "unit/rhetsim-gpgpu-sagora/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-gpgpu-hetero-sm-tests"
-path = "unit/rhetsim-gpgpu-hetero/sm/tests.rs"
+name = "unit-rhetsim-gpgpu-sagora-sm-tests"
+path = "unit/rhetsim-gpgpu-sagora/sm/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-kpu-k230-tests"

@@ -1,7 +1,7 @@
 //! CK conformance suite for the GPGPU model family.
 
 use rhetsim_component_conformance::Conformance;
-use rhetsim_gpgpu_hetero::gpgpu_class;
+use rhetsim_gpgpu_sagora::gpgpu_class;
 use rhetsim_kit::sync::MutexExt;
 
 #[test]

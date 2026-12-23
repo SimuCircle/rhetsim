@@ -1,4 +1,4 @@
-use rhetsim_gpgpu_hetero::*;
+use rhetsim_gpgpu_sagora::*;
 use rhetsim_kit::backend::ExecutionBackend;
 use rhetsim_kit::backend::TransactionEngine;
 use rhetsim_kit::error::RhetError;

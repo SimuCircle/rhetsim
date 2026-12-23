@@ -535,7 +535,7 @@ def self_test() -> int:
             '    "rhetsim-kpu-k230",\n'
             '    "rhetsim-npu-selfdef",\n'
             '    "rhetsim-dpu-sapphire",\n'
-            '    "rhetsim-gpgpu-hetero",\n'
+            '    "rhetsim-gpgpu-sagora",\n'
             '    "rhetsim-k230-ai2d",\n'
             "];\n"
             "fn f(u: &dyn Unit) { let _ = u.into_any(); }\n"
@@ -612,7 +612,7 @@ def self_test() -> int:
             "rhetsim-kpu-k230",
             "rhetsim-npu-selfdef",
             "rhetsim-dpu-sapphire",
-            "rhetsim-gpgpu-hetero",
+            "rhetsim-gpgpu-sagora",
             "rhetsim-k230-ai2d",
             "budget",
         ):

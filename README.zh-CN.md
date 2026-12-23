@@ -193,7 +193,7 @@ RISC-V CPU 单元通过平台 manifest 的 `cpu_type` 选择配置档：
 参考机器位于 `platforms/cpu/embedded/`（`riscv-virt`、`canmv-k230`、
 `visionfive2`、`c908`）和 `platforms/cpu/server/`（`x86-kvm`）。
 设备项目的 board/SoC 层位于
-`platforms/device/`（GPGPU 的 `hetero`、DPU 的 `sapphire`）；`x86-kvm-dpu`
+`platforms/device/`（GPGPU 的 `sagora`、DPU 的 `sapphire`）；`x86-kvm-dpu`
 这类主机 machine 组合放在 dev-platform 实例中，通过逻辑名（或内联层）组合
 内嵌 CPU 平台和设备项目。每个分层机器目录在 `soc/` 下保存对应的 SoC 配置档；
 `dc2-ap-scp`、`dc3-cxl`、`chiplet-d2d`、`em2-mcu-soc` 四个仅声明

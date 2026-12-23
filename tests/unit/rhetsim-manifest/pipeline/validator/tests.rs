@@ -102,7 +102,7 @@ fn accepts_signal_suffix_references() {
         kind = "rhetsim-cpu-mock"
         [[units]]
         id = "gpgpu0"
-        kind = "rhetsim-gpgpu-hetero"
+        kind = "rhetsim-gpgpu-sagora"
         [[buses]]
         kind = "reset"
         id = "reset0"

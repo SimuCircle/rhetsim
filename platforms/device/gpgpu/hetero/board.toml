@@ -1,4 +1,0 @@
-# Board layer for the GPGPU device project: the SoC layer declares the GPGPU.
-# Host platform units come from the CPU platform board.
-name = "hetero-board"
-soc = "soc/hetero.toml"

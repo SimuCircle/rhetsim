@@ -8,7 +8,7 @@
 use rhetsim_core::backend::transaction::{Request, RequestOp, TransactionEngine};
 use rhetsim_core::mem::{MemAccessSize, MemTarget, MemoryTiming};
 use rhetsim_core::security::SecurityWorld;
-use rhetsim_gpgpu_hetero::{Gpgpu, GpgpuTiming};
+use rhetsim_gpgpu_sagora::{Gpgpu, GpgpuTiming};
 use rhetsim_mem_dram::{Dram, DramTransaction};
 use std::sync::Arc;
 

@@ -216,7 +216,7 @@ initial_power = "on"
 | `platforms/cpu/embedded/canmv-k230/` | K230 SoC/manifest 与 profile 示例 |
 | `platforms/cpu/embedded/c908/` | 大核/多核 C908 示例 |
 | `platforms/cpu/embedded/visionfive2/` | VisionFive2 分层示例 |
-| `platforms/device/gpgpu/hetero/` | GPGPU 项目 board/SoC（machine 在 dev-platform） |
+| `platforms/device/gpgpu/sagora/` | GPGPU 项目 board/SoC（machine 在 dev-platform） |
 | `tests/fixtures/manifests/dc2-ap-scp/` | Arm AP + RISC-V SCP、BootSequencer、SMMU/ITS test double、composite NPU |
 | `tests/fixtures/manifests/em2-mcu-soc/` | SoC + MCU 子域、FabricPort/QoS 声明、identity DMA port |
 | `tests/fixtures/manifests/dc3-cxl/` | Host + CXL memory/device + ExternalDomain 声明与 loopback test double |

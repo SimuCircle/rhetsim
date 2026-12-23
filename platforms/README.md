@@ -42,10 +42,10 @@ platforms/
 │               └── x86-kvm.toml
 └── device/                    # device projects (board + soc; machines live in dev-platform)
     ├── gpgpu/
-    │   └── hetero/            # GPGPU project board + SoC
+    │   └── sagora/            # Sagora GPGPU project board + SoC
     │       ├── board.toml
     │       └── soc/
-    │           └── hetero.toml
+    │           └── sagora.toml
     └── dpu/
         └── sapphire/          # Sapphire DPU project board + SoC
             ├── board.toml
@@ -75,18 +75,18 @@ may be a relative path, an embedded logical name (for example `"x86-kvm"` or
 by unit/bus `id`).
 
 Device projects under `device/` declare only the **board and SoC** layers
-(for example `device/gpgpu/hetero/board.toml` and `soc/hetero.toml`, SoC name
-`hetero`; `device/dpu/sapphire/board.toml` and `soc/sapphire.toml`, SoC name
+(for example `device/gpgpu/sagora/board.toml` and `soc/sagora.toml`, SoC name
+`sagora`; `device/dpu/sapphire/board.toml` and `soc/sapphire.toml`, SoC name
 `sapphire`); they do not carry a machine layer or host units. A host machine
 combination such as `x86-kvm-dpu` lives outside this repository (in a
 dev-platform instance) and references the embedded CPU platform (`x86-kvm`) and
-device project (`sapphire`) by logical name. The `hetero` project declares the
-`rhetsim-gpgpu-hetero` device; the `sapphire` project declares the
+device project (`sapphire`) by logical name. The `sagora` project declares the
+`rhetsim-gpgpu-sagora` device; the `sapphire` project declares the
 `rhetsim-dpu-sapphire` endpoint.
 
 Machine names include `riscv-virt`, `c908`, `canmv-k230`, `visionfive2`
 and `x86-kvm`; SoC names include `riscv-virt`, `c908`, `k230`, `u74`,
-`x86-kvm`, `hetero` and `sapphire`.
+`x86-kvm`, `sagora` and `sapphire`.
 `x86-kvm` is the host-driven KVM machine preset: its `[boot]` description
 declares route, memory, boot assets and boot options, while
 `board.toml` declares the `rhetsim-cpu-x86` machine core (`backend = "kvm"`)

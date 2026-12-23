@@ -3,7 +3,7 @@
 
 use rhetsim_dpu_sapphire::blk::SramVirtioBlk;
 use rhetsim_dpu_sapphire::DpuMemory;
-use rhetsim_gpgpu_hetero::{cmd_proc, Gpgpu};
+use rhetsim_gpgpu_sagora::{cmd_proc, Gpgpu};
 use rhetsim_io_dma::DmaEngine;
 use rhetsim_kit::backend::transaction::{Request, RequestOp, TransactionEngine};
 use rhetsim_kit::bus::mem_bus::MemBus;

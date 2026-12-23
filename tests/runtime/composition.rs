@@ -7,7 +7,7 @@ use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{Unit, UnitCaps};
 use rhetsim_cpu_mock::MockCpu;
-use rhetsim_gpgpu_hetero::Gpgpu;
+use rhetsim_gpgpu_sagora::Gpgpu;
 use rhetsim_intc_clint::Clint;
 use rhetsim_intc_plic::Plic;
 use rhetsim_io_uart::Uart;
@@ -53,7 +53,7 @@ fn memory_factory(ctx: &ComponentBuildCtx<'_>) -> RhetResult<BuiltMemory> {
 fn unit_factory(ctx: &ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> {
     match ctx.kind {
         "rhetsim-cpu-mock" => Ok(Box::new(MockCpu::new(ctx.id.as_str()))),
-        "rhetsim-gpgpu-hetero" => {
+        "rhetsim-gpgpu-sagora" => {
             let vram_size = ctx
                 .config
                 .get("vram_size")
@@ -118,7 +118,7 @@ fn catalog() -> ComponentCatalog {
             .expect("memory class");
         catalog.insert(class).expect("insert memory class");
     }
-    for kind in ["rhetsim-cpu-mock", "rhetsim-gpgpu-hetero"] {
+    for kind in ["rhetsim-cpu-mock", "rhetsim-gpgpu-sagora"] {
         let class = ComponentClass::builder(kind, ComponentCategory::Misc)
             .version(version)
             .explicit_caps(UnitCaps::EXECUTABLE)
@@ -311,7 +311,7 @@ name = "compose-accel-mem"
 
 [[units]]
 id = "gpgpu0"
-kind = "rhetsim-gpgpu-hetero"
+kind = "rhetsim-gpgpu-sagora"
 [units.config]
 vram_size = 0x10000
 
