@@ -2,9 +2,13 @@
 
 use crate::frame::{decode_frame, encode_frame, FrameType};
 use crate::message::{
-    encode_json, parse_hello_response, parse_status_response, Event, ExternalHelloRequest,
-    ExternalHelloResponse, ExternalQuiesceRequest, ExternalResetRequest, ExternalShutdownRequest,
-    ResponseStatus, MAX_EVENTS_PER_RESPONSE,
+    encode_hex, encode_json, parse_hello_response, parse_mem_atomic_response,
+    parse_mem_read_response, parse_status_response, Event, EventResult, ExternalAtomicRequest,
+    ExternalHelloRequest, ExternalHelloResponse, ExternalMemReadRequest, ExternalMemReadResponse,
+    ExternalMemWriteAbortRequest, ExternalMemWriteBeginRequest, ExternalMemWriteChunkRequest,
+    ExternalMemWriteCommitRequest, ExternalMemWriteRequest, ExternalQuiesceRequest,
+    ExternalResetRequest, ExternalShutdownRequest, ExternalSyncRequest, ResponseStatus,
+    StatusResponse, EXTERNAL_MAX_MEM_BYTES, MAX_EVENTS_PER_RESPONSE, MAX_EXTERNAL_WRITE_BYTES,
 };
 use crate::transport::Transport;
 use rhetsim_core::error::{RhetError, RhetResult};
@@ -15,6 +19,8 @@ pub struct ExternalClient {
     transport: Box<dyn Transport>,
     next_request_id: u32,
     roundtrips: u64,
+    last_request_time: Option<u64>,
+    last_event_time: Option<u64>,
 }
 
 impl ExternalClient {
@@ -24,6 +30,8 @@ impl ExternalClient {
             transport,
             next_request_id: 1,
             roundtrips: 0,
+            last_request_time: None,
+            last_event_time: None,
         }
     }
 
@@ -37,13 +45,18 @@ impl ExternalClient {
         self.roundtrips
     }
 
+    /// Last virtual time sent on this connection.
+    pub fn current_time_ns(&self) -> u64 {
+        self.last_request_time.unwrap_or(0)
+    }
+
     /// Perform the `hello` handshake and validate the negotiated response.
     pub fn handshake(&mut self, hello: &ExternalHelloRequest) -> RhetResult<ExternalHelloResponse> {
         // Every handshake epoch starts request ids at 1.
         self.next_request_id = 1;
-        let payload = self.exchange(hello)?;
+        let payload = self.exchange(hello, hello.time_ns)?;
         let response = parse_hello_response(&payload)?;
-        validate_event_times(&response.events, hello.time_ns)?;
+        self.validate_response_meta(&response.events, response.next_event_ns, hello.time_ns)?;
         if response.status != ResponseStatus::Ok {
             return Err(protocol_error(format!(
                 "external handshake rejected: {}{}",
@@ -82,43 +95,272 @@ impl ExternalClient {
         Ok(response)
     }
 
-    /// Send `quiesce` and require an `ok` status.
-    pub fn quiesce(&mut self) -> RhetResult<()> {
+    /// Send `quiesce` at the current virtual time and require an `ok` status.
+    pub fn quiesce(&mut self) -> RhetResult<StatusResponse> {
+        let time_ns = self.current_time_ns();
         let request = ExternalQuiesceRequest {
             op: "quiesce".into(),
-            time_ns: 0,
+            time_ns,
             event_results: Vec::new(),
         };
-        self.control(&request, "quiesce")
+        self.control(&request, time_ns, "quiesce")
     }
 
-    /// Send `reset` with the new epoch and require an `ok` status.
-    pub fn reset(&mut self, epoch: u32) -> RhetResult<()> {
+    /// Send `reset` with the new epoch at the current virtual time.
+    pub fn reset(&mut self, epoch: u32) -> RhetResult<StatusResponse> {
+        let time_ns = self.current_time_ns();
         let request = ExternalResetRequest {
             op: "reset".into(),
-            time_ns: 0,
+            time_ns,
             epoch,
             event_results: Vec::new(),
         };
-        self.control(&request, "reset")
+        let response = self.control(&request, time_ns, "reset")?;
+        // A reset clears adapter event state for the new epoch.
+        self.last_event_time = None;
+        Ok(response)
     }
 
     /// Send `shutdown` (best effort) and close the underlying transport.
-    pub fn shutdown(&mut self) -> RhetResult<()> {
+    pub fn shutdown(&mut self) -> RhetResult<StatusResponse> {
+        let time_ns = self.current_time_ns();
         let request = ExternalShutdownRequest {
             op: "shutdown".into(),
-            time_ns: 0,
+            time_ns,
             event_results: Vec::new(),
         };
-        let result = self.control(&request, "shutdown");
+        let result = self.control(&request, time_ns, "shutdown");
         self.transport.shutdown();
         result
     }
 
-    fn control<T: Serialize>(&mut self, request: &T, what: &str) -> RhetResult<()> {
-        let payload = self.exchange(request)?;
+    /// Send a `mem_read` request and return the validated response.
+    pub fn mem_read(
+        &mut self,
+        time_ns: u64,
+        window: u32,
+        offset: u64,
+        len: u32,
+        event_results: Vec<EventResult>,
+    ) -> RhetResult<ExternalMemReadResponse> {
+        if len as usize > EXTERNAL_MAX_MEM_BYTES {
+            return Err(RhetError::InvalidConfig(format!(
+                "mem_read len {len} exceeds limit {EXTERNAL_MAX_MEM_BYTES}"
+            )));
+        }
+        let request = ExternalMemReadRequest {
+            op: "mem_read".into(),
+            time_ns,
+            window,
+            offset,
+            len,
+            event_results,
+        };
+        let payload = self.exchange(&request, time_ns)?;
+        let response = parse_mem_read_response(&payload)?;
+        self.validate_response_meta(&response.events, response.next_event_ns, time_ns)?;
+        if response.status == ResponseStatus::Ok {
+            let data = response
+                .data
+                .as_deref()
+                .ok_or_else(|| protocol_error("mem_read response: ok requires data"))?;
+            let decoded = crate::message::decode_hex(data)?;
+            if decoded.len() != len as usize {
+                return Err(protocol_error(format!(
+                    "mem_read response data length {} does not match len {len}",
+                    decoded.len()
+                )));
+            }
+        }
+        Ok(response)
+    }
+
+    /// Send a single-frame `mem_write` request.
+    pub fn mem_write(
+        &mut self,
+        time_ns: u64,
+        window: u32,
+        offset: u64,
+        data: &[u8],
+        event_results: Vec<EventResult>,
+    ) -> RhetResult<StatusResponse> {
+        if data.len() > EXTERNAL_MAX_MEM_BYTES {
+            return Err(RhetError::InvalidConfig(format!(
+                "mem_write len {} exceeds limit {EXTERNAL_MAX_MEM_BYTES}",
+                data.len()
+            )));
+        }
+        let len = u32::try_from(data.len())
+            .map_err(|_| RhetError::InvalidConfig("mem_write len overflows u32".into()))?;
+        let request = ExternalMemWriteRequest {
+            op: "mem_write".into(),
+            time_ns,
+            window,
+            offset,
+            len,
+            data: encode_hex(data),
+            event_results,
+        };
+        let payload = self.exchange(&request, time_ns)?;
         let response = parse_status_response(&payload)?;
-        validate_event_times(&response.events, 0)?;
+        self.validate_response_meta(&response.events, response.next_event_ns, time_ns)?;
+        Ok(response)
+    }
+
+    /// Begin a two-phase `mem_write_begin` transaction.
+    pub fn mem_write_begin(
+        &mut self,
+        time_ns: u64,
+        window: u32,
+        offset: u64,
+        len: u64,
+        write_id: u64,
+        event_results: Vec<EventResult>,
+    ) -> RhetResult<StatusResponse> {
+        if len > MAX_EXTERNAL_WRITE_BYTES as u64 {
+            return Err(RhetError::InvalidConfig(format!(
+                "mem_write_begin len {len} exceeds limit {MAX_EXTERNAL_WRITE_BYTES}"
+            )));
+        }
+        let request = ExternalMemWriteBeginRequest {
+            op: "mem_write_begin".into(),
+            time_ns,
+            window,
+            offset,
+            len,
+            write_id,
+            event_results,
+        };
+        self.status_call(&request, time_ns)
+    }
+
+    /// Send one chunk of a two-phase write transaction.
+    pub fn mem_write_chunk(
+        &mut self,
+        time_ns: u64,
+        write_id: u64,
+        chunk_offset: u64,
+        data: &[u8],
+        event_results: Vec<EventResult>,
+    ) -> RhetResult<StatusResponse> {
+        if data.len() > EXTERNAL_MAX_MEM_BYTES {
+            return Err(RhetError::InvalidConfig(format!(
+                "mem_write_chunk len {} exceeds limit {EXTERNAL_MAX_MEM_BYTES}",
+                data.len()
+            )));
+        }
+        let request = ExternalMemWriteChunkRequest {
+            op: "mem_write_chunk".into(),
+            time_ns,
+            write_id,
+            chunk_offset,
+            data: encode_hex(data),
+            event_results,
+        };
+        self.status_call(&request, time_ns)
+    }
+
+    /// Commit a two-phase write transaction atomically.
+    pub fn mem_write_commit(
+        &mut self,
+        time_ns: u64,
+        write_id: u64,
+        event_results: Vec<EventResult>,
+    ) -> RhetResult<StatusResponse> {
+        let request = ExternalMemWriteCommitRequest {
+            op: "mem_write_commit".into(),
+            time_ns,
+            write_id,
+            event_results,
+        };
+        self.status_call(&request, time_ns)
+    }
+
+    /// Abort a two-phase write transaction and discard staged data.
+    pub fn mem_write_abort(
+        &mut self,
+        time_ns: u64,
+        write_id: u64,
+        event_results: Vec<EventResult>,
+    ) -> RhetResult<StatusResponse> {
+        let request = ExternalMemWriteAbortRequest {
+            op: "mem_write_abort".into(),
+            time_ns,
+            write_id,
+            event_results,
+        };
+        self.status_call(&request, time_ns)
+    }
+
+    /// Send a `mem_atomic` request and return the validated response.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mem_atomic(
+        &mut self,
+        time_ns: u64,
+        window: u32,
+        offset: u64,
+        access_size: u32,
+        atomic_op: &str,
+        src: Option<u64>,
+        expected: Option<u64>,
+        new_value: Option<u64>,
+        event_results: Vec<EventResult>,
+    ) -> RhetResult<crate::message::ExternalMemAtomicResponse> {
+        if !matches!(access_size, 1 | 2 | 4 | 8) {
+            return Err(RhetError::InvalidConfig(format!(
+                "mem_atomic access_size {access_size} must be 1, 2, 4 or 8"
+            )));
+        }
+        let request = ExternalAtomicRequest {
+            op: "mem_atomic".into(),
+            time_ns,
+            window,
+            offset,
+            access_size,
+            atomic_op: atomic_op.to_string(),
+            src,
+            expected,
+            new_value,
+            event_results,
+        };
+        let payload = self.exchange(&request, time_ns)?;
+        let response = parse_mem_atomic_response(&payload)?;
+        self.validate_response_meta(&response.events, response.next_event_ns, time_ns)?;
+        Ok(response)
+    }
+
+    /// Send a `sync` request at `time_ns` and return the validated response.
+    pub fn sync(
+        &mut self,
+        time_ns: u64,
+        event_results: Vec<EventResult>,
+    ) -> RhetResult<StatusResponse> {
+        let request = ExternalSyncRequest {
+            op: "sync".into(),
+            time_ns,
+            event_results,
+        };
+        self.status_call(&request, time_ns)
+    }
+
+    fn status_call<T: Serialize>(
+        &mut self,
+        request: &T,
+        time_ns: u64,
+    ) -> RhetResult<StatusResponse> {
+        let payload = self.exchange(request, time_ns)?;
+        let response = parse_status_response(&payload)?;
+        self.validate_response_meta(&response.events, response.next_event_ns, time_ns)?;
+        Ok(response)
+    }
+
+    fn control<T: Serialize>(
+        &mut self,
+        request: &T,
+        time_ns: u64,
+        what: &str,
+    ) -> RhetResult<StatusResponse> {
+        let response = self.status_call(request, time_ns)?;
         if response.status != ResponseStatus::Ok {
             return Err(protocol_error(format!(
                 "external {what} failed: {}{}",
@@ -126,10 +368,17 @@ impl ExternalClient {
                 detail_suffix(&response.detail)
             )));
         }
-        Ok(())
+        Ok(response)
     }
 
-    fn exchange<T: Serialize>(&mut self, request: &T) -> RhetResult<Vec<u8>> {
+    fn exchange<T: Serialize>(&mut self, request: &T, time_ns: u64) -> RhetResult<Vec<u8>> {
+        if let Some(last) = self.last_request_time {
+            if time_ns < last {
+                return Err(protocol_error(format!(
+                    "request time_ns {time_ns} went backwards from {last}"
+                )));
+            }
+        }
         let payload = encode_json(request)?;
         let request_id = self.next_request_id;
         self.next_request_id = request_id
@@ -138,6 +387,7 @@ impl ExternalClient {
         let frame = encode_frame(FrameType::Request, request_id, &payload)?;
         let response_frame = self.transport.exchange(&frame)?;
         self.roundtrips += 1;
+        self.last_request_time = Some(time_ns);
         let response = decode_frame(&response_frame)?;
         if response.header.frame_type != FrameType::Response {
             return Err(protocol_error(
@@ -152,33 +402,47 @@ impl ExternalClient {
         }
         Ok(response.payload)
     }
-}
 
-fn validate_event_times(events: &[Event], request_time: u64) -> RhetResult<()> {
-    if events.len() > MAX_EVENTS_PER_RESPONSE {
-        return Err(protocol_error(format!(
-            "events count {} exceeds limit {MAX_EVENTS_PER_RESPONSE}",
-            events.len()
-        )));
-    }
-    let mut last_time = None;
-    for event in events {
-        if event.time_ns() > request_time {
+    fn validate_response_meta(
+        &mut self,
+        events: &[Event],
+        next_event_ns: Option<u64>,
+        request_time: u64,
+    ) -> RhetResult<()> {
+        if events.len() > MAX_EVENTS_PER_RESPONSE {
             return Err(protocol_error(format!(
-                "event time {} exceeds request time {request_time}",
-                event.time_ns()
+                "events count {} exceeds limit {MAX_EVENTS_PER_RESPONSE}",
+                events.len()
             )));
         }
-        if let Some(previous) = last_time {
-            if event.time_ns() < previous {
-                return Err(protocol_error(
-                    "events must be ordered by non-decreasing time_ns",
-                ));
+        let mut last_event_time = self.last_event_time;
+        for event in events {
+            if event.time_ns() > request_time {
+                return Err(protocol_error(format!(
+                    "event time {} exceeds request time {request_time}",
+                    event.time_ns()
+                )));
+            }
+            if let Some(previous) = last_event_time {
+                if event.time_ns() < previous {
+                    return Err(protocol_error(format!(
+                        "event time {} goes backwards from previous {previous}",
+                        event.time_ns()
+                    )));
+                }
+            }
+            last_event_time = Some(event.time_ns());
+        }
+        if let Some(next) = next_event_ns {
+            if next <= request_time {
+                return Err(protocol_error(format!(
+                    "next_event_ns {next} must be greater than request time {request_time}"
+                )));
             }
         }
-        last_time = Some(event.time_ns());
+        self.last_event_time = last_event_time;
+        Ok(())
     }
-    Ok(())
 }
 
 fn detail_suffix(detail: &Option<String>) -> String {
@@ -304,6 +568,19 @@ mod tests {
                         next_event_ns: None,
                     })?,
                 ),
+                "next_not_future" => encode_frame(
+                    FrameType::Response,
+                    frame.header.request_id,
+                    &encode_json(&ExternalHelloResponse {
+                        status: ResponseStatus::Ok,
+                        detail: None,
+                        protocol_version: Some(1),
+                        adapter_name: Some("bad".into()),
+                        adapter_version: Some("1".into()),
+                        events: Vec::new(),
+                        next_event_ns: Some(0),
+                    })?,
+                ),
                 _ => encode_frame(
                     FrameType::Response,
                     frame.header.request_id,
@@ -323,6 +600,7 @@ mod tests {
             "bad_json",
             "missing_fields",
             "event_too_late",
+            "next_not_future",
         ] {
             let calls = Arc::new(AtomicU32::new(0));
             let seen = Arc::new(Mutex::new(Vec::new()));

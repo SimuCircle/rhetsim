@@ -724,4 +724,205 @@ fn validates_ext1_external_side_and_bus_rules() {
         "{:?}",
         validation_errors(&wrong_bus)
     );
+
+    let self_overlap = format!(
+        "{BASE_WITH_BUS}[boundaries.external]\nadapter = \"qemu\"\nendpoint = \"unix:/tmp/ext.sock\"\n[[boundaries.external.windows]]\nside = \"a\"\nbase = 0x100000000\nsize = 0x1000\ntarget_base = 0x2000\n[[boundaries.external.windows]]\nside = \"b\"\nbase = 0x3000\nsize = 0x1000\ntarget_base = 0x100000800\n"
+    );
+    assert!(
+        validation_errors(&self_overlap)
+            .iter()
+            .any(|e| e.contains("self-overlap")),
+        "{:?}",
+        validation_errors(&self_overlap)
+    );
+}
+
+#[test]
+fn external_domain_fixture_validates_with_windows_and_irqs() {
+    let fixture = reference("external-domain");
+    let report = Validator::new()
+        .validate_expanded(&fixture)
+        .expect("validate");
+    assert!(report.is_ok(), "{:?}", report.errors);
+    let ext = fixture.boundary("ext0").expect("ext0");
+    assert_eq!(ext.kind, BoundaryKind::ExternalDomain);
+    assert!(ext
+        .capabilities()
+        .contains(BoundaryCapabilities::ADDRESS_WINDOW));
+    assert!(ext.capabilities().contains(BoundaryCapabilities::IRQ_ROUTE));
+    let block = ext.external.as_ref().expect("external block");
+    assert_eq!(block.adapter, "test_double");
+    assert_eq!(block.windows.len(), 2);
+    assert_eq!(block.irqs.len(), 1);
+    assert_eq!(block.irqs[0].id, "irq0");
+}
+
+struct ProbeSinkUnit {
+    id: rhetsim_core::unit::UnitId,
+}
+
+impl rhetsim_core::unit::Unit for ProbeSinkUnit {
+    fn id(&self) -> &rhetsim_core::unit::UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        "probe-sink"
+    }
+}
+
+struct ProbeSink;
+
+impl rhetsim_core::irq::IrqSink for ProbeSink {
+    fn raise(&self, _irq_num: u32) -> rhetsim_core::error::RhetResult<()> {
+        Ok(())
+    }
+
+    fn lower(&self, _irq_num: u32) -> rhetsim_core::error::RhetResult<()> {
+        Ok(())
+    }
+
+    fn irq_count(&self) -> u32 {
+        64
+    }
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    ProbeSinkUnit {
+        irq_sink: |_this| {
+            Some(Arc::new(ProbeSink))
+        },
+    }
+}
+
+#[test]
+fn external_domain_platform_exposes_window_and_irq_bindings() {
+    let mut catalog = rhetsim_kit::ComponentCatalog::new();
+    let class = rhetsim_kit::class::ComponentClass::builder(
+        "probe-sink",
+        rhetsim_kit::class::ComponentCategory::Misc,
+    )
+    .version("0.1.0")
+    .explicit_caps(rhetsim_core::unit::UnitCaps::IRQ_SINK)
+    .fidelities(&[rhetsim_core::backend::timing::FidelityLevel::Functional])
+    .models(&[rhetsim_kit::class::ModelDesc::new(
+        "functional",
+        rhetsim_core::backend::timing::FidelityLevel::Functional,
+    )])
+    .unit_factory(|ctx| {
+        Ok(Box::new(ProbeSinkUnit { id: ctx.id.clone() }) as Box<dyn rhetsim_core::unit::Unit>)
+    })
+    .build()
+    .expect("sink class");
+    catalog.insert(class).expect("insert sink class");
+    let text = r#"schema_version = 2
+name = "external-data-plane"
+[[domains]]
+id = "root"
+[[domains.units]]
+id = "sink0"
+kind = "probe-sink"
+[[domains.buses]]
+kind = "mem"
+id = "root-sys"
+initiators = []
+targets = []
+[[domains]]
+id = "peer"
+parent = "root"
+execution = "passive"
+[[boundaries]]
+id = "ext0"
+kind = "external_domain"
+owner = "platform"
+[[boundaries.sides]]
+domain = "root"
+window_base = 0
+window_size = 0
+[[boundaries.sides]]
+domain = "peer"
+window_base = 0
+window_size = 0
+[boundaries.external]
+adapter = "test_double"
+endpoint = "inproc"
+[[boundaries.external.windows]]
+side = "a"
+base = 0x100000000
+size = 0x1000
+target_base = 0x2000
+[[boundaries.external.irqs]]
+id = "irq0"
+line = 5
+sink = "sink0"
+kind = "level"
+"#;
+    let expanded = parse_expanded(text);
+    let realizer = rhetsim_realizer::Realizer::with_catalog(Arc::new(catalog))
+        .with_clock(rhetsim_kit::Clock::manual());
+    let mut platform = realizer
+        .realize_expanded(&expanded, Path::new("."))
+        .expect("realize external data-plane platform");
+    let ext = platform.boundary("ext0").expect("ext0");
+    assert_eq!(ext.kind(), BoundaryKind::ExternalDomain);
+    assert_eq!(
+        ext.state(),
+        rhetsim_kit::BoundaryState::Armed,
+        "test_double boundary arms at realize"
+    );
+    assert!(ext
+        .capabilities()
+        .contains(BoundaryCapabilities::ADDRESS_WINDOW));
+    assert!(ext.capabilities().contains(BoundaryCapabilities::IRQ_ROUTE));
+
+    let bus = platform
+        .root()
+        .buses
+        .mem_buses
+        .get("root-sys")
+        .expect("root-sys bus");
+    bus.write(
+        0x1_0000_0000,
+        rhetsim_core::mem::MemAccessSize::U32,
+        0x1234_5678,
+        0,
+        rhetsim_core::security::SecurityWorld::Normal,
+    )
+    .expect("window write through side-A bus");
+    assert_eq!(
+        bus.read(
+            0x1_0000_0000,
+            rhetsim_core::mem::MemAccessSize::U32,
+            0,
+            rhetsim_core::security::SecurityWorld::Normal,
+        )
+        .expect("window read through side-A bus"),
+        0x1234_5678
+    );
+    let metrics = ext.metrics_snapshot();
+    let metric = |name: &str| {
+        metrics
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| *value)
+            .unwrap_or(0)
+    };
+    assert_eq!(metric("mem_write"), 1);
+    assert_eq!(metric("mem_read"), 1);
+    assert_eq!(metric("handshake_ok"), 1);
+    let evidence = ext.evidence().expect("external evidence");
+    assert_eq!(evidence["adapter"], "test_double");
+    assert_eq!(evidence["irqs"].as_array().unwrap().len(), 1);
+    assert_eq!(evidence["windows"].as_array().unwrap().len(), 1);
+
+    platform.sync_boundaries(10).expect("sync boundaries");
+    assert_eq!(platform.next_boundary_event_ns(), None);
+    assert_eq!(platform.boundaries().len(), 1);
+    let control_metrics =
+        rhetsim_control::metrics::collect_metrics(&platform, &std::collections::BTreeMap::new());
+    assert!(control_metrics.document()["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|unit| unit["id"] == "boundary:ext0"));
 }

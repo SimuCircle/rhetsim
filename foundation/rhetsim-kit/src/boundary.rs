@@ -8,12 +8,15 @@
 
 use crate::power::{DomainPowerState, PowerAction};
 use crate::registry::DomainPath;
+use rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_core::checker::Checker;
 use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::qos::{QosCompletion, QosProfile, QosRequest};
 use rhetsim_core::security::MemSecurity;
 use rhetsim_core::unit::UnitId;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::sync::Arc;
 
 /// Default MMIO window size of one Channel side.
 pub const CHANNEL_WINDOW_SIZE: u64 = 0x1000;
@@ -419,6 +422,15 @@ pub enum BoundaryProbe {
     ExternalRoundTrips,
 }
 
+/// Shared synchronization handle for boundaries that participate in virtual
+/// time advancement (external simulator domains).
+pub trait BoundarySync: Send + Sync {
+    /// Synchronize the boundary to `time_ns` and apply inbound events.
+    fn sync(&self, time_ns: u64) -> RhetResult<()>;
+    /// Earliest pending inbound event time, if known.
+    fn next_event_ns(&self) -> Option<u64>;
+}
+
 /// A platform-owned cross-domain interaction surface.
 pub trait Boundary: Send {
     /// Boundary id.
@@ -493,5 +505,41 @@ pub trait Boundary: Send {
     /// Security world presented on a side.
     fn security_world(&self, _side: BoundarySideId) -> RhetResult<MemSecurity> {
         Err(RhetError::NotSupported("boundary security world"))
+    }
+
+    /// Synchronize boundary state to virtual time `time_ns` (quantum/step
+    /// boundary and before idle advancement). Boundaries without external
+    /// time are no-ops.
+    fn sync(&mut self, _time_ns: u64) -> RhetResult<()> {
+        Ok(())
+    }
+
+    /// Earliest pending boundary event time that constrains idle advancement.
+    fn next_event_ns(&self) -> Option<u64> {
+        None
+    }
+
+    /// Shared sync handle usable from runtime polling closures.
+    fn sync_handle(&self) -> Option<Arc<dyn BoundarySync>> {
+        None
+    }
+
+    /// Attach the local side A memory bus (external domain local-memory
+    /// events and side-B target coverage validation).
+    fn attach_mem_bus(&mut self, _side: BoundarySideId, _bus: Arc<MemBus>) -> RhetResult<()> {
+        Ok(())
+    }
+
+    /// Attach the shared access checker for protocol/boundary violations.
+    fn set_checker(&mut self, _checker: Arc<dyn Checker>) {}
+
+    /// Boundary-owned counter snapshot for metrics/evidence.
+    fn metrics_snapshot(&self) -> Vec<(String, u64)> {
+        Vec::new()
+    }
+
+    /// Boundary-specific evidence JSON (external adapter metadata/state).
+    fn evidence(&self) -> Option<serde_json::Value> {
+        None
     }
 }

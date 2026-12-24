@@ -187,7 +187,12 @@ where
                 if time_limited && options.run_time_ns > 0 && elapsed >= options.run_time_ns {
                     break;
                 }
-                let budget = if time_limited && options.run_time_ns > 0 {
+                let now = scheduler.now_ns();
+                if let Err(error) = built.platform.sync_boundaries(now) {
+                    on_checker(built.checker.as_ref());
+                    return Err(ExecuteError::Run(error.to_string()));
+                }
+                let mut budget = if time_limited && options.run_time_ns > 0 {
                     options
                         .run_time_ns
                         .saturating_sub(elapsed)
@@ -196,6 +201,12 @@ where
                 } else {
                     options.quantum_ns.max(1)
                 };
+                if let Some(next) = built.platform.next_boundary_event_ns() {
+                    let cap = next.saturating_sub(now);
+                    if cap > 0 && cap < budget {
+                        budget = cap;
+                    }
+                }
                 let result = if time_limited && options.run_time_ns > 0 {
                     let slice_steps = scheduler.free_running_steps_for_ns(budget);
                     scheduler.run_quantum_with_slice(budget, slice_steps)
@@ -203,6 +214,10 @@ where
                     scheduler.run_quantum(budget)
                 };
                 if let Err(error) = result {
+                    on_checker(built.checker.as_ref());
+                    return Err(ExecuteError::Run(error.to_string()));
+                }
+                if let Err(error) = built.platform.sync_boundaries(scheduler.now_ns()) {
                     on_checker(built.checker.as_ref());
                     return Err(ExecuteError::Run(error.to_string()));
                 }
@@ -234,6 +249,10 @@ where
                 .timeline
                 .as_ref()
                 .map(|_| HostTimeBridge::new(scheduler.now_ns()));
+            if let Err(error) = built.platform.sync_boundaries(scheduler.now_ns()) {
+                on_checker(built.checker.as_ref());
+                return Err(ExecuteError::Run(error.to_string()));
+            }
             let result = scheduler.run_until(options.run_time_ns, options.quantum_ns, || {
                 if pending_exit.is_none() {
                     pending_exit = built.take_exit_request();
@@ -265,6 +284,10 @@ where
                     return Err(ExecuteError::Run(error.to_string()));
                 }
             }
+        }
+        if let Err(error) = built.platform.sync_boundaries(scheduler.now_ns()) {
+            on_checker(built.checker.as_ref());
+            return Err(ExecuteError::Run(error.to_string()));
         }
         drain_platform_qos(&built.platform, options.timeline.as_ref());
         if let Some(hooks) = hooks.as_mut() {

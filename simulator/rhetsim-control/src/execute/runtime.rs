@@ -159,9 +159,20 @@ impl SessionRuntime for SchedulerRuntime {
 
     fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
         let before = self.scheduler.now_ns();
+        self.built
+            .platform
+            .sync_boundaries(before)
+            .map_err(|error| error.to_string())?;
+        let mut effective_budget = budget_ns;
+        if let Some(next) = self.built.platform.next_boundary_event_ns() {
+            let cap = next.saturating_sub(before);
+            if cap > 0 && cap < effective_budget {
+                effective_budget = cap;
+            }
+        }
         if self.scheduler.has_free_running() {
             if self.scheduler.has_active_execution() {
-                let budget = budget_ns.max(1);
+                let budget = effective_budget.max(1);
                 let slice_steps = self.scheduler.free_running_steps_for_ns(budget);
                 self.scheduler
                     .run_quantum_with_slice(budget, slice_steps)
@@ -169,9 +180,13 @@ impl SessionRuntime for SchedulerRuntime {
             }
         } else {
             self.scheduler
-                .run_default(budget_ns)
+                .run_default(effective_budget)
                 .map_err(|error| error.to_string())?;
         }
+        self.built
+            .platform
+            .sync_boundaries(self.scheduler.now_ns())
+            .map_err(|error| error.to_string())?;
         if let Some(hooks) = self.hooks.as_mut() {
             let mut ctx = RuntimeContext {
                 built: &mut self.built,
@@ -279,6 +294,11 @@ impl SessionRuntime for SchedulerRuntime {
             self.built.checker_mode,
             violations,
         ))
+    }
+
+    fn boundary_evidence(&self) -> Option<serde_json::Value> {
+        let records = self.built.platform.boundary_evidence();
+        (!records.is_empty()).then_some(serde_json::Value::Array(records))
     }
 
     fn hotplug_submit(&mut self, request: SlotRequest) -> Result<SlotSubmit, String> {

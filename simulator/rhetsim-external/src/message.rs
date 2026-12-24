@@ -174,6 +174,12 @@ pub enum Event {
         /// Atomic source operand.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         src: Option<u64>,
+        /// Atomic CAS expected value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<u64>,
+        /// Atomic CAS replacement value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_value: Option<u64>,
     },
     /// External IRQ line change.
     Irq {
@@ -501,6 +507,24 @@ impl Request {
             Self::Shutdown(r) => r.time_ns,
         }
     }
+
+    /// Results of previously applied inbound events carried by this request.
+    pub fn event_results(&self) -> &[EventResult] {
+        match self {
+            Self::Hello(r) => &r.event_results,
+            Self::MemRead(r) => &r.event_results,
+            Self::MemWrite(r) => &r.event_results,
+            Self::MemWriteBegin(r) => &r.event_results,
+            Self::MemWriteChunk(r) => &r.event_results,
+            Self::MemWriteCommit(r) => &r.event_results,
+            Self::MemWriteAbort(r) => &r.event_results,
+            Self::MemAtomic(r) => &r.event_results,
+            Self::Sync(r) => &r.event_results,
+            Self::Quiesce(r) => &r.event_results,
+            Self::Reset(r) => &r.event_results,
+            Self::Shutdown(r) => &r.event_results,
+        }
+    }
 }
 
 /// `hello` response.
@@ -660,6 +684,7 @@ fn validate_request(request: &Request) -> RhetResult<()> {
             event_results.len()
         )));
     }
+    validate_event_results(event_results)?;
     match request {
         Request::Hello(r) => {
             if r.boundary_id.is_empty() {
@@ -676,6 +701,9 @@ fn validate_request(request: &Request) -> RhetResult<()> {
                     r.len
                 )));
             }
+            if r.offset.checked_add(u64::from(r.len)).is_none() {
+                return Err(protocol_error("mem_read: offset + len overflows u64"));
+            }
         }
         Request::MemWrite(r) => {
             if r.len as usize > EXTERNAL_MAX_MEM_BYTES {
@@ -683,6 +711,9 @@ fn validate_request(request: &Request) -> RhetResult<()> {
                     "mem_write: len {} exceeds limit {EXTERNAL_MAX_MEM_BYTES}",
                     r.len
                 )));
+            }
+            if r.offset.checked_add(u64::from(r.len)).is_none() {
+                return Err(protocol_error("mem_write: offset + len overflows u64"));
             }
             validate_hex_field(&r.data, "mem_write.data", Some(r.len as usize))?;
         }
@@ -693,6 +724,11 @@ fn validate_request(request: &Request) -> RhetResult<()> {
                     r.len
                 )));
             }
+            if r.offset.checked_add(r.len).is_none() {
+                return Err(protocol_error(
+                    "mem_write_begin: offset + len overflows u64",
+                ));
+            }
         }
         Request::MemWriteChunk(r) => {
             let data = decode_hex(&r.data)?;
@@ -701,6 +737,11 @@ fn validate_request(request: &Request) -> RhetResult<()> {
                     "mem_write_chunk: data length {} exceeds limit {EXTERNAL_MAX_MEM_BYTES}",
                     data.len()
                 )));
+            }
+            if r.chunk_offset.checked_add(data.len() as u64).is_none() {
+                return Err(protocol_error(
+                    "mem_write_chunk: chunk_offset + len overflows u64",
+                ));
             }
         }
         Request::MemAtomic(r) => {
@@ -725,11 +766,25 @@ fn validate_request(request: &Request) -> RhetResult<()> {
                         "mem_atomic: cas requires expected and new_value",
                     ));
                 }
-            } else if r.src.is_none() {
-                return Err(protocol_error(format!(
-                    "mem_atomic: {} requires src",
-                    r.atomic_op
-                )));
+                if r.src.is_some() {
+                    return Err(protocol_error("mem_atomic: cas must not set src"));
+                }
+            } else {
+                if r.src.is_none() {
+                    return Err(protocol_error(format!(
+                        "mem_atomic: {} requires src",
+                        r.atomic_op
+                    )));
+                }
+                if r.expected.is_some() || r.new_value.is_some() {
+                    return Err(protocol_error(format!(
+                        "mem_atomic: {} must not set expected/new_value",
+                        r.atomic_op
+                    )));
+                }
+            }
+            if r.offset.checked_add(u64::from(r.access_size)).is_none() {
+                return Err(protocol_error("mem_atomic: offset + size overflows u64"));
             }
         }
         Request::MemWriteCommit(_)
@@ -787,6 +842,16 @@ pub fn parse_mem_atomic_response(payload: &[u8]) -> RhetResult<ExternalMemAtomic
     Ok(response)
 }
 
+fn validate_event_results(event_results: &[EventResult]) -> RhetResult<()> {
+    for result in event_results {
+        if let Some(data) = &result.data {
+            decode_hex(data)
+                .map_err(|error| protocol_error(format!("event_results.data: {error}")))?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_event_list(events: &[Event]) -> RhetResult<()> {
     if events.len() > MAX_EVENTS_PER_RESPONSE {
         return Err(protocol_error(format!(
@@ -796,6 +861,7 @@ fn validate_event_list(events: &[Event]) -> RhetResult<()> {
     }
     let mut last_time = None;
     for event in events {
+        validate_event(event)?;
         if let Some(previous) = last_time {
             if event.time_ns() < previous {
                 return Err(protocol_error(
@@ -804,6 +870,112 @@ fn validate_event_list(events: &[Event]) -> RhetResult<()> {
             }
         }
         last_time = Some(event.time_ns());
+    }
+    Ok(())
+}
+
+fn validate_event(event: &Event) -> RhetResult<()> {
+    match event {
+        Event::Irq { irq_id, action, .. } => {
+            if irq_id.trim().is_empty() {
+                return Err(protocol_error("irq event: irq_id must not be empty"));
+            }
+            if !matches!(action.as_str(), "raise" | "lower" | "pulse") {
+                return Err(protocol_error(format!(
+                    "irq event: unsupported action '{action}'"
+                )));
+            }
+        }
+        Event::LocalMem {
+            op,
+            len,
+            data,
+            access_size,
+            atomic_op,
+            src,
+            expected,
+            new_value,
+            ..
+        } => {
+            if *len as usize > EXTERNAL_MAX_MEM_BYTES {
+                return Err(protocol_error(format!(
+                    "local_mem event: len {len} exceeds limit {EXTERNAL_MAX_MEM_BYTES}"
+                )));
+            }
+            match op.as_str() {
+                "read" => {
+                    if data.is_some()
+                        || access_size.is_some()
+                        || atomic_op.is_some()
+                        || src.is_some()
+                        || expected.is_some()
+                        || new_value.is_some()
+                    {
+                        return Err(protocol_error(
+                            "local_mem event read must not carry write/atomic fields",
+                        ));
+                    }
+                }
+                "write" => {
+                    let Some(data) = data else {
+                        return Err(protocol_error("local_mem event write requires data"));
+                    };
+                    validate_hex_field(data, "local_mem.data", Some(*len as usize))?;
+                    if access_size.is_some()
+                        || atomic_op.is_some()
+                        || src.is_some()
+                        || expected.is_some()
+                        || new_value.is_some()
+                    {
+                        return Err(protocol_error(
+                            "local_mem event write must not carry atomic fields",
+                        ));
+                    }
+                }
+                "atomic" => {
+                    if data.is_some() {
+                        return Err(protocol_error("local_mem event atomic must not carry data"));
+                    }
+                    let Some(access_size) = access_size else {
+                        return Err(protocol_error(
+                            "local_mem event atomic requires access_size",
+                        ));
+                    };
+                    if !matches!(*access_size, 1 | 2 | 4 | 8) {
+                        return Err(protocol_error(format!(
+                            "local_mem event atomic access_size {access_size} must be 1, 2, 4 or 8"
+                        )));
+                    }
+                    let Some(atomic_op) = atomic_op.as_deref() else {
+                        return Err(protocol_error("local_mem event atomic requires atomic_op"));
+                    };
+                    const ATOMIC_OPS: [&str; 10] = [
+                        "swap", "add", "xor", "and", "or", "min", "max", "minu", "maxu", "cas",
+                    ];
+                    if !ATOMIC_OPS.contains(&atomic_op) {
+                        return Err(protocol_error(format!(
+                            "local_mem event atomic op '{atomic_op}' is unsupported"
+                        )));
+                    }
+                    if atomic_op == "cas" {
+                        if expected.is_none() || new_value.is_none() || src.is_some() {
+                            return Err(protocol_error(
+                                "local_mem event atomic cas requires expected/new_value and no src",
+                            ));
+                        }
+                    } else if src.is_none() || expected.is_some() || new_value.is_some() {
+                        return Err(protocol_error(format!(
+                            "local_mem event atomic {atomic_op} requires src only"
+                        )));
+                    }
+                }
+                other => {
+                    return Err(protocol_error(format!(
+                        "local_mem event: unsupported op '{other}'"
+                    )));
+                }
+            }
+        }
     }
     Ok(())
 }

@@ -55,7 +55,7 @@ impl Realizer {
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
         let plans = expanded.domain_plan()?;
         let shared_plan = SharedPlan::build(&plans, &self.catalog)?;
-        let mut boundary_set = BoundarySet::build(&expanded, &plans)?;
+        let mut boundary_set = BoundarySet::build(&expanded, &plans, self.timeline.clone())?;
         let world_map = domain_worlds(&expanded)?;
         let mut fidelity = BTreeMap::new();
         let mut requested_fidelity = BTreeMap::new();
@@ -101,7 +101,7 @@ impl Realizer {
                     "realized platform has no root domain".to_string(),
                 )
             })?;
-        Ok(Platform {
+        let mut platform = Platform {
             name: expanded.name.clone(),
             domains,
             root_index,
@@ -118,7 +118,9 @@ impl Realizer {
             domain_run_gates,
             world_map,
             services,
-        })
+        };
+        platform.publish_power_states();
+        Ok(platform)
     }
 
     pub(super) fn realize_domain(
@@ -549,6 +551,7 @@ impl Realizer {
         wire_irq_buses(&buses_desc, &unit_reg, &mut buses, &mut irq_router)?;
         wire_boundary_irqs(&boundary_views, &unit_reg, &mut irq_router)?;
         boundary_set.bind_irq_domain_routes(path, &unit_reg)?;
+        boundary_set.bind_external_irqs(path, &unit_reg)?;
 
         // 7. 让本域的每个单元完成 realize：先按声明顺序让非可执行设备完成
         //    attach，再让可执行单元（机器核）完成启动收尾。
@@ -607,6 +610,7 @@ impl Realizer {
             }
         }
 
+        boundary_set.attach_external_buses_for_domain(path, &buses.mem_buses)?;
         let components = collect_components(
             &domain.units,
             &plan.execution,

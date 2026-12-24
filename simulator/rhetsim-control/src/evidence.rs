@@ -108,6 +108,7 @@ pub struct EvidenceInput<'a> {
     pub timeline: Option<&'a TimelineEvidence>,
     pub ips: Option<Value>,
     pub slots: Option<Value>,
+    pub boundaries: Option<Value>,
 }
 
 /// Render deterministic compact canonical JSON with sorted object keys.
@@ -395,6 +396,9 @@ pub fn evidence_json_with_observed(
     }
     if let Some(slots) = &input.slots {
         document["slots"] = slots.clone();
+    }
+    if let Some(boundaries) = &input.boundaries {
+        document["boundaries"] = boundaries.clone();
     }
     let digest = canonical_sha256(&document);
     let mut observed_artifacts: Vec<Value> = artifacts

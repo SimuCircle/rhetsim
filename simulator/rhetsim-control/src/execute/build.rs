@@ -109,6 +109,9 @@ pub fn build_platform(
                 bus.set_checker(Arc::clone(checker) as Arc<dyn Checker>);
             }
         }
+        for boundary in &mut platform.boundaries {
+            boundary.set_checker(Arc::clone(checker) as Arc<dyn Checker>);
+        }
     }
 
     for warning in &platform.warnings {

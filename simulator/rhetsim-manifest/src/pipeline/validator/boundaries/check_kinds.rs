@@ -322,6 +322,36 @@ pub(super) fn check_external_block(
             ));
         }
     }
+    let side_a_ranges: Vec<(u64, u64)> = external
+        .windows
+        .iter()
+        .filter(|window| window.side == BoundarySideId::A)
+        .filter_map(|window| {
+            window
+                .base
+                .checked_add(window.size)
+                .map(|end| (window.base, end))
+        })
+        .collect();
+    for window in external
+        .windows
+        .iter()
+        .filter(|window| window.side == BoundarySideId::B)
+    {
+        let start = window.target_base;
+        let Some(end) = start.checked_add(window.size) else {
+            continue;
+        };
+        for (a_start, a_end) in &side_a_ranges {
+            if start < *a_end && *a_start < end {
+                report.errors.push(format!(
+                    "boundary '{}': external windows have self-overlap: side-b window target [{start:#x}..{end:#x}) overlaps side-a window [{a_start:#x}..{a_end:#x})",
+                    boundary.id
+                ));
+                break;
+            }
+        }
+    }
     let mut irq_ids = HashSet::new();
     let side_a_domain = boundary.sides.first().map(|side| side.domain.as_str());
     for irq in &external.irqs {

@@ -148,6 +148,7 @@ impl Session {
             timeline: Some(&timeline),
             ips,
             slots,
+            boundaries: self.boundaries.clone(),
         };
         match run_dir.write_evidence_bundle(&input) {
             Ok(path) => {

@@ -1,11 +1,20 @@
-use rhetsim_core::error::RhetResult;
+use rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::iommu::TranslationState;
 use rhetsim_core::iommu::{DomainId, IommuAccess, IommuPerms};
 use rhetsim_core::irq::IrqLine;
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::irq::{MsiDesc, MsiSender, MSI_ADDR_BASE};
+use rhetsim_core::mem::{validate_access_size, AtomicOp, MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_core::qos::{QosArbitration, QosProfile, QosRequest};
 use rhetsim_core::security::MemSecurity;
+use rhetsim_core::time::Timeline;
+use rhetsim_core::unit::UnitId;
+use rhetsim_external::{
+    ExternalConnectConfig, ExternalHelloRequest, ExternalIrqDesc, IrqKind, ResponseStatus,
+    TestDoubleConfig, TestDoubleEvent, TestDoubleLocalMemOp, WindowDesc, WindowSide,
+};
 use rhetsim_kit::Boundary;
 use rhetsim_kit::BoundaryCapabilities;
 use rhetsim_kit::BoundaryId;
@@ -17,7 +26,8 @@ use rhetsim_kit::{BoundaryProbe, DomainPath};
 use rhetsim_realizer::boundary_channel::{ChannelBoundary, DeclarativeBoundary};
 use rhetsim_realizer::boundary_ext::*;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 fn side(id: BoundarySideId, domain: &str, view: &str) -> BoundarySide {
     BoundarySide {
@@ -40,6 +50,7 @@ fn sides() -> [BoundarySide; 2] {
 
 struct Sink {
     raises: AtomicU32,
+    lowers: AtomicU32,
     pulses: std::sync::Mutex<Vec<u32>>,
 }
 
@@ -47,8 +58,17 @@ impl Sink {
     fn new() -> Self {
         Self {
             raises: AtomicU32::new(0),
+            lowers: AtomicU32::new(0),
             pulses: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    fn raise_count(&self) -> u32 {
+        self.raises.load(Ordering::SeqCst)
+    }
+
+    fn lower_count(&self) -> u32 {
+        self.lowers.load(Ordering::SeqCst)
     }
 
     fn pulse_count(&self) -> usize {
@@ -66,6 +86,7 @@ impl IrqSink for Sink {
         Ok(())
     }
     fn lower(&self, _irq_num: u32) -> RhetResult<()> {
+        self.lowers.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
     fn pulse(&self, irq_num: u32) -> RhetResult<()> {
@@ -342,6 +363,7 @@ fn test_double_external_boundary() -> ExternalDomainBoundary {
         endpoint: Some("inproc".into()),
         command: None,
         timeout: std::time::Duration::from_millis(5000),
+        test_double: Default::default(),
     };
     let hello = rhetsim_external::ExternalHelloRequest {
         op: "hello".into(),
@@ -507,4 +529,776 @@ fn static_irq_route_survives_function_reset_while_dynamic_route_is_cleared() {
     assert_eq!(sink.pulsed(), vec![3, 3]);
     state.clear();
     assert!(state.deliver(7, 1).is_err());
+}
+
+struct LocalRam {
+    data: Mutex<Vec<u8>>,
+}
+
+impl LocalRam {
+    fn new(size: usize) -> Arc<Self> {
+        Arc::new(Self {
+            data: Mutex::new(vec![0u8; size]),
+        })
+    }
+}
+
+impl MemTarget for LocalRam {
+    fn target_id(&self) -> u32 {
+        1
+    }
+
+    fn base(&self) -> u64 {
+        0
+    }
+
+    fn size(&self) -> u64 {
+        self.data.lock().unwrap().len() as u64
+    }
+
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
+        validate_access_size(size)?;
+        let mut buf = [0u8; 8];
+        self.read_bulk(offset, &mut buf[..size as usize])?;
+        Ok(u64::from_le_bytes(buf))
+    }
+
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
+        validate_access_size(size)?;
+        let bytes = val.to_le_bytes();
+        self.write_bulk(offset, &bytes[..size as usize])
+    }
+
+    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
+        let data = self.data.lock().unwrap();
+        let start = usize::try_from(offset).map_err(|_| RhetError::AddressNotMapped(offset))?;
+        let end = start
+            .checked_add(buf.len())
+            .ok_or(RhetError::AddressNotMapped(offset))?;
+        if end > data.len() {
+            return Err(RhetError::AddressNotMapped(offset));
+        }
+        buf.copy_from_slice(&data[start..end]);
+        Ok(())
+    }
+
+    fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
+        let mut data = self.data.lock().unwrap();
+        let start = usize::try_from(offset).map_err(|_| RhetError::AddressNotMapped(offset))?;
+        let end = start
+            .checked_add(buf.len())
+            .ok_or(RhetError::AddressNotMapped(offset))?;
+        if end > data.len() {
+            return Err(RhetError::AddressNotMapped(offset));
+        }
+        data[start..end].copy_from_slice(buf);
+        Ok(())
+    }
+}
+
+fn local_bus(ram: &Arc<LocalRam>, base: u64) -> Arc<MemBus> {
+    let mut bus = MemBus::new("root-sys");
+    let target: Arc<dyn MemTarget> = ram.clone();
+    bus.map(target, base, MemAttrs::rw(), None)
+        .expect("map ram");
+    Arc::new(bus)
+}
+
+fn external_config(config: TestDoubleConfig) -> ExternalConnectConfig {
+    ExternalConnectConfig {
+        adapter: "test_double".into(),
+        endpoint: Some("inproc".into()),
+        command: None,
+        timeout: Duration::from_millis(5000),
+        test_double: config,
+    }
+}
+
+fn external_hello(windows: Vec<WindowDesc>, irqs: Vec<ExternalIrqDesc>) -> ExternalHelloRequest {
+    ExternalHelloRequest {
+        op: "hello".into(),
+        time_ns: 0,
+        protocol_version: 1,
+        boundary_id: "ext0".into(),
+        adapter: "test_double".into(),
+        capabilities: vec!["sync".into(), "address_window".into(), "irq_route".into()],
+        windows,
+        irqs,
+        epoch: 0,
+        event_results: Vec::new(),
+    }
+}
+
+fn external_window(
+    id: u32,
+    side: WindowSide,
+    base: u64,
+    size: u64,
+    target_base: u64,
+) -> WindowDesc {
+    WindowDesc {
+        id,
+        side,
+        base,
+        size,
+        target_base,
+    }
+}
+
+fn external_caps() -> BoundaryCapabilities {
+    BoundaryKind::ExternalDomain.capabilities()
+        | BoundaryCapabilities::ADDRESS_WINDOW
+        | BoundaryCapabilities::IRQ_ROUTE
+}
+
+fn build_external(
+    windows: Vec<WindowDesc>,
+    irqs: Vec<ExternalIrqDesc>,
+    config: TestDoubleConfig,
+    views: Vec<(UnitId, u32)>,
+    timeline: Option<rhetsim_core::time::TimelineHandle>,
+) -> ExternalDomainBuild {
+    ExternalDomainBoundary::build(
+        BoundaryId::new("ext0"),
+        sides(),
+        external_caps(),
+        external_config(config),
+        external_hello(windows, irqs),
+        views,
+        timeline,
+    )
+    .expect("build external boundary")
+}
+
+fn irq_desc(id: &str, line: u32, kind: IrqKind) -> ExternalIrqDesc {
+    ExternalIrqDesc {
+        id: id.into(),
+        line,
+        kind,
+    }
+}
+
+#[test]
+fn external_window_data_plane_and_bulk_writes() {
+    let build = build_external(
+        vec![external_window(0, WindowSide::A, 0x1000, 0x50000, 0x200000)],
+        Vec::new(),
+        TestDoubleConfig::new(),
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    boundary.arm().expect("arm");
+    let view = &build.window_views[0];
+    assert_eq!(view.size(), 0x50000);
+    view.write(0x10, MemAccessSize::U32, 0x1234_5678)
+        .expect("write");
+    assert_eq!(
+        view.read(0x10, MemAccessSize::U32).expect("read"),
+        0x1234_5678
+    );
+    view.write(0x20, MemAccessSize::U64, 100)
+        .expect("init atomic");
+    let old = view
+        .atomic_rmw(0x20, MemAccessSize::U64, AtomicOp::Add, 23)
+        .expect("atomic add");
+    assert_eq!(old, 100);
+    assert_eq!(
+        view.read(0x20, MemAccessSize::U64).expect("read after add"),
+        123
+    );
+    let old = view
+        .atomic_cas(0x20, MemAccessSize::U64, 123, 200)
+        .expect("atomic cas");
+    assert_eq!(old, 123);
+    assert_eq!(
+        view.read(0x20, MemAccessSize::U64).expect("read after cas"),
+        200
+    );
+    assert!(matches!(
+        view.read(0, MemAccessSize::U128),
+        Err(RhetError::InvalidAccessSize(16))
+    ));
+
+    let data: Vec<u8> = (0..(256 * 1024 + 256))
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let offset = 0x1000u64;
+    view.write_bulk(offset, &data).expect("bulk write");
+    let mut back = vec![0u8; data.len()];
+    view.read_bulk(offset, &mut back).expect("bulk read");
+    assert_eq!(back, data);
+
+    let metrics = boundary.metrics_snapshot();
+    let value = |name: &str| {
+        metrics
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| *value)
+            .unwrap_or(0)
+    };
+    assert!(value("mem_write") >= 2);
+    assert!(value("mem_write_bytes") >= data.len() as u64);
+    assert!(value("mem_read_bytes") >= data.len() as u64);
+    assert_eq!(value("mem_atomic"), 2);
+    let evidence = boundary.evidence().expect("evidence");
+    assert_eq!(evidence["adapter"], "test_double");
+    assert_eq!(evidence["endpoint_scheme"], "inproc");
+    assert_eq!(evidence["protocol_version"], 1);
+}
+
+#[test]
+fn external_chunked_write_failure_leaves_no_partial_data() {
+    let mut config = TestDoubleConfig::new();
+    config.fail_op_with_detail(
+        "mem_write_commit",
+        ResponseStatus::InternalError,
+        Some("injected commit failure".into()),
+    );
+    let (config, observer) = config.with_observer();
+    let build = build_external(
+        vec![external_window(0, WindowSide::A, 0x1000, 0x50000, 0x200000)],
+        Vec::new(),
+        config,
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    boundary.arm().expect("arm");
+    let view = &build.window_views[0];
+    let data = vec![0xa5u8; 256 * 1024 + 256];
+    let error = view.write_bulk(0x1000, &data).expect_err("commit failure");
+    assert!(matches!(error, RhetError::Internal(_)), "{error}");
+    assert!(error.to_string().contains("injected commit failure"));
+    let mut probe = vec![0xffu8; 16];
+    view.read_bulk(0x1000, &mut probe)
+        .expect("read after failed write");
+    assert_eq!(probe, vec![0u8; 16], "failed write must not be partial");
+    let obs = observer.lock().unwrap();
+    let ops: Vec<&str> = obs.requests.iter().map(|(op, _)| op.as_str()).collect();
+    assert!(ops.contains(&"mem_write_abort"), "{ops:?}");
+    let metrics = boundary.metrics_snapshot();
+    assert!(metrics
+        .iter()
+        .any(|(key, value)| key == "mem_write.status.internal_error" && *value == 1));
+    assert_eq!(boundary.state(), BoundaryState::Armed);
+}
+
+#[test]
+fn external_events_irq_local_mem_and_event_results() {
+    let (mut config, observer) = TestDoubleConfig::new().with_observer();
+    config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 10,
+        irq_id: "irq0".into(),
+        action: "raise".into(),
+    });
+    config.schedule_event(TestDoubleEvent::LocalMem {
+        time_ns: 20,
+        window: 1,
+        offset: 4,
+        op: TestDoubleLocalMemOp::Read { len: 4 },
+    });
+    config.schedule_event(TestDoubleEvent::LocalMem {
+        time_ns: 30,
+        window: 1,
+        offset: 0,
+        op: TestDoubleLocalMemOp::Write {
+            data: vec![0xde, 0xad],
+        },
+    });
+    config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 40,
+        irq_id: "irq1".into(),
+        action: "pulse".into(),
+    });
+    config.schedule_event(TestDoubleEvent::LocalMem {
+        time_ns: 50,
+        window: 1,
+        offset: 8,
+        op: TestDoubleLocalMemOp::Atomic {
+            access_size: 4,
+            atomic_op: "add".into(),
+            src: Some(5),
+            expected: None,
+            new_value: None,
+        },
+    });
+    config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 60,
+        irq_id: "irq0".into(),
+        action: "lower".into(),
+    });
+    let windows = vec![
+        external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000),
+        external_window(1, WindowSide::B, 0x3000, 0x1000, 0x8000_0000),
+    ];
+    let irqs = vec![
+        irq_desc("irq0", 5, IrqKind::Level),
+        irq_desc("irq1", 7, IrqKind::Edge),
+    ];
+    let build = build_external(
+        windows,
+        irqs,
+        config,
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    let ram = LocalRam::new(0x1000);
+    ram.write(4, MemAccessSize::U32, 0x1122_3344)
+        .expect("ram init read value");
+    ram.write(8, MemAccessSize::U32, 10)
+        .expect("ram init atomic");
+    let bus = local_bus(&ram, 0x8000_0000);
+    boundary
+        .attach_mem_bus(BoundarySideId::A, bus)
+        .expect("attach bus");
+    let sink0 = Arc::new(Sink::new());
+    let sink1 = Arc::new(Sink::new());
+    boundary
+        .bind_irq_lines(vec![
+            (
+                "irq0".into(),
+                IrqLine::new(sink0.clone() as Arc<dyn IrqSink>, 5),
+            ),
+            (
+                "irq1".into(),
+                IrqLine::new(sink1.clone() as Arc<dyn IrqSink>, 7),
+            ),
+        ])
+        .expect("bind irqs");
+    boundary.arm().expect("arm");
+    assert_eq!(boundary.next_event_ns(), Some(10));
+    boundary.sync(10).expect("sync 10");
+    assert_eq!(sink0.raise_count(), 1);
+    assert_eq!(boundary.next_event_ns(), Some(20));
+    boundary.sync(20).expect("sync 20");
+    assert_eq!(boundary.next_event_ns(), Some(30));
+    boundary.sync(30).expect("sync 30");
+    let mut written = [0u8; 2];
+    ram.read_bulk(0, &mut written).expect("ram read write");
+    assert_eq!(written, [0xde, 0xad]);
+    assert_eq!(boundary.next_event_ns(), Some(40));
+    boundary.sync(40).expect("sync 40");
+    assert_eq!(sink1.pulse_count(), 1);
+    assert_eq!(sink1.pulsed(), vec![7]);
+    assert_eq!(boundary.next_event_ns(), Some(50));
+    boundary.sync(50).expect("sync 50");
+    assert_eq!(
+        ram.read(8, MemAccessSize::U32).expect("ram atomic result"),
+        15
+    );
+    assert_eq!(boundary.next_event_ns(), Some(60));
+    boundary.sync(60).expect("sync 60");
+    assert_eq!(sink0.lower_count(), 1);
+    assert_eq!(boundary.next_event_ns(), None);
+
+    let obs = observer.lock().unwrap();
+    let delivered: Vec<&Vec<rhetsim_external::EventResult>> = obs
+        .requests
+        .iter()
+        .filter(|(op, results)| op == "sync" && !results.is_empty())
+        .map(|(_, results)| results)
+        .collect();
+    assert_eq!(delivered.len(), 3);
+    assert_eq!(delivered[0][0].event_id, 2);
+    assert_eq!(delivered[0][0].data.as_deref(), Some("44332211"));
+    assert_eq!(delivered[1][0].event_id, 3);
+    assert_eq!(delivered[1][0].status, ResponseStatus::Ok);
+    assert_eq!(delivered[2][0].event_id, 5);
+    assert_eq!(delivered[2][0].old, Some(10));
+}
+
+#[test]
+fn external_irq_idempotent_and_lifecycle_cleanup() {
+    let mut config = TestDoubleConfig::new();
+    config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 10,
+        irq_id: "irq0".into(),
+        action: "raise".into(),
+    });
+    config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 15,
+        irq_id: "irq0".into(),
+        action: "raise".into(),
+    });
+    config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 20,
+        irq_id: "irq0".into(),
+        action: "lower".into(),
+    });
+    let build = build_external(
+        vec![external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000)],
+        vec![irq_desc("irq0", 5, IrqKind::Level)],
+        config,
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    let sink = Arc::new(Sink::new());
+    boundary
+        .bind_irq_lines(vec![(
+            "irq0".into(),
+            IrqLine::new(sink.clone() as Arc<dyn IrqSink>, 5),
+        )])
+        .expect("bind");
+    boundary.arm().expect("arm");
+    boundary.sync(10).expect("raise");
+    boundary.sync(15).expect("duplicate raise");
+    assert_eq!(sink.raise_count(), 1, "level raise is idempotent");
+    boundary.quiesce().expect("quiesce");
+    assert_eq!(boundary.state(), BoundaryState::Quiesced);
+    assert_eq!(sink.lower_count(), 1, "quiesce lowers latched level line");
+    assert!(matches!(
+        build.window_views[0].read(0, MemAccessSize::U8),
+        Err(RhetError::InvalidState(_))
+    ));
+    boundary.arm().expect("re-arm");
+    boundary.reset().expect("reset");
+    assert_eq!(boundary.state(), BoundaryState::Created);
+    assert_eq!(boundary.epoch(), 1);
+    boundary.arm().expect("arm new epoch");
+    assert_eq!(boundary.epoch(), 1);
+    assert_eq!(boundary.state(), BoundaryState::Armed);
+    build.window_views[0]
+        .read(0, MemAccessSize::U8)
+        .expect("read after reset re-arm");
+    boundary.shutdown().expect("shutdown");
+    assert_eq!(boundary.state(), BoundaryState::Created);
+}
+
+#[test]
+fn external_power_off_drops_events_and_returns_target_off() {
+    let (mut config, observer) = TestDoubleConfig::new().with_observer();
+    config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 10,
+        irq_id: "irq0".into(),
+        action: "raise".into(),
+    });
+    config.schedule_event(TestDoubleEvent::LocalMem {
+        time_ns: 10,
+        window: 1,
+        offset: 0,
+        op: TestDoubleLocalMemOp::Write {
+            data: vec![1, 2, 3, 4],
+        },
+    });
+    let windows = vec![
+        external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000),
+        external_window(1, WindowSide::B, 0x3000, 0x1000, 0x8000_0000),
+    ];
+    let build = build_external(
+        windows,
+        vec![irq_desc("irq0", 5, IrqKind::Level)],
+        config,
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    let ram = LocalRam::new(0x1000);
+    let bus = local_bus(&ram, 0x8000_0000);
+    boundary
+        .attach_mem_bus(BoundarySideId::A, bus)
+        .expect("attach");
+    let sink = Arc::new(Sink::new());
+    boundary
+        .bind_irq_lines(vec![(
+            "irq0".into(),
+            IrqLine::new(sink.clone() as Arc<dyn IrqSink>, 5),
+        )])
+        .expect("bind");
+    let checker = Arc::new(MemChecker::new(CheckerMode::Warn));
+    boundary.set_checker(Arc::clone(&checker) as Arc<dyn Checker>);
+    boundary.arm().expect("arm");
+    boundary
+        .set_power_state(BoundarySideId::A, rhetsim_kit::DomainPowerState::Off)
+        .expect("power off");
+    assert!(matches!(
+        build.window_views[0].read(0, MemAccessSize::U8),
+        Err(RhetError::TargetOff(_))
+    ));
+    boundary.sync(10).expect("sync while off");
+    assert_eq!(sink.raise_count(), 0);
+    let mut bytes = [0u8; 4];
+    ram.read_bulk(0, &mut bytes).expect("ram read");
+    assert_eq!(bytes, [0u8; 4], "dropped local_mem write must not apply");
+    boundary.sync(20).expect("sync drain results");
+    {
+        let obs = observer.lock().unwrap();
+        let last = obs.requests.last().expect("sync observed");
+        assert_eq!(last.0, "sync");
+        assert_eq!(last.1.len(), 1);
+        assert_eq!(last.1[0].status, ResponseStatus::TargetOff);
+    }
+    assert!(checker
+        .violations()
+        .iter()
+        .any(|violation| violation.rule == "external_target_off"));
+    let metrics = boundary.metrics_snapshot();
+    assert!(metrics
+        .iter()
+        .any(|(name, value)| name == "events_dropped" && *value >= 2));
+}
+
+#[test]
+fn external_side_b_coverage_and_fault_handling() {
+    // Uncovered side-b target is rejected at bus attach (realize).
+    let build = build_external(
+        vec![external_window(
+            0,
+            WindowSide::B,
+            0x3000,
+            0x1000,
+            0x7000_0000,
+        )],
+        Vec::new(),
+        TestDoubleConfig::new(),
+        Vec::new(),
+        None,
+    );
+    let mut boundary = build.boundary;
+    let ram = LocalRam::new(0x1000);
+    let bus = local_bus(&ram, 0x8000_0000);
+    let error = boundary
+        .attach_mem_bus(BoundarySideId::A, bus)
+        .expect_err("uncovered side-b target");
+    assert!(matches!(error, RhetError::RealizeFailed(_)), "{error}");
+    assert!(error.to_string().contains("not fully covered"));
+
+    // Undeclared IRQ is a protocol error and faults the boundary stably.
+    let mut config = TestDoubleConfig::new();
+    config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 5,
+        irq_id: "missing".into(),
+        action: "raise".into(),
+    });
+    let build = build_external(
+        vec![external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000)],
+        vec![irq_desc("irq0", 5, IrqKind::Level)],
+        config,
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    let sink = Arc::new(Sink::new());
+    boundary
+        .bind_irq_lines(vec![(
+            "irq0".into(),
+            IrqLine::new(sink.clone() as Arc<dyn IrqSink>, 5),
+        )])
+        .expect("bind");
+    let checker = Arc::new(MemChecker::new(CheckerMode::Warn));
+    boundary.set_checker(Arc::clone(&checker) as Arc<dyn Checker>);
+    boundary.arm().expect("arm");
+    let first = boundary.sync(5).expect_err("unknown irq");
+    assert!(matches!(first, RhetError::ProtocolError(_)), "{first}");
+    let second = boundary.sync(6).expect_err("faulted boundary");
+    assert!(matches!(second, RhetError::ProtocolError(_)), "{second}");
+    let view_error = build.window_views[0]
+        .read(0, MemAccessSize::U8)
+        .expect_err("faulted access");
+    assert!(matches!(view_error, RhetError::ProtocolError(_)));
+    assert!(checker
+        .violations()
+        .iter()
+        .any(|violation| violation.rule == "external_protocol"));
+    let metrics = boundary.metrics_snapshot();
+    assert!(metrics
+        .iter()
+        .any(|(name, value)| name == "faults" && *value == 1));
+    assert!(metrics
+        .iter()
+        .any(|(name, value)| name == "protocol_errors" && *value >= 1));
+
+    // Kind mismatch is fail-closed.
+    let mut config = TestDoubleConfig::new();
+    config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 5,
+        irq_id: "irq0".into(),
+        action: "pulse".into(),
+    });
+    let build = build_external(
+        Vec::new(),
+        vec![irq_desc("irq0", 5, IrqKind::Level)],
+        config,
+        Vec::new(),
+        None,
+    );
+    let mut boundary = build.boundary;
+    boundary
+        .bind_irq_lines(vec![(
+            "irq0".into(),
+            IrqLine::new(Arc::new(Sink::new()) as Arc<dyn IrqSink>, 5),
+        )])
+        .expect("bind");
+    boundary.arm().expect("arm");
+    let error = boundary.sync(5).expect_err("kind mismatch");
+    assert!(matches!(error, RhetError::ProtocolError(_)), "{error}");
+
+    // Connection fault faults the boundary and prevents silent retry.
+    let mut config = TestDoubleConfig::new();
+    config.disconnect_on_request(2);
+    let build = build_external(
+        vec![external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000)],
+        Vec::new(),
+        config,
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    boundary.arm().expect("arm");
+    let error = build.window_views[0]
+        .read(0, MemAccessSize::U8)
+        .expect_err("injected disconnect");
+    assert!(matches!(error, RhetError::ProtocolError(_)), "{error}");
+    let again = build.window_views[0]
+        .read(0, MemAccessSize::U8)
+        .expect_err("fault stays");
+    assert!(matches!(again, RhetError::ProtocolError(_)));
+    let metrics = boundary.metrics_snapshot();
+    assert!(metrics
+        .iter()
+        .any(|(name, value)| name == "faults" && *value == 1));
+}
+
+#[test]
+fn external_status_error_mapping() {
+    let cases = [
+        (ResponseStatus::Unmapped, "unmapped"),
+        (ResponseStatus::PermissionDenied, "permission"),
+        (ResponseStatus::TargetOff, "target off"),
+        (ResponseStatus::InvalidState, "invalid state"),
+        (ResponseStatus::NotSupported, "not supported"),
+        (ResponseStatus::ProtocolError, "protocol"),
+        (ResponseStatus::InternalError, "internal"),
+    ];
+    for (status, detail) in cases {
+        let mut config = TestDoubleConfig::new();
+        config.fail_op_with_detail("mem_read", status, Some(detail.into()));
+        let build = build_external(
+            vec![external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000)],
+            Vec::new(),
+            config,
+            vec![(UnitId::new("root::ext0__extwin0"), 0)],
+            None,
+        );
+        let mut boundary = build.boundary;
+        boundary.arm().expect("arm");
+        let error = build.window_views[0]
+            .read(0, MemAccessSize::U8)
+            .expect_err("injected status");
+        let mapped = match status {
+            ResponseStatus::Unmapped => matches!(error, RhetError::AddressNotMapped(_)),
+            ResponseStatus::PermissionDenied => matches!(error, RhetError::PermissionDenied(_)),
+            ResponseStatus::TargetOff => matches!(error, RhetError::TargetOff(_)),
+            ResponseStatus::InvalidState => matches!(error, RhetError::InvalidState(_)),
+            ResponseStatus::NotSupported => matches!(error, RhetError::NotSupported(_)),
+            ResponseStatus::ProtocolError => matches!(error, RhetError::ProtocolError(_)),
+            ResponseStatus::InternalError => matches!(error, RhetError::Internal(_)),
+            ResponseStatus::Ok => false,
+        };
+        assert!(mapped, "status {status:?} mapped to {error:?}");
+        assert_eq!(boundary.state(), BoundaryState::Armed);
+    }
+}
+
+#[test]
+fn external_boundary_determinism_and_multi_instance_isolation() {
+    let make_timeline = || Timeline::handle(7);
+    let run = |timeline: rhetsim_core::time::TimelineHandle, value: u8| {
+        let mut config = TestDoubleConfig::new();
+        config.schedule_event(TestDoubleEvent::Irq {
+            time_ns: 10,
+            irq_id: "irq0".into(),
+            action: "raise".into(),
+        });
+        config.schedule_event(TestDoubleEvent::LocalMem {
+            time_ns: 20,
+            window: 1,
+            offset: 0,
+            op: TestDoubleLocalMemOp::Write {
+                data: vec![value, value],
+            },
+        });
+        let windows = vec![
+            external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000),
+            external_window(1, WindowSide::B, 0x3000, 0x1000, 0x8000_0000),
+        ];
+        let build = build_external(
+            windows,
+            vec![irq_desc("irq0", 5, IrqKind::Level)],
+            config,
+            vec![(UnitId::new("root::ext0__extwin0"), 0)],
+            Some(timeline),
+        );
+        let mut boundary = build.boundary;
+        let ram = LocalRam::new(0x1000);
+        let bus = local_bus(&ram, 0x8000_0000);
+        boundary
+            .attach_mem_bus(BoundarySideId::A, bus)
+            .expect("attach");
+        let sink = Arc::new(Sink::new());
+        boundary
+            .bind_irq_lines(vec![(
+                "irq0".into(),
+                IrqLine::new(sink.clone() as Arc<dyn IrqSink>, 5),
+            )])
+            .expect("bind");
+        boundary.arm().expect("arm");
+        boundary.sync(10).expect("sync10");
+        boundary.sync(20).expect("sync20");
+        let mut written = [0u8; 2];
+        ram.read_bulk(0, &mut written).expect("ram read");
+        written
+    };
+    let timeline_a = make_timeline();
+    let timeline_b = make_timeline();
+    let written_a = run(Arc::clone(&timeline_a), 0x11);
+    let written_b = run(Arc::clone(&timeline_b), 0x11);
+    assert_eq!(written_a, [0x11, 0x11]);
+    assert_eq!(written_b, [0x11, 0x11]);
+    let jsonl_a = timeline_a.lock().unwrap().to_jsonl();
+    let jsonl_b = timeline_b.lock().unwrap().to_jsonl();
+    assert_eq!(jsonl_a, jsonl_b, "deterministic event timeline");
+    assert!(jsonl_a.contains("boundary.ext.arm"));
+    assert!(jsonl_a.contains("boundary.ext.irq"));
+    assert!(jsonl_a.contains("boundary.ext.local_mem"));
+
+    // Multi-instance isolation: two boundaries have independent adapter state.
+    let build_one = build_external(
+        vec![external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000)],
+        Vec::new(),
+        TestDoubleConfig::new(),
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let build_two = build_external(
+        vec![external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000)],
+        Vec::new(),
+        TestDoubleConfig::new(),
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut one = build_one.boundary;
+    let mut two = build_two.boundary;
+    one.arm().expect("arm one");
+    two.arm().expect("arm two");
+    build_one.window_views[0]
+        .write(0, MemAccessSize::U32, 0x1111)
+        .expect("write one");
+    build_two.window_views[0]
+        .write(0, MemAccessSize::U32, 0x2222)
+        .expect("write two");
+    assert_eq!(
+        build_one.window_views[0]
+            .read(0, MemAccessSize::U32)
+            .expect("read one"),
+        0x1111
+    );
+    assert_eq!(
+        build_two.window_views[0]
+            .read(0, MemAccessSize::U32)
+            .expect("read two"),
+        0x2222
+    );
 }

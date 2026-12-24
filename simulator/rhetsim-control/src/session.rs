@@ -162,6 +162,10 @@ pub trait SessionRuntime {
     fn checker_snapshot(&self) -> Option<CheckerBundle> {
         None
     }
+    /// Boundary evidence records (external adapter metadata/counters).
+    fn boundary_evidence(&self) -> Option<Value> {
+        None
+    }
     /// Submit one mutating hotplug request.
     fn hotplug_submit(&mut self, _request: SlotRequest) -> Result<SlotSubmit, String> {
         Err("hotplug is not available in this session".to_string())
@@ -242,6 +246,7 @@ pub struct Session {
     console_available: bool,
     metrics: Option<MetricsBundle>,
     checker: Option<CheckerBundle>,
+    boundaries: Option<Value>,
     timeline: TimelineHandle,
     active_correlation: Option<ActiveCorrelation>,
     timeline_checker_recorded: bool,
@@ -291,6 +296,7 @@ impl Session {
             console_available: false,
             metrics: None,
             checker: None,
+            boundaries: None,
             timeline: Timeline::handle(0),
             active_correlation: None,
             timeline_checker_recorded: false,
@@ -525,6 +531,10 @@ impl Session {
         if let Some(checker) = checker {
             self.checker = Some(checker);
         }
+        self.boundaries = self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.boundary_evidence());
     }
 
     /// Record a canonical timeline event at the current step/simulated time.

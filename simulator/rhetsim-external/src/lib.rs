@@ -26,6 +26,7 @@ pub use message::{
     MAX_EVENTS_PER_RESPONSE, MAX_EVENT_RESULTS, MAX_EXTERNAL_WRITE_BYTES,
 };
 pub use transport::{
-    connect_transport, parse_endpoint, Endpoint, ExternalConnectConfig, TestDoubleTransport,
-    Transport,
+    connect_transport, parse_endpoint, Endpoint, ExternalConnectConfig, TestDoubleConfig,
+    TestDoubleEvent, TestDoubleLocalMemOp, TestDoubleObservation, TestDoubleStatusError,
+    TestDoubleTransport, Transport,
 };

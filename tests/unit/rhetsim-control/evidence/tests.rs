@@ -51,6 +51,7 @@ fn input<'a>(metadata: &'a EvidenceMetadata) -> EvidenceInput<'a> {
         timeline: None,
         ips: None,
         slots: None,
+        boundaries: None,
     }
 }
 

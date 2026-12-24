@@ -131,6 +131,7 @@ fn config(
         endpoint: endpoint.map(str::to_string),
         command,
         timeout,
+        test_double: Default::default(),
     }
 }
 

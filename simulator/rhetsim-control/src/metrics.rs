@@ -405,6 +405,40 @@ pub fn collect_metrics(
             ));
         }
     }
+    for boundary in platform.boundaries() {
+        let samples = boundary.metrics_snapshot();
+        if samples.is_empty() {
+            continue;
+        }
+        let descriptors = samples
+            .iter()
+            .map(|(name, _)| MetricDescriptorRecord {
+                name: name.clone(),
+                unit: "count",
+                kind: "counter",
+                invariant: true,
+                description: format!("boundary '{}' counter", boundary.id()),
+            })
+            .collect();
+        let sample_records = samples
+            .iter()
+            .map(|(name, value)| MetricSampleRecord {
+                name: name.clone(),
+                value: *value,
+                canonical: true,
+            })
+            .collect();
+        units.push(MetricUnitRecord {
+            id: format!("boundary:{}", boundary.id()),
+            kind: boundary.kind().name().to_string(),
+            domain: boundary.sides()[0].domain.as_str().to_string(),
+            model: Some("boundary".to_string()),
+            fidelity: Some("functional".to_string()),
+            deterministic: true,
+            descriptors,
+            samples: sample_records,
+        });
+    }
     MetricsBundle::from_units(units)
 }
 

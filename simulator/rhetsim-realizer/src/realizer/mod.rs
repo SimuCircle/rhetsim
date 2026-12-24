@@ -252,7 +252,7 @@ impl Realizer {
         let plans = expanded.domain_plan()?;
         let shared_plan = SharedPlan::build(&plans, &self.catalog)?;
         let world_map = domain_worlds(&expanded)?;
-        let mut boundary_set = BoundarySet::build(&expanded, &plans)?;
+        let mut boundary_set = BoundarySet::build(&expanded, &plans, self.timeline.clone())?;
         let mut fidelity = BTreeMap::new();
         let mut requested_fidelity = BTreeMap::new();
         let mut warnings = scope_plan.warnings().to_vec();
@@ -330,7 +330,7 @@ impl Realizer {
                     "realized platform has no root domain".to_string(),
                 )
             })?;
-        Ok(Platform {
+        let mut platform = Platform {
             name: expanded.name.clone(),
             domains,
             root_index,
@@ -347,7 +347,9 @@ impl Realizer {
             domain_run_gates,
             world_map,
             services,
-        })
+        };
+        platform.publish_power_states();
+        Ok(platform)
     }
 
     /// Realize only the root domain for the boot path.
@@ -465,7 +467,7 @@ impl Realizer {
                 )));
             }
         }
-        let mut boundary_set = BoundarySet::build(&expanded, &plans)?;
+        let mut boundary_set = BoundarySet::build(&expanded, &plans, self.timeline.clone())?;
         let realized: Vec<DomainPlan<'_>> = plans
             .iter()
             .filter(|plan| !plan.path.is_root() && !booted.contains(&plan.path))

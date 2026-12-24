@@ -1,0 +1,78 @@
+# External-domain data-plane reference fixture (EXT-2).
+#
+# test_double exposes one side-A MMIO window (local -> external) and one
+# side-B local-memory window (external -> local DRAM), plus one level IRQ
+# routed to the local PLIC. The in-process test double also supports
+# scheduled event / error / disconnect injection via its Rust test API for
+# conformance and fault-injection tests.
+schema_version = 2
+name = "external-domain"
+
+[[domains]]
+id = "root"
+
+[[domains.units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+[domains.units.config]
+size = 67108864
+base = 0x80000000
+
+[[domains.units]]
+id = "plic0"
+kind = "rhetsim-intc-plic"
+[domains.units.config]
+num_sources = 32
+num_contexts = 2
+
+[[domains.buses]]
+kind = "mem"
+id = "root-sys"
+initiators = []
+targets = [
+  { unit = "dram0", base = 0x80000000 },
+]
+
+[[domains]]
+id = "ext"
+parent = "root"
+execution = "passive"
+
+[[boundaries]]
+id = "ext0"
+kind = "external_domain"
+owner = "platform"
+
+[[boundaries.sides]]
+domain = "root"
+window_base = 0
+window_size = 0
+
+[[boundaries.sides]]
+domain = "ext"
+window_base = 0
+window_size = 0
+
+[boundaries.external]
+adapter = "test_double"
+endpoint = "inproc"
+protocol_version = 1
+timeout_ms = 2500
+
+[[boundaries.external.windows]]
+side = "a"
+base = 0x100000000
+size = 0x1000
+target_base = 0x2000
+
+[[boundaries.external.windows]]
+side = "b"
+base = 0x3000
+size = 0x1000
+target_base = 0x80000000
+
+[[boundaries.external.irqs]]
+id = "irq0"
+line = 1
+sink = "plic0"
+kind = "level"

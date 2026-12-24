@@ -48,9 +48,9 @@ pub use behavior::{
 pub use boundary::{
     encode_power_status, Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind,
     BoundaryPowerCompletion, BoundaryPowerPhase, BoundaryPowerRequest, BoundaryPowerResult,
-    BoundaryProbe, BoundarySide, BoundarySideId, BoundaryState, CHANNEL_REG_POWER_ACK,
-    CHANNEL_REG_POWER_REQ, CHANNEL_REG_POWER_STATE, CHANNEL_REG_POWER_STATUS, CHANNEL_WINDOW_MIN,
-    CHANNEL_WINDOW_SIZE,
+    BoundaryProbe, BoundarySide, BoundarySideId, BoundaryState, BoundarySync,
+    CHANNEL_REG_POWER_ACK, CHANNEL_REG_POWER_REQ, CHANNEL_REG_POWER_STATE,
+    CHANNEL_REG_POWER_STATUS, CHANNEL_WINDOW_MIN, CHANNEL_WINDOW_SIZE,
 };
 pub use catalog::{
     shared_catalog, ClassFactory, ComponentCatalog, ModelProvider, ModelProviderFactory,

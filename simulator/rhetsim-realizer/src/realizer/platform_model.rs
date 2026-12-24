@@ -266,6 +266,39 @@ impl Platform {
             .map(|boundary| boundary.as_ref())
     }
 
+    /// Synchronize every boundary to `time_ns` (quantum/step boundary and
+    /// before idle time advancement).
+    pub fn sync_boundaries(&mut self, time_ns: u64) -> RhetResult<()> {
+        for boundary in &mut self.boundaries {
+            boundary.sync(time_ns)?;
+        }
+        Ok(())
+    }
+
+    /// Earliest pending boundary event time, if any.
+    pub fn next_boundary_event_ns(&self) -> Option<u64> {
+        self.boundaries
+            .iter()
+            .filter_map(|boundary| boundary.next_event_ns())
+            .min()
+    }
+
+    /// Shared synchronization handles for runtime polling closures.
+    pub fn boundary_sync_handles(&self) -> Vec<Arc<dyn rhetsim_kit::BoundarySync>> {
+        self.boundaries
+            .iter()
+            .filter_map(|boundary| boundary.sync_handle())
+            .collect()
+    }
+
+    /// Boundary-owned evidence records.
+    pub fn boundary_evidence(&self) -> Vec<serde_json::Value> {
+        self.boundaries
+            .iter()
+            .filter_map(|boundary| boundary.evidence())
+            .collect()
+    }
+
     /// Bind an adapter-owned execution gate to a domain (F1.12).
     pub fn bind_domain_run_gate(&mut self, path: DomainPath, gate: Arc<dyn RunGate>) {
         self.domain_run_gates.insert(path, gate);
@@ -485,11 +518,12 @@ impl Platform {
     }
 
     /// Publish every boundary side's peer-domain power state.
-    fn publish_power_states(&mut self) {
+    pub(crate) fn publish_power_states(&mut self) {
         for boundary in &mut self.boundaries {
-            if !boundary
-                .capabilities()
-                .contains(BoundaryCapabilities::POWER_CONTROL)
+            if boundary.kind() != rhetsim_kit::BoundaryKind::ExternalDomain
+                && !boundary
+                    .capabilities()
+                    .contains(BoundaryCapabilities::POWER_CONTROL)
             {
                 continue;
             }

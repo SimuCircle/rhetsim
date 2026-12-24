@@ -7,12 +7,13 @@
 
 use crate::boundary_channel::{ChannelBoundary, ChannelBuild, DeclarativeBoundary};
 use crate::boundary_ext::{
-    ExternalDomainBoundary, FabricPortBoundary, FabricRoute, IrqDomainBoundary, IrqDomainState,
-    PcieFunctionBoundary, PcieFunctionRouting, RemapMsiSender, SecurityBoundary,
-    TranslationDomainBoundary,
+    ExternalBoundaryShared, ExternalDomainBoundary, FabricPortBoundary, FabricRoute,
+    IrqDomainBoundary, IrqDomainState, PcieFunctionBoundary, PcieFunctionRouting, RemapMsiSender,
+    SecurityBoundary, TranslationDomainBoundary,
 };
 use crate::dma_port::{DmaPort, DmaPortRegistry};
 use crate::realizer::DomainRuntime;
+use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::dma_port::DmaPortLookup;
 use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::function_reset::{FunctionResetLookup, FunctionResetSink};
@@ -28,6 +29,7 @@ use rhetsim_core::service::{
     TRANSLATION_DOMAIN_SERVICE_KEY,
 };
 use rhetsim_core::sync::MutexExt;
+use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_external::{
     ExternalConnectConfig, ExternalHelloRequest, ExternalIrqDesc as WireIrqDesc, IrqKind,
@@ -57,6 +59,18 @@ pub(crate) struct BoundarySet {
     translation_domains: Arc<TranslationDomainRegistry>,
     irq_domains: Arc<IrqDomainRegistry>,
     pending_irq_routes: Vec<PendingIrqRoute>,
+    external_shared: BTreeMap<String, Arc<ExternalBoundaryShared>>,
+    pending_external_irqs: Vec<PendingExternalIrq>,
+    external_bus_bindings: Vec<(String, DomainPath, String)>,
+}
+
+/// One `external.irqs` route waiting for its side-A sink unit.
+struct PendingExternalIrq {
+    boundary_id: String,
+    domain: DomainPath,
+    sink_id: UnitId,
+    irq_id: String,
+    line: u32,
 }
 
 /// Boundary-owned TranslationDomain programming handles keyed by boundary id.
@@ -155,7 +169,11 @@ pub(crate) struct BoundaryViewBinding {
 
 impl BoundarySet {
     /// Build boundary runtimes and distribute side views to their domains.
-    pub(crate) fn build(expanded: &ExpandedManifest, plans: &[DomainPlan<'_>]) -> RhetResult<Self> {
+    pub(crate) fn build(
+        expanded: &ExpandedManifest,
+        plans: &[DomainPlan<'_>],
+        timeline: Option<TimelineHandle>,
+    ) -> RhetResult<Self> {
         let mut set = Self::default();
         // Translation and IRQ domain state must exist before a PCIe function
         // or a DMA port references it, so build the shared state in a prepass
@@ -411,6 +429,17 @@ impl BoundarySet {
                         resolve_side_without_bus(desc, side_desc_a, BoundarySideId::A, plans)?;
                     let side_b =
                         resolve_side_without_bus(desc, side_desc_b, BoundarySideId::B, plans)?;
+                    let side_a_plan = plans
+                        .iter()
+                        .find(|plan| plan.domain.id == side_desc_a.domain)
+                        .ok_or_else(|| {
+                            RhetError::InvalidConfig(format!(
+                                "boundary '{}': unknown side A domain '{}'",
+                                desc.id, side_desc_a.domain
+                            ))
+                        })?;
+                    let bus_a =
+                        resolve_mem_bus(desc, side_desc_a, &BoundarySideId::A, side_a_plan)?;
                     let fallback;
                     let external = match &desc.external {
                         Some(external) => external,
@@ -429,8 +458,9 @@ impl BoundarySet {
                         endpoint: external.endpoint.clone(),
                         command: external.command.clone(),
                         timeout: Duration::from_millis(timeout_ms),
+                        test_double: Default::default(),
                     };
-                    let windows = external
+                    let windows: Vec<WindowDesc> = external
                         .windows
                         .iter()
                         .enumerate()
@@ -474,13 +504,65 @@ impl BoundarySet {
                         epoch: 0,
                         event_results: Vec::new(),
                     };
-                    set.runtimes.push(Box::new(ExternalDomainBoundary::new(
+                    let mut view_specs = Vec::new();
+                    for (index, window) in external.windows.iter().enumerate() {
+                        if window.side == BoundarySideId::A {
+                            let view_id = side_a_plan
+                                .path
+                                .qualify(&format!("{}__extwin{}", desc.id, index));
+                            view_specs.push((view_id, index as u32));
+                        }
+                    }
+                    let build = ExternalDomainBoundary::build(
                         BoundaryId::new(desc.id.clone()),
-                        [side_a, side_b],
+                        [side_a.clone(), side_b.clone()],
                         desc.capabilities(),
                         connect,
                         hello,
-                    )));
+                        view_specs,
+                        timeline.clone(),
+                    )?;
+                    for view in build.window_views {
+                        let window_id = view.window_id();
+                        let window = external.windows.get(window_id as usize).ok_or_else(|| {
+                            RhetError::RealizeFailed(format!(
+                                "boundary '{}': window view {window_id} has no manifest window",
+                                desc.id
+                            ))
+                        })?;
+                        let view_id = view.id().clone();
+                        set.bindings.entry(side_a.domain.clone()).or_default().push(
+                            BoundaryViewBinding {
+                                boundary_id: desc.id.clone(),
+                                side: BoundarySideId::A,
+                                view_id,
+                                bus: bus_a.clone(),
+                                window_base: window.base,
+                                window_size: window.size,
+                                irq: None,
+                                irq_sink: None,
+                                unit: Some(Arc::new(Mutex::new(Box::new(view) as Box<dyn Unit>))),
+                            },
+                        );
+                    }
+                    for irq in &external.irqs {
+                        let sink_id = side_a_plan.path.qualify(&irq.sink);
+                        set.pending_external_irqs.push(PendingExternalIrq {
+                            boundary_id: desc.id.clone(),
+                            domain: side_a_plan.path.clone(),
+                            sink_id,
+                            irq_id: irq.id.clone(),
+                            line: irq.line,
+                        });
+                    }
+                    set.external_shared
+                        .insert(desc.id.clone(), Arc::clone(&build.shared));
+                    set.external_bus_bindings.push((
+                        desc.id.clone(),
+                        side_a_plan.path.clone(),
+                        bus_a,
+                    ));
+                    set.runtimes.push(Box::new(build.boundary));
                 }
                 BoundaryKind::Cxl | BoundaryKind::Chiplet => {
                     let side_a =
@@ -707,6 +789,75 @@ impl BoundarySet {
     /// Take the side views belonging to one domain.
     pub(crate) fn take_bindings(&mut self, path: &DomainPath) -> Vec<BoundaryViewBinding> {
         self.bindings.remove(path).unwrap_or_default()
+    }
+
+    /// Resolve external-domain IRQ sink lines in one realized domain.
+    pub(crate) fn bind_external_irqs(
+        &mut self,
+        path: &DomainPath,
+        unit_reg: &UnitRegistry,
+    ) -> RhetResult<()> {
+        let mut by_boundary: BTreeMap<String, Vec<(String, IrqLine)>> = BTreeMap::new();
+        for pending in self
+            .pending_external_irqs
+            .iter()
+            .filter(|pending| &pending.domain == path)
+        {
+            let sink = unit_reg.get(&pending.sink_id).and_then(|unit| {
+                unit.lock_or_recover()
+                    .capability_owned::<rhetsim_kit::unit::IrqSinkCapability>()
+            });
+            let Some(sink) = sink else {
+                return Err(RhetError::RealizeFailed(format!(
+                    "boundary '{}': external irq '{}' sink '{}' is not an IrqSink",
+                    pending.boundary_id, pending.irq_id, pending.sink_id
+                )));
+            };
+            by_boundary
+                .entry(pending.boundary_id.clone())
+                .or_default()
+                .push((pending.irq_id.clone(), IrqLine::new(sink, pending.line)));
+        }
+        for (boundary_id, lines) in by_boundary {
+            let shared = self.external_shared.get(&boundary_id).ok_or_else(|| {
+                RhetError::RealizeFailed(format!(
+                    "boundary '{}': external shared state is missing",
+                    boundary_id
+                ))
+            })?;
+            shared.bind_irq_lines(lines)?;
+        }
+        Ok(())
+    }
+
+    /// Attach side-A memory buses to external boundaries realized in `path`.
+    pub(crate) fn attach_external_buses_for_domain(
+        &mut self,
+        path: &DomainPath,
+        buses: &std::collections::HashMap<String, Arc<MemBus>>,
+    ) -> RhetResult<()> {
+        let bindings: Vec<(String, String)> = self
+            .external_bus_bindings
+            .iter()
+            .filter(|(_, domain, _)| domain == path)
+            .map(|(boundary_id, _, bus)| (boundary_id.clone(), bus.clone()))
+            .collect();
+        for (boundary_id, bus_id) in bindings {
+            let bus = buses.get(&bus_id).cloned().ok_or_else(|| {
+                RhetError::RealizeFailed(format!(
+                    "boundary '{}': side A memory bus '{}' was not realized",
+                    boundary_id, bus_id
+                ))
+            })?;
+            let shared = self.external_shared.get(&boundary_id).ok_or_else(|| {
+                RhetError::RealizeFailed(format!(
+                    "boundary '{}': external shared state is missing",
+                    boundary_id
+                ))
+            })?;
+            shared.attach_mem_bus(BoundarySideId::A, bus)?;
+        }
+        Ok(())
     }
 
     /// Arm every boundary after all domains have been realized.
