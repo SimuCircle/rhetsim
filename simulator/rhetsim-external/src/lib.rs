@@ -5,11 +5,13 @@
 //! by the `external_domain` boundary runtime. It depends on foundation only.
 
 pub mod client;
+pub mod conformance;
 pub mod frame;
 pub mod message;
 pub mod transport;
 
 pub use client::ExternalClient;
+pub use conformance::{run_conformance, ConformanceCheck, ConformanceReport};
 pub use frame::{
     decode_frame, decode_header, encode_frame, Frame, FrameHeader, FrameType, HEADER_LEN, MAGIC,
     MAX_FRAME_PAYLOAD, PROTOCOL_VERSION,

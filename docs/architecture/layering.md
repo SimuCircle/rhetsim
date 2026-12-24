@@ -283,9 +283,10 @@ simulator/
 - `rhetsim-external`：外部模拟器适配器的 RHEX 帧编解码（16 字节大端帧头，
   严格长度/版本/flags/类型校验）、strict JSON 消息 schema 与上限校验、
   `unix:<path>`/`stdio`/`inproc` transport（含直接 exec 子进程监督与超时）、
-  以及 `hello`/`quiesce`/`reset`/`shutdown` 握手与生命周期客户端；
-  `rhetsim-realizer` 的 `ExternalDomainBoundary` 在 `arm` 时建立 transport
-  并执行握手。该 crate 只依赖 foundation，不反向依赖 simulator/entry。
+  `hello`/`quiesce`/`reset`/`shutdown` 握手与生命周期客户端，以及可复用的
+  `run_conformance` 适配器协议一致性套件（test_double 与 stdio/Unix mock
+  进程覆盖）；`rhetsim-realizer` 的 `ExternalDomainBoundary` 在 `arm` 时建立
+  transport 并执行握手。该 crate 只依赖 foundation，不反向依赖 simulator/entry。
 - `rhetsim-qemu-adapter`：QMP 兼容层的线协议消息类型（`qmp::types`）。
 - 不承载 QEMU CLI 解析或 QMP 服务端；本地 unix-socket QMP 前端在
   `entry/rhetsim-cli/src/qmp_monitor.rs`，把请求映射到 control 的

@@ -13,6 +13,7 @@ use rhetsim_core::qos::{QosCompletion, TimedQosAdapter};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::{ClockDomain, TimelineHandle};
 use rhetsim_core::unit::UnitId;
+use rhetsim_kit::BoundarySync;
 use std::sync::{Arc, Mutex};
 
 /// Record one QoS completion as an observed timeline event.
@@ -105,6 +106,7 @@ impl FabricQosClock {
 pub struct SerializedTimingPoller {
     coordinator: Arc<TimingCoordinator>,
     lock: Mutex<()>,
+    boundary_sync: Option<Arc<BoundarySyncPoller>>,
 }
 
 impl SerializedTimingPoller {
@@ -113,7 +115,15 @@ impl SerializedTimingPoller {
         Self {
             coordinator,
             lock: Mutex::new(()),
+            boundary_sync: None,
         }
+    }
+
+    /// Synchronize external boundaries on the same scope clock as `timer`
+    /// while holding the poll lock.
+    pub fn with_boundary_sync(mut self, boundary_sync: Arc<BoundarySyncPoller>) -> Self {
+        self.boundary_sync = Some(boundary_sync);
+        self
     }
 
     /// Read `timer` and advance the coordinator under the poll lock.
@@ -124,6 +134,61 @@ impl SerializedTimingPoller {
     ) -> RhetResult<TimingAdvance> {
         let _guard = self.lock.lock_or_recover();
         let ticks = timer.time_ticks();
-        self.coordinator.advance_ticks(ticks, ns_per_tick)
+        let advance = self.coordinator.advance_ticks(ticks, ns_per_tick)?;
+        if let Some(boundary_sync) = &self.boundary_sync {
+            boundary_sync.sync_to(ticks.saturating_mul(ns_per_tick))?;
+        }
+        Ok(advance)
+    }
+}
+
+/// Serialized boundary sync handle for boot/free-running polling closures.
+pub struct BoundarySyncPoller {
+    handles: Vec<Arc<dyn BoundarySync>>,
+    last_time_ns: Mutex<Option<u64>>,
+}
+
+impl BoundarySyncPoller {
+    /// Collect boundary sync handles from a realized platform.
+    pub fn new(platform: &rhetsim_realizer::Platform) -> Self {
+        Self::from_handles(platform.boundary_sync_handles())
+    }
+
+    /// Build from explicit boundary sync handles.
+    pub fn from_handles(handles: Vec<Arc<dyn BoundarySync>>) -> Self {
+        Self {
+            handles,
+            last_time_ns: Mutex::new(None),
+        }
+    }
+
+    /// Whether any armed boundary participates in time synchronization.
+    pub fn is_empty(&self) -> bool {
+        self.handles.is_empty()
+    }
+
+    /// Sync every boundary to `time_ns`; repeated calls at the same time are
+    /// no-ops.
+    pub fn sync_to(&self, time_ns: u64) -> RhetResult<()> {
+        if self.handles.is_empty() {
+            return Ok(());
+        }
+        let mut last = self.last_time_ns.lock_or_recover();
+        if *last == Some(time_ns) {
+            return Ok(());
+        }
+        for handle in &self.handles {
+            handle.sync(time_ns)?;
+        }
+        *last = Some(time_ns);
+        Ok(())
+    }
+
+    /// Earliest pending boundary event time in nanoseconds.
+    pub fn next_event_ns(&self) -> Option<u64> {
+        self.handles
+            .iter()
+            .filter_map(|handle| handle.next_event_ns())
+            .min()
     }
 }

@@ -731,3 +731,54 @@ fn shared_group_idle_advance_is_atomic_with_activity_transitions() {
     );
     assert_eq!(clock.load(Ordering::Acquire), 10);
 }
+
+struct RecordingBoundarySync {
+    calls: Mutex<Vec<u64>>,
+    next_event: Option<u64>,
+}
+
+impl rhetsim_kit::BoundarySync for RecordingBoundarySync {
+    fn sync(&self, time_ns: u64) -> rhetsim_core::error::RhetResult<()> {
+        self.calls.lock().expect("calls").push(time_ns);
+        Ok(())
+    }
+
+    fn next_event_ns(&self) -> Option<u64> {
+        self.next_event
+    }
+}
+
+#[test]
+fn boundary_sync_poller_deduplicates_and_tracks_next_event() {
+    let handle = Arc::new(RecordingBoundarySync {
+        calls: Mutex::new(Vec::new()),
+        next_event: Some(123),
+    });
+    let poller = rhetsim_control::BoundarySyncPoller::from_handles(vec![
+        handle.clone() as Arc<dyn rhetsim_kit::BoundarySync>
+    ]);
+    assert!(!poller.is_empty());
+    assert_eq!(poller.next_event_ns(), Some(123));
+    poller.sync_to(10).expect("sync 10");
+    poller.sync_to(10).expect("idempotent sync 10");
+    poller.sync_to(20).expect("sync 20");
+    assert_eq!(*handle.calls.lock().expect("calls"), vec![10, 20]);
+
+    let clock = Arc::new(AtomicU64::new(7));
+    let timer = Arc::new(MockSharedTimer {
+        clock: Arc::clone(&clock),
+    });
+    let coordinator =
+        Arc::new(rhetsim_core::bus::timing_coordinator::TimingCoordinator::new("boundary-sync"));
+    let timing_poller = rhetsim_control::SerializedTimingPoller::new(coordinator)
+        .with_boundary_sync(Arc::new(rhetsim_control::BoundarySyncPoller::from_handles(
+            vec![handle.clone() as Arc<dyn rhetsim_kit::BoundarySync>],
+        )));
+    timing_poller
+        .advance_ticks(timer.as_ref(), 10)
+        .expect("timing poll");
+    timing_poller
+        .advance_ticks(timer.as_ref(), 10)
+        .expect("same-tick poll");
+    assert_eq!(*handle.calls.lock().expect("calls"), vec![10, 20, 70]);
+}

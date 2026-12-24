@@ -1,37 +1,8 @@
 //! Boot platform hooks and domain power lifecycle.
 
 use super::*;
+use rhetsim_control::metrics::{first_unit_metric, sum_unit_metric, unit_has_metric};
 use rhetsim_core::sync::MutexExt;
-
-fn unit_has_metric(unit: &Arc<Mutex<Box<dyn Unit>>>, name: &str) -> bool {
-    let guard = unit.lock_or_recover();
-    guard
-        .capability::<rhetsim_kit::unit::MetricsSourceCapability>()
-        .is_some_and(|source| source.metric_descs().iter().any(|desc| desc.name == name))
-}
-
-fn unit_metric(unit: &Arc<Mutex<Box<dyn Unit>>>, name: &str) -> u64 {
-    let guard = unit.lock_or_recover();
-    guard
-        .capability::<rhetsim_kit::unit::MetricsSourceCapability>()
-        .and_then(|source| rhetsim_core::metrics::sample(&source.sample_metrics(), name))
-        .unwrap_or(0)
-}
-
-fn sum_unit_metric(units: &[Arc<Mutex<Box<dyn Unit>>>], name: &str) -> u64 {
-    units
-        .iter()
-        .map(|unit| unit_metric(unit, name))
-        .fold(0u64, u64::saturating_add)
-}
-
-fn first_unit_metric(units: &[Arc<Mutex<Box<dyn Unit>>>], name: &str) -> u64 {
-    units
-        .iter()
-        .map(|unit| unit_metric(unit, name))
-        .find(|value| *value != 0)
-        .unwrap_or(0)
-}
 
 fn profile_jobs(devices: &[ProfileDevice], key: &str) -> u64 {
     devices
@@ -794,6 +765,14 @@ impl PlatformHooks for BootPlatformHooks {
         }
         if self.capture_exit_request() {
             self.root_stop.store(true, Ordering::Release);
+        }
+        ctx.built
+            .platform
+            .sync_boundaries(ctx.scheduler.now_ns())
+            .map_err(|error| format!("boundary sync: {error}"))?;
+        if let Some(ns) = ctx.built.platform.next_boundary_event_ns() {
+            let tick = ns.div_ceil(1_000_000_000 / TIMEBASE_HZ);
+            self.hook_deadline.fetch_min(tick, Ordering::AcqRel);
         }
         self.service_shared_group(ctx.scheduler);
         let mtime = self.timer.time_ticks();

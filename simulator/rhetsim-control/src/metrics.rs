@@ -9,7 +9,9 @@
 use crate::evidence::{canonical_json, canonical_sha256};
 use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
 use rhetsim_core::sync::MutexExt;
+use rhetsim_core::unit::Unit;
 use rhetsim_kit::class::ModelDesc;
+use rhetsim_kit::unit::MetricsSourceCapability;
 use rhetsim_kit::ComponentCatalog;
 use rhetsim_realizer::Platform;
 use serde_json::{json, Value};
@@ -483,4 +485,44 @@ pub fn canonical_artifact_bytes(document: &Value) -> Option<(u64, String)> {
         text.len() as u64,
         rhetsim_core::digest::sha256_prefixed(text.as_bytes()),
     ))
+}
+
+/// Whether `unit` exposes a metrics source declaring `name`.
+pub fn unit_has_metric(unit: &std::sync::Arc<std::sync::Mutex<Box<dyn Unit>>>, name: &str) -> bool {
+    let guard = unit.lock_or_recover();
+    guard
+        .capability::<MetricsSourceCapability>()
+        .is_some_and(|source| source.metric_descs().iter().any(|desc| desc.name == name))
+}
+
+/// Sample one metric from `unit`.
+pub fn unit_metric(unit: &std::sync::Arc<std::sync::Mutex<Box<dyn Unit>>>, name: &str) -> u64 {
+    let guard = unit.lock_or_recover();
+    guard
+        .capability::<MetricsSourceCapability>()
+        .and_then(|source| rhetsim_core::metrics::sample(&source.sample_metrics(), name))
+        .unwrap_or(0)
+}
+
+/// Sum one metric across units.
+pub fn sum_unit_metric(
+    units: &[std::sync::Arc<std::sync::Mutex<Box<dyn Unit>>>],
+    name: &str,
+) -> u64 {
+    units
+        .iter()
+        .map(|unit| unit_metric(unit, name))
+        .fold(0u64, u64::saturating_add)
+}
+
+/// First non-zero value of one metric across units.
+pub fn first_unit_metric(
+    units: &[std::sync::Arc<std::sync::Mutex<Box<dyn Unit>>>],
+    name: &str,
+) -> u64 {
+    units
+        .iter()
+        .map(|unit| unit_metric(unit, name))
+        .find(|value| *value != 0)
+        .unwrap_or(0)
 }

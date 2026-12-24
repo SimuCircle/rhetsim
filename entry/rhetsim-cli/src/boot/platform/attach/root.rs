@@ -8,8 +8,8 @@ use super::domain::{
 use super::lifecycle::boot_tuning;
 use super::sink::SinkWriter;
 use rhetsim_control::{
-    build_free_running_scope, discover_console, free_running_platform, FreeRunningPlatformGroup,
-    FreeRunningSpec,
+    build_free_running_scope, discover_console, free_running_platform, BoundarySyncPoller,
+    FreeRunningPlatformGroup, FreeRunningSpec,
 };
 use rhetsim_core::irq::TimerSource;
 use rhetsim_core::sync::MutexExt;
@@ -275,9 +275,11 @@ pub(super) fn attach_root(
     };
     let ns_per_tick = 1_000_000_000 / TIMEBASE_HZ;
     let device_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let timing_poller = Arc::new(rhetsim_control::SerializedTimingPoller::new(Arc::clone(
-        &timing,
-    )));
+    let boundary_sync = Arc::new(BoundarySyncPoller::new(&built.platform));
+    let timing_poller = Arc::new(
+        rhetsim_control::SerializedTimingPoller::new(Arc::clone(&timing))
+            .with_boundary_sync(Arc::clone(&boundary_sync)),
+    );
     let device_poll_fn: Arc<dyn Fn() + Send + Sync> = {
         let poller = Arc::clone(&timing_poller);
         let timer = Arc::clone(&root_timer);
@@ -306,13 +308,18 @@ pub(super) fn attach_root(
     let device_next_fn: Arc<dyn Fn() -> Option<u64> + Send + Sync> = {
         let timing = Arc::clone(&timing);
         let hook_deadline = Arc::clone(&hook_deadline);
+        let boundary_sync = Arc::clone(&boundary_sync);
         Arc::new(move || {
             let timing_tick = timing
                 .next_event_ns()
                 .map(|ns| ns.div_ceil(ns_per_tick))
                 .unwrap_or(u64::MAX);
             let hook_tick = hook_deadline.load(Ordering::Acquire);
-            let next = timing_tick.min(hook_tick);
+            let boundary_tick = boundary_sync
+                .next_event_ns()
+                .map(|ns| ns.div_ceil(ns_per_tick))
+                .unwrap_or(u64::MAX);
+            let next = timing_tick.min(hook_tick).min(boundary_tick);
             (next != u64::MAX).then_some(next)
         })
     };

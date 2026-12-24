@@ -55,7 +55,8 @@ pub use platform_boot::{
     initialize_scope_power, sync_domain_scope, PlatformBootBackend, PlatformBootOps,
 };
 pub use qos_timing::{
-    drain_qos_completions, record_qos_completion, FabricQosClock, SerializedTimingPoller,
+    drain_qos_completions, record_qos_completion, BoundarySyncPoller, FabricQosClock,
+    SerializedTimingPoller,
 };
 pub use replay::{
     compare as compare_replay, ReplayCommand, ReplayComparison, ReplayDiff, ReplayError,
