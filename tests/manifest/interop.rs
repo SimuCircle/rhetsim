@@ -27,6 +27,11 @@ const BASE: &str = r#"schema_version = 2
 name = "interop-bad"
 [[domains]]
 id = "root"
+[[domains.buses]]
+kind = "mem"
+id = "root-sys"
+initiators = []
+targets = []
 [[domains]]
 id = "peer"
 parent = "root"
@@ -88,14 +93,20 @@ fn reference_manifests_validate_and_expose_declared_capabilities() {
     assert!(ext
         .capabilities()
         .contains(BoundaryCapabilities::ADDRESS_WINDOW));
-    assert!(ext.capabilities().contains(BoundaryCapabilities::IRQ_ROUTE));
-    assert!(ext
+    assert!(ext.capabilities().contains(BoundaryCapabilities::SYNC));
+    assert!(!ext.capabilities().contains(BoundaryCapabilities::IRQ_ROUTE));
+    assert!(!ext
         .capabilities()
         .contains(BoundaryCapabilities::DECLARATIVE_PATH));
     let external = ext.external.as_ref().expect("external block");
     assert_eq!(external.adapter, "qemu");
     assert_eq!(external.protocol_version, 1);
     assert_eq!(external.windows.len(), 1);
+    assert!(!dc3
+        .boundaries
+        .iter()
+        .filter_map(|boundary| boundary.external.as_ref())
+        .any(|external| external.adapter == "test_double" && external.protocol_version != 1));
 
     let chiplet = reference("chiplet-d2d");
     let report = Validator::new()
@@ -258,6 +269,11 @@ fn declarative_interop_boundaries_realize_as_test_doubles() {
 name = "interop-runtime"
 [[domains]]
 id = "root"
+[[domains.buses]]
+kind = "mem"
+id = "root-sys"
+initiators = []
+targets = []
 [[domains]]
 id = "peer"
 parent = "root"
@@ -332,7 +348,8 @@ target_base = 0
         .find(|boundary| boundary.id().as_str() == "ext0")
         .expect("ext0");
     assert_eq!(ext.kind(), BoundaryKind::ExternalDomain);
-    assert!(ext
+    assert!(ext.capabilities().contains(BoundaryCapabilities::SYNC));
+    assert!(!ext
         .capabilities()
         .contains(BoundaryCapabilities::DECLARATIVE_PATH));
     let cxl = boundaries
@@ -347,4 +364,364 @@ target_base = 0
         .expect("d2d0");
     assert_eq!(d2d.kind(), BoundaryKind::Chiplet);
     assert!(d2d.capabilities().contains(BoundaryCapabilities::COHERENCY));
+}
+
+const BASE_WITH_BUS: &str = r#"schema_version = 2
+name = "interop-bus"
+[[domains]]
+id = "root"
+[[domains.units]]
+id = "sink0"
+kind = "mock-irq-sink"
+[[domains.buses]]
+kind = "mem"
+id = "root-sys"
+initiators = []
+targets = []
+[[domains]]
+id = "peer"
+parent = "root"
+execution = "passive"
+[[boundaries]]
+id = "b0"
+kind = "external_domain"
+owner = "platform"
+[[boundaries.sides]]
+domain = "root"
+window_base = 0
+window_size = 0
+[[boundaries.sides]]
+domain = "peer"
+window_base = 0
+window_size = 0
+"#;
+
+fn qemu_window_external(extra: &str) -> String {
+    format!(
+        "{BASE_WITH_BUS}[boundaries.external]\nadapter = \"qemu\"\nendpoint = \"unix:/tmp/ext.sock\"\n{extra}[[boundaries.external.windows]]\nside = \"a\"\nbase = 0x100000000\nsize = 0x1000\ntarget_base = 0x2000\n"
+    )
+}
+
+#[test]
+fn validates_ext1_external_protocol_and_transport_rules() {
+    let valid = qemu_window_external("");
+    let expanded = parse_expanded(&valid);
+    let report = Validator::new()
+        .validate_expanded(&expanded)
+        .expect("validate");
+    assert!(report.is_ok(), "{:?}", report.errors);
+    assert!(
+        !report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("external adapter") && warning.contains("A7.3b")),
+        "{:?}",
+        report.warnings
+    );
+
+    let test_double = parse_expanded(&format!(
+        "{BASE}[boundaries.external]\nadapter = \"test_double\"\nendpoint = \"inproc\"\n"
+    ));
+    let report = Validator::new()
+        .validate_expanded(&test_double)
+        .expect("validate");
+    assert!(report.is_ok(), "{:?}", report.errors);
+    assert!(
+        !report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("external adapter") && warning.contains("A7.3b")),
+        "{:?}",
+        report.warnings
+    );
+
+    let irq_valid = format!(
+        "{BASE_WITH_BUS}[boundaries.external]\nadapter = \"qemu\"\nendpoint = \"unix:/tmp/ext.sock\"\n[[boundaries.external.irqs]]\nid = \"irq0\"\nline = 3\nsink = \"sink0\"\nkind = \"edge\"\n"
+    );
+    let errors = validation_errors(&irq_valid);
+    assert!(errors.is_empty(), "{errors:?}");
+
+    let stdio_no_command = format!(
+        "{BASE_WITH_BUS}[boundaries.external]\nadapter = \"qemu\"\nendpoint = \"stdio\"\n[[boundaries.external.windows]]\nside = \"a\"\nbase = 0x100000000\nsize = 0x1000\ntarget_base = 0x2000\n"
+    );
+    assert!(
+        validation_errors(&stdio_no_command)
+            .iter()
+            .any(|e| e.contains("stdio endpoint requires a command")),
+        "{:?}",
+        validation_errors(&stdio_no_command)
+    );
+
+    let stdio_empty_command = format!(
+        "{BASE_WITH_BUS}[boundaries.external]\nadapter = \"qemu\"\nendpoint = \"stdio\"\ncommand = []\n[[boundaries.external.windows]]\nside = \"a\"\nbase = 0x100000000\nsize = 0x1000\ntarget_base = 0x2000\n"
+    );
+    assert!(
+        validation_errors(&stdio_empty_command)
+            .iter()
+            .any(|e| e.contains("command argv must not be empty")),
+        "{:?}",
+        validation_errors(&stdio_empty_command)
+    );
+
+    let inproc = qemu_window_external("")
+        .replace("endpoint = \"unix:/tmp/ext.sock\"", "endpoint = \"inproc\"");
+    assert!(
+        validation_errors(&inproc)
+            .iter()
+            .any(|e| e.contains("does not support the inproc endpoint")),
+        "{:?}",
+        validation_errors(&inproc)
+    );
+
+    let bad_scheme = qemu_window_external("").replace(
+        "endpoint = \"unix:/tmp/ext.sock\"",
+        "endpoint = \"tcp:1234\"",
+    );
+    assert!(
+        validation_errors(&bad_scheme)
+            .iter()
+            .any(|e| e.contains("unsupported external endpoint 'tcp:1234'")),
+        "{:?}",
+        validation_errors(&bad_scheme)
+    );
+
+    let empty_unix = qemu_window_external("")
+        .replace("endpoint = \"unix:/tmp/ext.sock\"", "endpoint = \"unix:\"");
+    assert!(
+        validation_errors(&empty_unix)
+            .iter()
+            .any(|e| e.contains("unix endpoint path must not be empty")),
+        "{:?}",
+        validation_errors(&empty_unix)
+    );
+
+    let test_double_command =
+        format!("{BASE}[boundaries.external]\nadapter = \"test_double\"\ncommand = [\"true\"]\n");
+    assert!(
+        validation_errors(&test_double_command)
+            .iter()
+            .any(|e| e.contains("test_double adapter must not declare command")),
+        "{:?}",
+        validation_errors(&test_double_command)
+    );
+
+    let test_double_unix = format!(
+        "{BASE}[boundaries.external]\nadapter = \"test_double\"\nendpoint = \"unix:/tmp/x\"\n"
+    );
+    assert!(
+        validation_errors(&test_double_unix)
+            .iter()
+            .any(|e| e.contains("test_double endpoint must be 'inproc'")),
+        "{:?}",
+        validation_errors(&test_double_unix)
+    );
+
+    for version in [0u32, 2] {
+        let bad_version = qemu_window_external(&format!("protocol_version = {version}\n"));
+        assert!(
+            validation_errors(&bad_version)
+                .iter()
+                .any(|e| e.contains("protocol_version") && e.contains("expected 1")),
+            "{:?}",
+            validation_errors(&bad_version)
+        );
+    }
+
+    let zero_timeout = qemu_window_external("timeout_ms = 0\n");
+    assert!(
+        validation_errors(&zero_timeout)
+            .iter()
+            .any(|e| e.contains("timeout_ms must be non-zero")),
+        "{:?}",
+        validation_errors(&zero_timeout)
+    );
+
+    let no_data_plane = format!(
+        "{BASE_WITH_BUS}[boundaries.external]\nadapter = \"qemu\"\nendpoint = \"unix:/tmp/ext.sock\"\n"
+    );
+    assert!(
+        validation_errors(&no_data_plane)
+            .iter()
+            .any(|e| e.contains("requires at least one window or irq")),
+        "{:?}",
+        validation_errors(&no_data_plane)
+    );
+
+    for (window, needle) in [
+        (
+            "base = 0x1800\nsize = 0x1000\ntarget_base = 0\n",
+            "4 KiB aligned",
+        ),
+        (
+            "base = 0x1000\nsize = 0x800\ntarget_base = 0\n",
+            "4 KiB aligned",
+        ),
+        (
+            "base = 0x1000\nsize = 0x1000\ntarget_base = 0x100\n",
+            "4 KiB aligned",
+        ),
+    ] {
+        let text = format!(
+            "{BASE_WITH_BUS}[boundaries.external]\nadapter = \"qemu\"\nendpoint = \"unix:/tmp/ext.sock\"\n[[boundaries.external.windows]]\nside = \"a\"\n{window}"
+        );
+        assert!(
+            validation_errors(&text).iter().any(|e| e.contains(needle)),
+            "{window}: {:?}",
+            validation_errors(&text)
+        );
+    }
+
+    for (irq, needle) in [
+        (
+            "id = \"\"\nline = 1\nsink = \"sink0\"\n",
+            "irq id must not be empty",
+        ),
+        (
+            "id = \"irq0\"\nline = 1\nsink = \"\"\n",
+            "sink must not be empty",
+        ),
+        (
+            "id = \"irq0\"\nline = 1\nsink = \"missing\"\n",
+            "is not a unit in side a domain",
+        ),
+        (
+            "id = \"irq0\"\nline = 1\nsink = \"sink0\"\nkind = \"pulse\"\n",
+            "must be level or edge",
+        ),
+    ] {
+        let text = format!(
+            "{BASE_WITH_BUS}[boundaries.external]\nadapter = \"qemu\"\nendpoint = \"unix:/tmp/ext.sock\"\n[[boundaries.external.irqs]]\n{irq}"
+        );
+        assert!(
+            validation_errors(&text).iter().any(|e| e.contains(needle)),
+            "{irq}: {:?}",
+            validation_errors(&text)
+        );
+    }
+
+    let duplicate_irq = format!(
+        "{BASE_WITH_BUS}[boundaries.external]\nadapter = \"qemu\"\nendpoint = \"unix:/tmp/ext.sock\"\n[[boundaries.external.irqs]]\nid = \"irq0\"\nline = 1\nsink = \"sink0\"\n[[boundaries.external.irqs]]\nid = \"irq0\"\nline = 2\nsink = \"sink0\"\n"
+    );
+    assert!(
+        validation_errors(&duplicate_irq)
+            .iter()
+            .any(|e| e.contains("is declared more than once")),
+        "{:?}",
+        validation_errors(&duplicate_irq)
+    );
+}
+
+#[test]
+fn validates_ext1_external_side_and_bus_rules() {
+    let valid = qemu_window_external("");
+    let non_passive_b = valid.replace("execution = \"passive\"", "");
+    assert!(
+        validation_errors(&non_passive_b)
+            .iter()
+            .any(|e| e.contains("side b domain 'peer' must be passive")),
+        "{:?}",
+        validation_errors(&non_passive_b)
+    );
+
+    let passive_a = valid.replace(
+        "[[domains]]\nid = \"root\"\n",
+        "[[domains]]\nid = \"root\"\nexecution = \"passive\"\n",
+    );
+    assert!(
+        validation_errors(&passive_a)
+            .iter()
+            .any(|e| e.contains("side a domain 'root' must not be passive")),
+        "{:?}",
+        validation_errors(&passive_a)
+    );
+
+    let side_b_bus = valid.replace(
+        "[[boundaries.sides]]\ndomain = \"peer\"\nwindow_base = 0",
+        "[[boundaries.sides]]\ndomain = \"peer\"\nbus = \"root-sys\"\nwindow_base = 0",
+    );
+    assert!(
+        validation_errors(&side_b_bus)
+            .iter()
+            .any(|e| e.contains("side b must not take bus/irq/irq_sink")),
+        "{:?}",
+        validation_errors(&side_b_bus)
+    );
+
+    let nonzero_window = valid.replace(
+        "[[boundaries.sides]]\ndomain = \"root\"\nwindow_base = 0\nwindow_size = 0",
+        "[[boundaries.sides]]\ndomain = \"root\"\nwindow_base = 0\nwindow_size = 0x1000",
+    );
+    assert!(
+        validation_errors(&nonzero_window)
+            .iter()
+            .any(|e| e.contains("window_base = 0 and window_size = 0")),
+        "{:?}",
+        validation_errors(&nonzero_window)
+    );
+
+    let mut declarative = format!(
+        "{}[boundaries.external]\nadapter = \"test_double\"\n",
+        BASE.replacen(
+            "owner = \"platform\"",
+            "owner = \"platform\"\ndeclarative = true",
+            1
+        )
+    );
+    let errors = validation_errors(&declarative);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("uses declarative = true with kind 'external_domain'")),
+        "{errors:?}"
+    );
+    declarative = declarative.replace("declarative = true", "");
+    assert!(validation_errors(&declarative).is_empty());
+
+    let two_buses = BASE_WITH_BUS.replace(
+        "[[domains]]\nid = \"peer\"",
+        "[[domains.buses]]\nkind = \"mem\"\nid = \"root-sys2\"\ninitiators = []\ntargets = []\n[[domains]]\nid = \"peer\"",
+    );
+    let ambiguous = format!(
+        "{two_buses}[boundaries.external]\nadapter = \"qemu\"\nendpoint = \"unix:/tmp/ext.sock\"\n[[boundaries.external.windows]]\nside = \"a\"\nbase = 0x100000000\nsize = 0x1000\ntarget_base = 0x2000\n"
+    );
+    assert!(
+        validation_errors(&ambiguous)
+            .iter()
+            .any(|e| e.contains("multiple memory buses; set `bus`")),
+        "{:?}",
+        validation_errors(&ambiguous)
+    );
+    let disambiguated = ambiguous.replace(
+        "[[boundaries.sides]]\ndomain = \"root\"\n",
+        "[[boundaries.sides]]\ndomain = \"root\"\nbus = \"root-sys\"\n",
+    );
+    let errors = validation_errors(&disambiguated);
+    assert!(errors.is_empty(), "{errors:?}");
+
+    let no_bus_base = BASE.replace(
+        "[[domains.buses]]\nkind = \"mem\"\nid = \"root-sys\"\ninitiators = []\ntargets = []\n",
+        "",
+    );
+    let no_bus = format!(
+        "{no_bus_base}[boundaries.external]\nadapter = \"qemu\"\nendpoint = \"unix:/tmp/ext.sock\"\n[[boundaries.external.windows]]\nside = \"a\"\nbase = 0x100000000\nsize = 0x1000\ntarget_base = 0x2000\n"
+    );
+    assert!(
+        validation_errors(&no_bus)
+            .iter()
+            .any(|e| e.contains("no memory bus")),
+        "{:?}",
+        validation_errors(&no_bus)
+    );
+
+    let wrong_bus = qemu_window_external("").replace(
+        "[[boundaries.sides]]\ndomain = \"root\"\n",
+        "[[boundaries.sides]]\ndomain = \"root\"\nbus = \"missing-bus\"\n",
+    );
+    assert!(
+        validation_errors(&wrong_bus)
+            .iter()
+            .any(|e| e.contains("not a memory bus")),
+        "{:?}",
+        validation_errors(&wrong_bus)
+    );
 }

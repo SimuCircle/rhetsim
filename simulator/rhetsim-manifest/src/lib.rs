@@ -7,10 +7,10 @@ pub use data::{expanded, layers, manifest, profile, quick_presets, view};
 pub use expanded::{
     BoundaryDesc, BoundaryOwner, BoundarySideDesc, BoundarySync, ChipletDesc, ChipletLinkDesc,
     CxlDesc, CxlHdmDesc, DmaPortDesc, DomainClockDesc, DomainDesc, DomainPlan, DomainTemplateDesc,
-    ExpandedManifest, ExpandedUnit, ExternalDomainDesc, ExternalWindowDesc, FabricPortDesc,
-    FabricQosDesc, FabricRouteDesc, IommuPermsDesc, IrqDomainDesc, IrqRouteDesc, PcieFunctionDesc,
-    PowerGrantDesc, ReadyGateDesc, SecurityDomainDesc, SharedDevicesDesc, SlotTemplateDesc,
-    StreamDesc, TranslationDomainDesc, TranslationMapDesc, WakeSourceDesc,
+    ExpandedManifest, ExpandedUnit, ExternalDomainDesc, ExternalIrqDesc, ExternalWindowDesc,
+    FabricPortDesc, FabricQosDesc, FabricRouteDesc, IommuPermsDesc, IrqDomainDesc, IrqRouteDesc,
+    PcieFunctionDesc, PowerGrantDesc, ReadyGateDesc, SecurityDomainDesc, SharedDevicesDesc,
+    SlotTemplateDesc, StreamDesc, TranslationDomainDesc, TranslationMapDesc, WakeSourceDesc,
     DEFAULT_BOUNDARY_WINDOW_SIZE, EXPANDED_SCHEMA_VERSION, MIN_BOUNDARY_WINDOW_SIZE,
 };
 pub use expander::{expand_companions, Expander};

@@ -3,9 +3,9 @@
 #
 # CXL.io/mem/cache, HDM decode, coherency and IDE/TSP are declarations and
 # interfaces only; the runtime boundaries are deterministic test doubles.
-# The external domain uses the loopback test-double transport (no real
-# QEMU/SystemC/RTL process is launched). This document is validated and
-# listed, not booted as a full machine in A7.3b.
+# The external domain declares a QEMU Unix-socket endpoint; validate/inspect
+# never launch or connect to an external process. This document is validated
+# and listed, not booted as a full machine in A7.3b.
 schema_version = 2
 name = "dc3-cxl"
 

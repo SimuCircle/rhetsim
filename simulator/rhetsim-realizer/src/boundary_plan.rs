@@ -8,7 +8,7 @@
 use crate::boundary_channel::{ChannelBoundary, ChannelBuild, DeclarativeBoundary};
 use crate::boundary_ext::{
     ExternalDomainBoundary, FabricPortBoundary, FabricRoute, IrqDomainBoundary, IrqDomainState,
-    LoopbackTransport, PcieFunctionBoundary, PcieFunctionRouting, RemapMsiSender, SecurityBoundary,
+    PcieFunctionBoundary, PcieFunctionRouting, RemapMsiSender, SecurityBoundary,
     TranslationDomainBoundary,
 };
 use crate::dma_port::{DmaPort, DmaPortRegistry};
@@ -29,13 +29,19 @@ use rhetsim_core::service::{
 };
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::{Unit, UnitId};
+use rhetsim_external::{
+    ExternalConnectConfig, ExternalHelloRequest, ExternalIrqDesc as WireIrqDesc, IrqKind,
+    WindowDesc, WindowSide,
+};
 use rhetsim_kit::registry::DomainPath;
 use rhetsim_kit::{Boundary, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId, DmaRequester};
 use rhetsim_manifest::expanded::{
-    BoundaryDesc, BoundarySideDesc, DomainPlan, ExpandedManifest, IommuPermsDesc,
+    BoundaryDesc, BoundarySideDesc, DomainPlan, ExpandedManifest, ExternalDomainDesc,
+    IommuPermsDesc,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Boundary runtimes plus the side views that must be installed while their
 /// domains are realized.
@@ -405,18 +411,75 @@ impl BoundarySet {
                         resolve_side_without_bus(desc, side_desc_a, BoundarySideId::A, plans)?;
                     let side_b =
                         resolve_side_without_bus(desc, side_desc_b, BoundarySideId::B, plans)?;
-                    let adapter = desc
-                        .external
-                        .as_ref()
-                        .map(|external| external.adapter.as_str())
-                        .unwrap_or("test_double");
-                    let transport =
-                        Box::new(LoopbackTransport::new(format!("{adapter}-test-double")));
+                    let fallback;
+                    let external = match &desc.external {
+                        Some(external) => external,
+                        None => {
+                            fallback = ExternalDomainDesc {
+                                adapter: "test_double".into(),
+                                protocol_version: 1,
+                                ..ExternalDomainDesc::default()
+                            };
+                            &fallback
+                        }
+                    };
+                    let timeout_ms = external.timeout_ms.unwrap_or(5000).max(1);
+                    let connect = ExternalConnectConfig {
+                        adapter: external.adapter.clone(),
+                        endpoint: external.endpoint.clone(),
+                        command: external.command.clone(),
+                        timeout: Duration::from_millis(timeout_ms),
+                    };
+                    let windows = external
+                        .windows
+                        .iter()
+                        .enumerate()
+                        .map(|(index, window)| WindowDesc {
+                            id: index as u32,
+                            side: match window.side {
+                                BoundarySideId::A => WindowSide::A,
+                                BoundarySideId::B => WindowSide::B,
+                            },
+                            base: window.base,
+                            size: window.size,
+                            target_base: window.target_base,
+                        })
+                        .collect();
+                    let irqs = external
+                        .irqs
+                        .iter()
+                        .map(|irq| WireIrqDesc {
+                            id: irq.id.clone(),
+                            line: irq.line,
+                            kind: match irq.kind.as_str() {
+                                "edge" => IrqKind::Edge,
+                                _ => IrqKind::Level,
+                            },
+                        })
+                        .collect();
+                    let hello = ExternalHelloRequest {
+                        op: "hello".into(),
+                        time_ns: 0,
+                        protocol_version: external.protocol_version,
+                        boundary_id: desc.id.clone(),
+                        adapter: external.adapter.clone(),
+                        capabilities: desc
+                            .capabilities()
+                            .names()
+                            .into_iter()
+                            .map(str::to_string)
+                            .collect(),
+                        windows,
+                        irqs,
+                        epoch: 0,
+                        event_results: Vec::new(),
+                    };
                     set.runtimes.push(Box::new(ExternalDomainBoundary::new(
                         BoundaryId::new(desc.id.clone()),
                         [side_a, side_b],
                         desc.capabilities(),
-                        transport,
+                        connect,
+                        hello,
                     )));
                 }
                 BoundaryKind::Cxl | BoundaryKind::Chiplet => {

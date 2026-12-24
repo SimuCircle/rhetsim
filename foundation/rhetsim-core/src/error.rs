@@ -72,6 +72,14 @@ pub enum RhetError {
     #[error("invalid state: {0}")]
     InvalidState(String),
 
+    /// 目标域处于 Off/Suspended，访问被拒绝
+    #[error("target off: {0}")]
+    TargetOff(String),
+
+    /// 协议帧/消息或跨域一致性协议违例
+    #[error("protocol error: {0}")]
+    ProtocolError(String),
+
     /// 目标忙碌（例如已有转换在进行）
     #[error("busy: {0}")]
     Busy(String),

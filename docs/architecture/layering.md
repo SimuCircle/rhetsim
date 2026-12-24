@@ -178,6 +178,7 @@ simulator/
 ├── rhetsim-control/              # Request/MachineProvider/execute/Session
 ├── rhetsim-ip/                   # 本地 IP 包、库与 conformance 门禁
 ├── rhetsim-component-conformance/ # 组件 conformance harness
+├── rhetsim-external/             # 外部适配器 RHEX 帧/消息协议、进程 transport、握手
 └── rhetsim-qemu-adapter/         # QMP 消息类型（本地 unix 前端在 entry）
 ```
 
@@ -277,8 +278,14 @@ simulator/
   `run_with_evidence` 或调用侧负责；`rhetsim-ip` 的安装门禁和组件测试共用
   同一 harness。
 
-### 4.7 qemu-adapter
+### 4.7 qemu-adapter / external-adapter
 
+- `rhetsim-external`：外部模拟器适配器的 RHEX 帧编解码（16 字节大端帧头，
+  严格长度/版本/flags/类型校验）、strict JSON 消息 schema 与上限校验、
+  `unix:<path>`/`stdio`/`inproc` transport（含直接 exec 子进程监督与超时）、
+  以及 `hello`/`quiesce`/`reset`/`shutdown` 握手与生命周期客户端；
+  `rhetsim-realizer` 的 `ExternalDomainBoundary` 在 `arm` 时建立 transport
+  并执行握手。该 crate 只依赖 foundation，不反向依赖 simulator/entry。
 - `rhetsim-qemu-adapter`：QMP 兼容层的线协议消息类型（`qmp::types`）。
 - 不承载 QEMU CLI 解析或 QMP 服务端；本地 unix-socket QMP 前端在
   `entry/rhetsim-cli/src/qmp_monitor.rs`，把请求映射到 control 的
@@ -307,6 +314,8 @@ manifest ──→ realizer
 - control 是唯一编排层；
 - qemu-adapter 只提供 QMP 线协议类型，不参与 simulator 内部依赖；
   entry 的 QMP 前端通过 control Session 接入控制面。
+- external 只依赖 foundation（core/serde/libc），提供外部适配器协议与
+  transport；realizer 的 `ExternalDomainBoundary` 消费它，不形成反向依赖。
 
 ## 5. components
 

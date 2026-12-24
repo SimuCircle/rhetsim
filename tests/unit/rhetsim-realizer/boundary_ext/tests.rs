@@ -336,15 +336,39 @@ fn pcie_function_reset_invalidates_only_the_function_stream() {
     assert_eq!(routing.epoch(), 1);
 }
 
+fn test_double_external_boundary() -> ExternalDomainBoundary {
+    let config = rhetsim_external::ExternalConnectConfig {
+        adapter: "test_double".into(),
+        endpoint: Some("inproc".into()),
+        command: None,
+        timeout: std::time::Duration::from_millis(5000),
+    };
+    let hello = rhetsim_external::ExternalHelloRequest {
+        op: "hello".into(),
+        time_ns: 0,
+        protocol_version: 1,
+        boundary_id: "ext0".into(),
+        adapter: "test_double".into(),
+        capabilities: vec!["sync".into()],
+        windows: Vec::new(),
+        irqs: Vec::new(),
+        epoch: 0,
+        event_results: Vec::new(),
+    };
+    let caps = BoundaryKind::ExternalDomain.capabilities()
+        | BoundaryCapabilities::ADDRESS_WINDOW
+        | BoundaryCapabilities::IRQ_ROUTE
+        | BoundaryCapabilities::DMA_PORT;
+    ExternalDomainBoundary::new(BoundaryId::new("ext0"), sides(), caps, config, hello)
+}
+
 #[test]
-fn external_domain_boundary_loopback_and_lifecycle() {
-    let caps = BoundaryKind::ExternalDomain.capabilities() | BoundaryCapabilities::DMA_PORT;
-    let mut boundary = ExternalDomainBoundary::new(
-        BoundaryId::new("ext0"),
-        sides(),
-        caps,
-        Box::new(LoopbackTransport::new("test_double")),
+fn external_domain_boundary_handshake_and_lifecycle() {
+    assert_eq!(
+        BoundaryKind::ExternalDomain.capabilities(),
+        BoundaryCapabilities::SYNC
     );
+    let mut boundary = test_double_external_boundary();
     assert_eq!(boundary.kind(), BoundaryKind::ExternalDomain);
     assert_eq!(boundary.kind().name(), "external_domain");
     assert_eq!(boundary.transport_name(), "test_double");
@@ -354,25 +378,38 @@ fn external_domain_boundary_loopback_and_lifecycle() {
     assert!(boundary
         .capabilities()
         .contains(BoundaryCapabilities::IRQ_ROUTE));
-    assert!(boundary
+    assert!(!boundary
         .capabilities()
         .contains(BoundaryCapabilities::DECLARATIVE_PATH));
     assert!(boundary
         .capabilities()
         .contains(BoundaryCapabilities::DMA_PORT));
+    assert_eq!(boundary.epoch(), 0);
     boundary.arm().expect("arm");
-    boundary.quiesce().expect("quiesce");
-    boundary.arm().expect("re-arm");
-    assert_eq!(boundary.exchange(b"ping").expect("exchange"), b"ping");
+    assert_eq!(boundary.state(), BoundaryState::Armed);
     assert_eq!(boundary.roundtrips(), 1);
+    assert!(boundary.arm().is_err(), "double arm is rejected");
+    boundary.quiesce().expect("quiesce");
+    assert_eq!(boundary.state(), BoundaryState::Quiesced);
+    assert_eq!(boundary.roundtrips(), 2);
+    boundary.arm().expect("re-arm");
+    assert_eq!(boundary.roundtrips(), 3);
     assert_eq!(
         boundary
             .probe(BoundarySideId::A, &BoundaryProbe::ExternalRoundTrips)
             .expect("probe"),
-        1
+        3
     );
     boundary.reset().expect("reset");
     assert_eq!(boundary.state(), BoundaryState::Created);
+    assert_eq!(boundary.epoch(), 1);
+    assert_eq!(boundary.roundtrips(), 4);
+    boundary.arm().expect("re-arm after reset");
+    assert_eq!(boundary.epoch(), 1);
+    assert_eq!(boundary.roundtrips(), 5);
+    boundary.shutdown().expect("shutdown");
+    assert_eq!(boundary.state(), BoundaryState::Created);
+    assert_eq!(boundary.roundtrips(), 0);
 }
 
 #[test]

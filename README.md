@@ -390,6 +390,7 @@ rhetsim/
 │   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
 │   ├── rhetsim-ip/          # local IP packages, library and conformance gate
 │   ├── rhetsim-component-conformance/ # component conformance harness
+│   ├── rhetsim-external/    # external adapter RHEX protocol, transports, handshake
 │   └── rhetsim-qemu-adapter/ # QMP wire types (local frontend in entry/rhetsim-cli)
 ├── components/              # Hardware component library
 │   ├── cpu/                 # ARM, RISC-V, x86 KVM

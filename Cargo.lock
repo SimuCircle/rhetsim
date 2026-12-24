@@ -753,6 +753,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-external"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rhetsim-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rhetsim-fdt"
 version = "0.1.0"
 dependencies = [
@@ -1152,6 +1162,7 @@ version = "0.1.0"
 dependencies = [
  "rhetsim-core",
  "rhetsim-dtb",
+ "rhetsim-external",
  "rhetsim-fdt",
  "rhetsim-kit",
  "rhetsim-manifest",
@@ -1219,6 +1230,7 @@ dependencies = [
  "rhetsim-disk-image",
  "rhetsim-dpu-sapphire",
  "rhetsim-dtb",
+ "rhetsim-external",
  "rhetsim-fdt",
  "rhetsim-fixture-cross-model",
  "rhetsim-fixture-vcpu",

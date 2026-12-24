@@ -699,6 +699,23 @@ impl BoundaryDesc {
     pub fn capabilities(&self) -> BoundaryCapabilities {
         let mut caps = if self.kind == BoundaryKind::Channel && self.declarative {
             BoundaryCapabilities::SYNC | BoundaryCapabilities::POWER_CONTROL
+        } else if self.kind == BoundaryKind::ExternalDomain {
+            let mut caps = BoundaryCapabilities::SYNC;
+            if self
+                .external
+                .as_ref()
+                .is_some_and(|external| !external.windows.is_empty())
+            {
+                caps |= BoundaryCapabilities::ADDRESS_WINDOW;
+            }
+            if self
+                .external
+                .as_ref()
+                .is_some_and(|external| !external.irqs.is_empty())
+            {
+                caps |= BoundaryCapabilities::IRQ_ROUTE;
+            }
+            caps
         } else {
             self.kind.capabilities()
         };
@@ -936,6 +953,25 @@ fn default_protocol_version() -> u32 {
     1
 }
 
+fn default_irq_kind() -> String {
+    "level".into()
+}
+
+/// One external-to-local IRQ route declaration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalIrqDesc {
+    /// Wire-visible IRQ id (unique, non-empty).
+    pub id: String,
+    /// Local IRQ line number on `sink`.
+    pub line: u32,
+    /// Local IRQ sink unit id in side A's domain.
+    pub sink: String,
+    /// Line kind: `level` (default) or `edge`.
+    #[serde(default = "default_irq_kind")]
+    pub kind: String,
+}
+
 /// External simulator domain declaration (`kind = "external_domain"`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -951,6 +987,15 @@ pub struct ExternalDomainDesc {
     /// Address windows exposed across the boundary.
     #[serde(default)]
     pub windows: Vec<ExternalWindowDesc>,
+    /// Optional adapter command argv (direct exec, no shell).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
+    /// Host supervision timeout in milliseconds (default 5000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    /// External-to-local IRQ routes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub irqs: Vec<ExternalIrqDesc>,
 }
 
 /// One CXL HDM decoder window declaration.

@@ -79,10 +79,7 @@ pub(super) fn check_boundaries(
         if boundary.declarative
             && !matches!(
                 boundary.kind,
-                BoundaryKind::Channel
-                    | BoundaryKind::ExternalDomain
-                    | BoundaryKind::Cxl
-                    | BoundaryKind::Chiplet
+                BoundaryKind::Channel | BoundaryKind::Cxl | BoundaryKind::Chiplet
             )
         {
             report.errors.push(format!(
@@ -136,13 +133,78 @@ pub(super) fn check_boundaries(
                 ));
             }
 
+            if boundary.kind == BoundaryKind::ExternalDomain {
+                if side.window_base != 0 || side.window_size != 0 {
+                    report.errors.push(format!(
+                        "boundary '{}' side {side_name}: external_domain sides must have window_base = 0 and window_size = 0",
+                        boundary.id
+                    ));
+                }
+                let mem_buses: Vec<&str> = plan
+                    .domain
+                    .buses
+                    .iter()
+                    .filter_map(|bus| match bus {
+                        BusDesc::Mem { id, .. } => Some(id.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                if index == 0 {
+                    if plan.execution == ExecutionBinding::Passive {
+                        report.errors.push(format!(
+                            "boundary '{}' side a: external_domain side a domain '{}' must not be passive",
+                            boundary.id, side.domain
+                        ));
+                    }
+                    if side.irq.is_some() || side.irq_sink.is_some() {
+                        report.errors.push(format!(
+                            "boundary '{}' side a: external_domain side a does not take irq/irq_sink; declare external.irqs instead",
+                            boundary.id
+                        ));
+                    }
+                    match side.bus.as_deref() {
+                        Some(id) if !mem_buses.contains(&id) => report.errors.push(format!(
+                            "boundary '{}' side a: bus '{}' is not a memory bus in domain '{}'",
+                            boundary.id,
+                            id,
+                            plan.path.as_str()
+                        )),
+                        Some(_) => {}
+                        None if mem_buses.is_empty() => report.errors.push(format!(
+                            "boundary '{}' side a: domain '{}' has no memory bus for the external domain",
+                            boundary.id,
+                            plan.path.as_str()
+                        )),
+                        None if mem_buses.len() > 1 => report.errors.push(format!(
+                            "boundary '{}' side a: domain '{}' has multiple memory buses; set `bus`",
+                            boundary.id,
+                            plan.path.as_str()
+                        )),
+                        None => {}
+                    }
+                } else {
+                    if plan.execution != ExecutionBinding::Passive {
+                        report.errors.push(format!(
+                            "boundary '{}' side b: external_domain side b domain '{}' must be passive",
+                            boundary.id, side.domain
+                        ));
+                    }
+                    if side.bus.is_some() || side.irq.is_some() || side.irq_sink.is_some() {
+                        report.errors.push(format!(
+                            "boundary '{}' side b: external_domain side b must not take bus/irq/irq_sink",
+                            boundary.id
+                        ));
+                    }
+                }
+                continue;
+            }
+
             let viewless = matches!(
                 boundary.kind,
                 BoundaryKind::FabricPort
                     | BoundaryKind::TranslationDomain
                     | BoundaryKind::IrqDomain
                     | BoundaryKind::SecurityDomain
-                    | BoundaryKind::ExternalDomain
                     | BoundaryKind::Cxl
                     | BoundaryKind::Chiplet
             );

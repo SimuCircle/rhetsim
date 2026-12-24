@@ -1,6 +1,7 @@
 //! Control plane: requests, machine providers, realization/execution and the
 //! command-driven [`Session`].
 
+pub mod boundary_report;
 pub mod builtin_presets;
 pub mod checker;
 pub mod command;

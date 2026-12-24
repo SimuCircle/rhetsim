@@ -177,11 +177,16 @@ pub(crate) fn inspect_command(parsed: &ParsedArgs) -> Result<(), CliError> {
             .boundaries
             .iter()
             .map(|boundary| {
+                let external = boundary
+                    .external
+                    .as_ref()
+                    .map(rhetsim_control::boundary_report::external_report);
                 json!({
                     "id": boundary.id,
                     "kind": boundary.kind.name(),
                     "owner": boundary.owner.name(),
                     "declarative": boundary.declarative,
+                    "external": external,
                     "sides": boundary
                         .sides
                         .iter()

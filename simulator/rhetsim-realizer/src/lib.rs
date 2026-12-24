@@ -38,9 +38,9 @@ pub use boot_prepare::{
 };
 pub use boundary_channel::{ChannelBoundary, ChannelBuild, DeclarativeBoundary};
 pub use boundary_ext::{
-    ExternalDomainBoundary, ExternalTransport, FabricPortBoundary, FabricRoute, FunctionResetSink,
-    IrqDomainBoundary, IrqDomainState, IrqRoute, LoopbackTransport, PcieFunctionBoundary,
-    PcieFunctionRouting, RemapMsiSender, SecurityBoundary, TranslationDomainBoundary,
+    ExternalDomainBoundary, FabricPortBoundary, FabricRoute, FunctionResetSink, IrqDomainBoundary,
+    IrqDomainState, IrqRoute, PcieFunctionBoundary, PcieFunctionRouting, RemapMsiSender,
+    SecurityBoundary, TranslationDomainBoundary,
 };
 pub use dma_port::{DmaPort, DmaPortRegistry};
 pub use fidelity::resolve_fidelity;

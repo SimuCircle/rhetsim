@@ -351,12 +351,7 @@ impl BoundaryKind {
             }
             Self::IrqDomain => BoundaryCapabilities::IRQ_REMAP | BoundaryCapabilities::SYNC,
             Self::SecurityDomain => BoundaryCapabilities::SECURITY | BoundaryCapabilities::SYNC,
-            Self::ExternalDomain => {
-                BoundaryCapabilities::ADDRESS_WINDOW
-                    | BoundaryCapabilities::IRQ_ROUTE
-                    | BoundaryCapabilities::SYNC
-                    | BoundaryCapabilities::DECLARATIVE_PATH
-            }
+            Self::ExternalDomain => BoundaryCapabilities::SYNC,
             Self::Cxl => {
                 BoundaryCapabilities::ADDRESS_WINDOW
                     | BoundaryCapabilities::SYNC

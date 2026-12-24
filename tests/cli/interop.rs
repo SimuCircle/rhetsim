@@ -46,7 +46,7 @@ fn references_validate_and_list_interop_boundaries() {
         "details=cxl(protocols=io+mem+cache,hdm=1)",
         "coherency",
         "kind=external_domain",
-        "details=external(adapter=qemu,windows=1)",
+        "details=external(adapter=qemu,endpoint=unix,command_args=0,protocol=1,windows=1,irqs=0)",
         "kind=cxl",
     ] {
         assert!(text.contains(needle), "missing {needle:?}:\n{text}");
@@ -62,6 +62,18 @@ fn references_validate_and_list_interop_boundaries() {
         .map(|boundary| boundary["kind"].as_str().unwrap())
         .collect();
     assert_eq!(kinds, vec!["cxl", "cxl", "external_domain"]);
+    let ext = payload["boundaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|boundary| boundary["id"] == "ext0")
+        .expect("ext0 boundary");
+    assert_eq!(ext["external"]["adapter"], "qemu");
+    assert_eq!(ext["external"]["endpoint_scheme"], "unix");
+    assert_eq!(ext["external"]["protocol_version"], 1);
+    assert_eq!(ext["external"]["timeout_ms"], 5000);
+    assert_eq!(ext["external"]["windows"].as_array().unwrap().len(), 1);
+    assert_eq!(ext["external"]["irqs"].as_array().unwrap().len(), 0);
 
     let chiplet = reference("chiplet-d2d");
     let path = chiplet.to_str().unwrap();

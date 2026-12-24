@@ -1,0 +1,11 @@
+[package]
+name = "rhetsim-external"
+version = "0.1.0"
+edition = "2021"
+description = "External simulator domain process transport and RHEX wire protocol"
+
+[dependencies]
+rhetsim-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+libc = { workspace = true }

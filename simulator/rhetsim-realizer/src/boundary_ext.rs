@@ -17,6 +17,9 @@ use rhetsim_core::qos::{
 };
 use rhetsim_core::security::MemSecurity;
 use rhetsim_core::sync::MutexExt;
+use rhetsim_external::{
+    connect_transport, ExternalClient, ExternalConnectConfig, ExternalHelloRequest,
+};
 use rhetsim_kit::{
     Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundaryProbe, BoundarySide,
     BoundarySideId, BoundaryState, DomainPath, DomainPowerState,
@@ -792,57 +795,34 @@ impl Boundary for PcieFunctionBoundary {
     }
 }
 
-/// Transport seam for an external simulator domain (A7.3b).
+/// Runtime boundary for an external simulator domain.
 ///
-/// v1 ships only a deterministic in-process loopback test double; real
-/// QEMU/SystemC/RTL process adapters implement this trait later.
-pub trait ExternalTransport: Send {
-    /// Stable transport/adapter name.
-    fn name(&self) -> &str;
-    /// Exchange one request/response frame.
-    fn exchange(&self, request: &[u8]) -> RhetResult<Vec<u8>>;
-}
-
-/// Deterministic in-process loopback transport used by tests.
-pub struct LoopbackTransport {
-    name: String,
-}
-
-impl LoopbackTransport {
-    /// Create a loopback transport with a diagnostic name.
-    pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into() }
-    }
-}
-
-impl ExternalTransport for LoopbackTransport {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn exchange(&self, request: &[u8]) -> RhetResult<Vec<u8>> {
-        Ok(request.to_vec())
-    }
-}
-
-/// Declaration/interface boundary for an external simulator domain.
+/// `arm` establishes the configured transport (possibly spawning a child
+/// process), performs the strict `hello` handshake and validates the
+/// negotiated protocol; `quiesce`/`reset`/`shutdown` mirror the protocol
+/// control requests. Window and IRQ data-plane forwarding lands in EXT-2.
 pub struct ExternalDomainBoundary {
     id: BoundaryId,
     sides: [BoundarySide; 2],
     state: BoundaryState,
     power_states: [DomainPowerState; 2],
     capabilities: BoundaryCapabilities,
-    transport: Box<dyn ExternalTransport>,
-    roundtrips: AtomicU64,
+    connect: ExternalConnectConfig,
+    hello: ExternalHelloRequest,
+    client: Option<ExternalClient>,
+    epoch: u32,
+    fault: Option<String>,
 }
 
 impl ExternalDomainBoundary {
-    /// Create an external-domain boundary with `transport` and `capabilities`.
+    /// Create an external-domain boundary with its connection config and the
+    /// handshake template (`epoch` is filled per arm).
     pub fn new(
         id: BoundaryId,
         sides: [BoundarySide; 2],
         capabilities: BoundaryCapabilities,
-        transport: Box<dyn ExternalTransport>,
+        connect: ExternalConnectConfig,
+        hello: ExternalHelloRequest,
     ) -> Self {
         Self {
             id,
@@ -850,26 +830,56 @@ impl ExternalDomainBoundary {
             state: BoundaryState::Created,
             power_states: [DomainPowerState::On; 2],
             capabilities,
-            transport,
-            roundtrips: AtomicU64::new(0),
+            connect,
+            hello,
+            client: None,
+            epoch: 0,
+            fault: None,
         }
     }
 
-    /// Transport/adapter name.
+    /// Transport/adapter name (configured adapter before the first arm).
     pub fn transport_name(&self) -> &str {
-        self.transport.name()
+        match &self.client {
+            Some(client) => client.transport_name(),
+            None => self.connect.adapter.as_str(),
+        }
     }
 
-    /// Perform one deterministic request/response exchange with the transport.
-    pub fn exchange(&self, request: &[u8]) -> RhetResult<Vec<u8>> {
-        let response = self.transport.exchange(request)?;
-        self.roundtrips.fetch_add(1, Ordering::AcqRel);
-        Ok(response)
+    /// Completed `hello` handshake epoch (0 before the first handshake).
+    pub fn epoch(&self) -> u32 {
+        self.epoch
     }
 
-    /// Completed exchange count.
+    /// Completed request/response roundtrips on the current connection.
     pub fn roundtrips(&self) -> u64 {
-        self.roundtrips.load(Ordering::Acquire)
+        self.client
+            .as_ref()
+            .map(ExternalClient::roundtrips)
+            .unwrap_or(0)
+    }
+
+    fn ensure_healthy(&self) -> RhetResult<()> {
+        if let Some(fault) = &self.fault {
+            return Err(RhetError::InvalidState(format!(
+                "boundary '{}' is faulted: {fault}",
+                self.id
+            )));
+        }
+        Ok(())
+    }
+
+    /// Best-effort protocol shutdown and transport/process cleanup.
+    pub fn shutdown(&mut self) -> RhetResult<()> {
+        let result = match self.client.as_mut() {
+            Some(client) => client.shutdown(),
+            None => Ok(()),
+        };
+        self.client = None;
+        self.fault = None;
+        self.power_states = [DomainPowerState::On; 2];
+        self.state = BoundaryState::Created;
+        result
     }
 }
 
@@ -895,17 +905,95 @@ impl Boundary for ExternalDomainBoundary {
     }
 
     fn arm(&mut self) -> RhetResult<()> {
-        arm_state(&mut self.state, &self.id)
+        self.ensure_healthy()?;
+        if self.state == BoundaryState::Armed {
+            return Err(RhetError::InvalidState(format!(
+                "boundary '{}' is already armed",
+                self.id
+            )));
+        }
+        if self.client.is_none() {
+            let transport = connect_transport(&self.connect)?;
+            self.client = Some(ExternalClient::new(transport));
+        }
+        let mut hello = self.hello.clone();
+        hello.epoch = self.epoch;
+        hello.time_ns = 0;
+        let result = match self.client.as_mut() {
+            Some(client) => client.handshake(&hello),
+            None => Err(RhetError::Internal(format!(
+                "boundary '{}' lost its transport during arm",
+                self.id
+            ))),
+        };
+        match result {
+            Ok(_) => {
+                self.state = BoundaryState::Armed;
+                Ok(())
+            }
+            Err(error) => {
+                // Clean up the connection/child process and stay unarmed.
+                self.client = None;
+                Err(error)
+            }
+        }
     }
 
     fn quiesce(&mut self) -> RhetResult<()> {
-        quiesce_state(&mut self.state, &self.id)
+        self.ensure_healthy()?;
+        if self.state != BoundaryState::Armed {
+            return Err(RhetError::InvalidState(format!(
+                "boundary '{}' is not armed",
+                self.id
+            )));
+        }
+        let result = match self.client.as_mut() {
+            Some(client) => client.quiesce(),
+            None => Err(RhetError::InvalidState(format!(
+                "boundary '{}' has no armed transport",
+                self.id
+            ))),
+        };
+        match result {
+            Ok(()) => {
+                self.state = BoundaryState::Quiesced;
+                Ok(())
+            }
+            Err(error) => {
+                self.fault = Some(error.to_string());
+                self.client = None;
+                Err(error)
+            }
+        }
     }
 
     fn reset(&mut self) -> RhetResult<()> {
+        self.ensure_healthy()?;
         self.power_states = [DomainPowerState::On; 2];
+        if self.client.is_none() {
+            self.state = BoundaryState::Created;
+            return Ok(());
+        }
+        let next_epoch = self
+            .epoch
+            .checked_add(1)
+            .ok_or_else(|| RhetError::ProtocolError("external handshake epoch overflow".into()))?;
+        let result = match self.client.as_mut() {
+            Some(client) => client.reset(next_epoch),
+            None => Ok(()),
+        };
         self.state = BoundaryState::Created;
-        Ok(())
+        match result {
+            Ok(()) => {
+                self.epoch = next_epoch;
+                Ok(())
+            }
+            Err(error) => {
+                self.fault = Some(error.to_string());
+                self.client = None;
+                Err(error)
+            }
+        }
     }
 
     fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> RhetResult<()> {
@@ -919,6 +1007,14 @@ impl Boundary for ExternalDomainBoundary {
             BoundaryProbe::DataRegister { .. } => Err(RhetError::NotSupported(
                 "external_domain boundary has no shared data register",
             )),
+        }
+    }
+}
+
+impl Drop for ExternalDomainBoundary {
+    fn drop(&mut self) {
+        if let Some(mut client) = self.client.take() {
+            let _ = client.shutdown();
         }
     }
 }

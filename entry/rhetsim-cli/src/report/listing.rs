@@ -215,10 +215,8 @@ pub(crate) fn print_boundaries(
             details.push("fabric".to_string());
         }
         if let Some(external) = &boundary.external {
-            details.push(format!(
-                "external(adapter={},windows={})",
-                external.adapter,
-                external.windows.len()
+            details.push(rhetsim_control::boundary_report::external_listing_summary(
+                external,
             ));
         }
         if let Some(cxl) = &boundary.cxl {

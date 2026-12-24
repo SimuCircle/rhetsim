@@ -371,6 +371,7 @@ rhetsim/
 │   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
 │   ├── rhetsim-ip/          # 本地 IP 包、库与 conformance 门禁
 │   ├── rhetsim-component-conformance/ # 组件 conformance harness
+│   ├── rhetsim-external/    # 外部适配器 RHEX 协议、transport 与握手
 │   └── rhetsim-qemu-adapter/ # QMP 消息类型（本地前端在 entry/rhetsim-cli）
 ├── components/              # 硬件组件库
 │   ├── cpu/                 # ARM、RISC-V、x86 KVM

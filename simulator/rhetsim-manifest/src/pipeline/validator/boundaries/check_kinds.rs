@@ -208,7 +208,12 @@ pub(super) fn check_security_block(boundary: &BoundaryDesc, report: &mut Validat
     }
 }
 
-pub(super) fn check_external_block(boundary: &BoundaryDesc, report: &mut ValidationReport) -> bool {
+pub(super) fn check_external_block(
+    boundary: &BoundaryDesc,
+    plans: &[DomainPlan<'_>],
+    catalog: Option<&ComponentCatalog>,
+    report: &mut ValidationReport,
+) -> bool {
     let Some(external) = &boundary.external else {
         report.errors.push(format!(
             "boundary '{}': external_domain requires an external block",
@@ -223,24 +228,78 @@ pub(super) fn check_external_block(boundary: &BoundaryDesc, report: &mut Validat
             boundary.id, external.adapter
         ));
     }
-    if adapter != "test_double"
-        && external
-            .endpoint
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or("")
-            .is_empty()
-    {
+    if external.protocol_version != 1 {
         report.errors.push(format!(
-            "boundary '{}': external adapter '{}' requires an endpoint",
-            boundary.id, adapter
+            "boundary '{}': external protocol_version {} is not supported (expected 1)",
+            boundary.id, external.protocol_version
         ));
     }
-    if external.protocol_version == 0 {
+    if external.timeout_ms == Some(0) {
         report.errors.push(format!(
-            "boundary '{}': external protocol_version must be non-zero",
+            "boundary '{}': external timeout_ms must be non-zero",
             boundary.id
         ));
+    }
+    if let Some(command) = &external.command {
+        if command.is_empty() || command[0].trim().is_empty() {
+            report.errors.push(format!(
+                "boundary '{}': external command argv must not be empty",
+                boundary.id
+            ));
+        }
+    }
+    let endpoint = external.endpoint.as_deref().map(str::trim);
+    if adapter == "test_double" {
+        if let Some(raw) = endpoint {
+            if raw != "inproc" {
+                report.errors.push(format!(
+                    "boundary '{}': test_double endpoint must be 'inproc' (got '{}')",
+                    boundary.id, raw
+                ));
+            }
+        }
+        if external.command.is_some() {
+            report.errors.push(format!(
+                "boundary '{}': test_double adapter must not declare command",
+                boundary.id
+            ));
+        }
+    } else if matches!(adapter, "qemu" | "systemc" | "rtl") {
+        match endpoint {
+            None | Some("") => report.errors.push(format!(
+                "boundary '{}': external adapter '{}' requires an endpoint",
+                boundary.id, adapter
+            )),
+            Some("inproc") => report.errors.push(format!(
+                "boundary '{}': external adapter '{}' does not support the inproc endpoint",
+                boundary.id, adapter
+            )),
+            Some("stdio") => {
+                if external.command.is_none() {
+                    report.errors.push(format!(
+                        "boundary '{}': external adapter '{}' with stdio endpoint requires a command",
+                        boundary.id, adapter
+                    ));
+                }
+            }
+            Some(raw) => match raw.strip_prefix("unix:") {
+                Some(path) if !path.trim().is_empty() => {}
+                Some(_) => report.errors.push(format!(
+                    "boundary '{}': external unix endpoint path must not be empty",
+                    boundary.id
+                )),
+                None => report.errors.push(format!(
+                    "boundary '{}': unsupported external endpoint '{}' (expected unix:<path> or stdio)",
+                    boundary.id, raw
+                )),
+            },
+        }
+        if external.windows.is_empty() && external.irqs.is_empty() {
+            report.errors.push(format!(
+                "boundary '{}': external adapter '{}' requires at least one window or irq",
+                boundary.id, adapter
+            ));
+        }
     }
     let windows: Vec<_> = external
         .windows
@@ -248,10 +307,73 @@ pub(super) fn check_external_block(boundary: &BoundaryDesc, report: &mut Validat
         .map(|window| (window.side, window.base, window.size, window.target_base))
         .collect();
     check_declared_windows(&boundary.id, "external window", &windows, report);
-    report.warnings.push(format!(
-        "boundary '{}': external adapter '{}' is a declaration only in A7.3b; deterministic loopback test double runtime is used",
-        boundary.id, external.adapter
-    ));
+    for window in &external.windows {
+        if (window.size != 0 && window.size % 4096 != 0)
+            || (window.base != 0 && window.base % 4096 != 0)
+            || (window.target_base != 0 && window.target_base % 4096 != 0)
+        {
+            report.errors.push(format!(
+                "boundary '{}': external window side {} base {:#x} size {:#x} target_base {:#x} must be 4 KiB aligned",
+                boundary.id,
+                window.side.name(),
+                window.base,
+                window.size,
+                window.target_base
+            ));
+        }
+    }
+    let mut irq_ids = HashSet::new();
+    let side_a_domain = boundary.sides.first().map(|side| side.domain.as_str());
+    for irq in &external.irqs {
+        let id = irq.id.trim();
+        if id.is_empty() {
+            report.errors.push(format!(
+                "boundary '{}': external irq id must not be empty",
+                boundary.id
+            ));
+        } else if !irq_ids.insert(id.to_string()) {
+            report.errors.push(format!(
+                "boundary '{}': external irq id '{}' is declared more than once",
+                boundary.id, id
+            ));
+        }
+        if irq.sink.trim().is_empty() {
+            report.errors.push(format!(
+                "boundary '{}': external irq '{}': sink must not be empty",
+                boundary.id, id
+            ));
+        } else if let Some(plan) =
+            side_a_domain.and_then(|domain| plans.iter().find(|plan| plan.domain.id == domain))
+        {
+            match plan.domain.units.iter().find(|unit| unit.id == irq.sink) {
+                None => report.errors.push(format!(
+                    "boundary '{}': external irq '{}': sink '{}' is not a unit in side a domain '{}'",
+                    boundary.id, id, irq.sink, plan.domain.id
+                )),
+                Some(unit) => {
+                    if let Some(catalog) = catalog {
+                        match catalog.get(&unit.kind) {
+                            Some(class) if class.caps.contains(UnitCaps::IRQ_SINK) => {}
+                            Some(class) => report.errors.push(format!(
+                                "boundary '{}': external irq '{}': sink '{}' (kind '{}') does not declare IRQ_SINK",
+                                boundary.id, id, irq.sink, class.kind
+                            )),
+                            None => report.errors.push(format!(
+                                "boundary '{}': external irq '{}': sink '{}' has unknown kind '{}'",
+                                boundary.id, id, irq.sink, unit.kind
+                            )),
+                        }
+                    }
+                }
+            }
+        }
+        if !matches!(irq.kind.as_str(), "level" | "edge") {
+            report.errors.push(format!(
+                "boundary '{}': external irq '{}': kind '{}' must be level or edge",
+                boundary.id, id, irq.kind
+            ));
+        }
+    }
     true
 }
 

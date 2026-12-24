@@ -99,7 +99,7 @@ pub(super) fn check_boundary_blocks(
         }
         BoundaryKind::SecurityDomain => check_security_block(boundary, report),
         BoundaryKind::ExternalDomain => {
-            if !check_external_block(boundary, report) {
+            if !check_external_block(boundary, plans, catalog, report) {
                 return;
             }
         }
