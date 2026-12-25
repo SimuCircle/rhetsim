@@ -198,6 +198,9 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
     使失败/中止/连接断开不产生部分写（对齐 `MEM-DA1` 无部分写要求）；
     单次逻辑写上限 `MAX_EXTERNAL_WRITE_BYTES = 64 MiB`（与
     `MAX_DMA_BYTES` 一致），超限在本地拒绝（`NotSupported`/`InvalidConfig`）。
+    `MemBus` 按 1 MiB 分块的同一逻辑写经 `MemTarget::write_bulk_chunks`
+    归入同一个 boundary 事务（一次 begin、连续 chunk、一次 commit），后续
+    分块失败时 abort，不产生部分提交。
 - `events` 数组元素（外部 → 本地，见下）：
   - `local_mem`：`{id, time_ns, seq, kind:"local_mem", window, offset, op:"read"|"write"|"atomic", len, data/src/...}`
     —— 外部经 side-b 窗口访问本地地址空间；RhetSim 应用后把结果放入下一次
@@ -455,8 +458,11 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
   `protocol_version`、`windows`。
 - `[[boundaries.sides]]`（`kind = "external_domain"`）：side A 允许
   `bus = "<mem bus>"`；side B MUST NOT 带 `bus`/`irq`/`irq_sink`；
-  `window_base`/`window_size` MUST 为 0；side B 域 MUST 为 Passive，side A
-  域 MUST 非 Passive。
+  `window_base`/`window_size` MUST 为 0；两侧不得声明 `view`
+  （external_domain 为 viewless，窗口视图由 `external.windows` 派生）；
+  side B 域 MUST 为 Passive，side A 域 MUST 非 Passive。
+- owner：`external_domain` MUST 为 Platform-owned；validator 与 realizer
+  拒绝 composite-owned `external_domain`。
 - Validation 规则（fail-closed）：
   - `adapter ∈ {qemu, systemc, rtl, test_double}`；真实适配器必须有非空
     endpoint；`stdio` 必须有非空 `command`；`inproc` 仅 `test_double`；

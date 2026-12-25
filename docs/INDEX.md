@@ -13,6 +13,7 @@
 | [`architecture/overview.md`](./architecture/overview.md) | 架构总览与文档去向 |
 | [`architecture/layering.md`](./architecture/layering.md) | 分层、依赖方向、crate 边界与测试布局 |
 | [`architecture/domain-execution-boundary-contract.md`](./architecture/domain-execution-boundary-contract.md) | Domain / ExecutionScope / Boundary v1 冻结契约 |
+| [`architecture/adr/0001-domain-lifecycle-v1.md`](./architecture/adr/0001-domain-lifecycle-v1.md) | ADR-0001：Domain 生命周期契约 v1 实施范围（I9 / 错误模型） |
 | [`architecture/ip-model.md`](./architecture/ip-model.md) | 组件即插件即 IP：生命周期、IP 交付模型 |
 | [`architecture/platform-model.md`](./architecture/platform-model.md) | 平台产品模型：两类用户、场景/实例与 monitor 控制面 |
 | [`architecture/component-kit-abi.md`](./architecture/component-kit-abi.md) | Component Kit / 动态插件 ABI 设计决策 |

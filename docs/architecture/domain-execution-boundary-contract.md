@@ -238,6 +238,9 @@ Boundary 的 capability 是可选集合；没有某 capability 的 Boundary MUST
 
 ### 5.6 生命周期
 
+v1 的最小可验证实施范围见
+[`adr/0001-domain-lifecycle-v1.md`](adr/0001-domain-lifecycle-v1.md)。
+
 - 创建：Boundary shared state → side views → 注册到 Domain → Domain realize 自底向上 → Boundary armed。
 - 复位：父 Domain 先、子域后；Boundary 先 quiesce、排空在途事件，再 reset 状态。
 - 断电：quiesce scope → 排空 Boundary 事件 → Domain 标记 Off；Boundary 和共享状态保持（非 owner 被销毁时除外）。
@@ -264,6 +267,11 @@ v1 允许的 kind（可增量扩展）：
   `DmaPortGuestMem`，不传递裸 `GuestMem` 或私有 `IovaMap`。
 - 声明/接口 kind：`ExternalDomain`、`Cxl`、`Chiplet`（含 `COHERENCY`
   capability；运行时为声明/loopback test double）。
+- side view 模型：具体 `Channel` 与 `PcieFunction` 拥有 side view；
+  声明式 `Channel`、`ExternalDomain`、`FabricPort`、`TranslationDomain`、
+  `IrqDomain`、`SecurityDomain`、`Cxl`、`Chiplet` 显式 viewless，不合成
+  side view id；`ExternalDomain` 的窗口视图由 `external.windows` 派生并参与
+  view id 冲突校验。
 - 未来：`DebugRas`、`MemoryWindow`、`IrqLink`。
 
 新增 kind MUST NOT 改变 §2 的核心不变量；只添加 capability/协议。
