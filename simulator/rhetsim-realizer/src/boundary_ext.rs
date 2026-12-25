@@ -2143,18 +2143,38 @@ impl ExternalInner {
     }
 
     fn host_bulk_write(&mut self, window: u32, offset: u64, data: &[u8]) -> RhetResult<()> {
-        if data.len() > MAX_EXTERNAL_WRITE_BYTES {
+        self.host_bulk_write_chunks(window, &[(offset, data)])
+    }
+
+    fn host_bulk_write_chunks(&mut self, window: u32, chunks: &[(u64, &[u8])]) -> RhetResult<()> {
+        let start = chunks.first().map(|(offset, _)| *offset).unwrap_or(0);
+        let mut expected = start;
+        let mut total_len = 0usize;
+        for (offset, data) in chunks {
+            if *offset != expected {
+                return Err(RhetError::InvalidConfig(format!(
+                    "external write chunks must be contiguous: expected offset {expected:#x}, got {offset:#x}"
+                )));
+            }
+            expected = offset.checked_add(data.len() as u64).ok_or_else(|| {
+                RhetError::InvalidConfig("external write chunk offset overflow".into())
+            })?;
+            total_len = total_len
+                .checked_add(data.len())
+                .ok_or_else(|| RhetError::InvalidConfig("external write length overflow".into()))?;
+        }
+        if total_len > MAX_EXTERNAL_WRITE_BYTES {
             return Err(RhetError::NotSupported(
                 "external chunked write exceeds MAX_EXTERNAL_WRITE_BYTES",
             ));
         }
         self.ensure_armed()?;
-        self.check_host_window(window, offset, data.len() as u64)?;
-        if data.is_empty() {
+        self.check_host_window(window, start, total_len as u64)?;
+        if total_len == 0 {
             return Ok(());
         }
-        if data.len() <= EXTERNAL_MAX_MEM_BYTES {
-            return self.host_mem_write(window, offset, data);
+        if chunks.len() == 1 && total_len <= EXTERNAL_MAX_MEM_BYTES {
+            return self.host_mem_write(window, start, chunks[0].1);
         }
         let time_ns = self.time_ns;
         let write_id = self.next_write_id;
@@ -2163,9 +2183,8 @@ impl ExternalInner {
             self.record_fault(error)
         })?;
         let results = self.take_event_results();
-        let total_len = data.len() as u64;
         let response = self.client_call(|client| {
-            client.mem_write_begin(time_ns, window, offset, total_len, write_id, results)
+            client.mem_write_begin(time_ns, window, start, total_len as u64, write_id, results)
         })?;
         let begin_status = response.status;
         let begin_detail = response.detail.clone();
@@ -2175,28 +2194,31 @@ impl ExternalInner {
             self.metrics.bump("mem_write");
             self.metrics
                 .bump(&format!("mem_write.status.{}", begin_status.name()));
-            return Err(self.status_error(begin_status, begin_detail, offset));
+            return Err(self.status_error(begin_status, begin_detail, start));
         }
-        let mut chunk_offset = 0usize;
-        while chunk_offset < data.len() {
-            let end = (chunk_offset + EXTERNAL_MAX_MEM_BYTES).min(data.len());
-            let chunk = &data[chunk_offset..end];
-            let results = self.take_event_results();
-            let response = self.client_call(|client| {
-                client.mem_write_chunk(time_ns, write_id, chunk_offset as u64, chunk, results)
-            })?;
-            let status = response.status;
-            let detail = response.detail.clone();
-            self.apply_events_or_fault(response.events)?;
-            self.next_event_ns = response.next_event_ns;
-            if status != ResponseStatus::Ok {
-                self.abort_pending_write(write_id);
-                self.metrics.bump("mem_write");
-                self.metrics
-                    .bump(&format!("mem_write.status.{}", status.name()));
-                return Err(self.status_error(status, detail, offset + chunk_offset as u64));
+        for (chunk_start, data) in chunks {
+            let mut within = 0usize;
+            while within < data.len() {
+                let end = (within + EXTERNAL_MAX_MEM_BYTES).min(data.len());
+                let part = &data[within..end];
+                let chunk_offset = (*chunk_start - start) as usize + within;
+                let results = self.take_event_results();
+                let response = self.client_call(|client| {
+                    client.mem_write_chunk(time_ns, write_id, chunk_offset as u64, part, results)
+                })?;
+                let status = response.status;
+                let detail = response.detail.clone();
+                self.apply_events_or_fault(response.events)?;
+                self.next_event_ns = response.next_event_ns;
+                if status != ResponseStatus::Ok {
+                    self.abort_pending_write(write_id);
+                    self.metrics.bump("mem_write");
+                    self.metrics
+                        .bump(&format!("mem_write.status.{}", status.name()));
+                    return Err(self.status_error(status, detail, start + chunk_offset as u64));
+                }
+                within = end;
             }
-            chunk_offset = end;
         }
         let results = self.take_event_results();
         let response =
@@ -2210,20 +2232,18 @@ impl ExternalInner {
             self.metrics.bump("mem_write");
             self.metrics
                 .bump(&format!("mem_write.status.{}", status.name()));
-            return Err(self.status_error(status, detail, offset));
+            return Err(self.status_error(status, detail, start));
         }
         self.metrics.bump("mem_write");
         self.metrics.bump(&format!("mem_write.window.{window}"));
         self.metrics.bump("mem_write.status.ok");
-        self.metrics.add("mem_write_bytes", data.len() as u64);
+        self.metrics.add("mem_write_bytes", total_len as u64);
         self.timeline_observed(
             time_ns,
             "boundary.ext.mem_write",
             format!(
-                "boundary={} epoch={} window={window} offset={offset:#x} len={} chunked=true",
-                self.id,
-                self.epoch,
-                data.len()
+                "boundary={} epoch={} window={window} offset={start:#x} len={total_len} chunked=true",
+                self.id, self.epoch
             ),
         );
         Ok(())
@@ -2576,6 +2596,11 @@ impl MemTarget for ExternalWindowView {
     fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
         let mut inner = self.shared.inner.lock_or_recover();
         inner.host_bulk_write(self.window_id, offset, buf)
+    }
+
+    fn write_bulk_chunks(&self, chunks: &[(u64, &[u8])]) -> RhetResult<()> {
+        let mut inner = self.shared.inner.lock_or_recover();
+        inner.host_bulk_write_chunks(self.window_id, chunks)
     }
 
     fn atomic_rmw(

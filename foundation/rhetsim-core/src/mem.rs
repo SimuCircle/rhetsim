@@ -260,6 +260,18 @@ pub trait MemTarget: Send + Sync {
         Ok(())
     }
 
+    /// Write one logical transfer split into contiguous target chunks.
+    ///
+    /// The default implementation forwards each chunk to [`MemTarget::write_bulk`].
+    /// Targets with a multi-call transaction (such as external-domain windows)
+    /// override this to keep one transaction across all chunks.
+    fn write_bulk_chunks(&self, chunks: &[(u64, &[u8])]) -> RhetResult<()> {
+        for (offset, buf) in chunks {
+            self.write_bulk(*offset, buf)?;
+        }
+        Ok(())
+    }
+
     /// 直接内存指针（RAM 优化：返回指针，避免拷贝；只有 RAM 类实现）
     fn as_raw_ptr(&self) -> Option<*mut u8> {
         None

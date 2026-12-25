@@ -830,6 +830,9 @@ pub struct TestDoubleConfig {
     /// Events delivered in a successful `reset` response (reset acknowledgement
     /// regression hook).
     pub reset_events: Vec<TestDoubleEvent>,
+    /// Fail the Nth 1-based `mem_write_chunk` request with an internal error
+    /// (multi-chunk transaction failure-injection hook).
+    pub fail_write_chunk_on_call: Option<u64>,
 }
 
 impl TestDoubleConfig {
@@ -876,6 +879,12 @@ impl TestDoubleConfig {
     /// Return dirty high bits in `mem_atomic` old values.
     pub fn with_dirty_atomic_old(mut self) -> Self {
         self.dirty_atomic_old = true;
+        self
+    }
+
+    /// Fail the Nth 1-based `mem_write_chunk` request.
+    pub fn fail_write_chunk_on_call(mut self, call: u64) -> Self {
+        self.fail_write_chunk_on_call = Some(call);
         self
     }
 
@@ -990,6 +999,7 @@ pub struct TestDoubleTransport {
     pending_writes: BTreeMap<u64, PendingWrite>,
     next_event_id: u64,
     request_count: u64,
+    write_chunk_calls: u64,
 }
 
 impl Default for TestDoubleTransport {
@@ -1026,6 +1036,7 @@ impl TestDoubleTransport {
             pending_writes: BTreeMap::new(),
             next_event_id: 1,
             request_count: 0,
+            write_chunk_calls: 0,
         }
     }
 
@@ -1325,10 +1336,25 @@ impl TestDoubleTransport {
         chunk: crate::message::ExternalMemWriteChunkRequest,
     ) -> RhetResult<Vec<u8>> {
         let (events, next_event_ns) = self.take_events(chunk.time_ns);
+        self.write_chunk_calls = self.write_chunk_calls.saturating_add(1);
         if let Some(error) = self.status_fault("mem_write_chunk") {
             return encode_response_frame(
                 request_id,
                 &Self::error_status(&error, events, next_event_ns),
+            );
+        }
+        if self.config.fail_write_chunk_on_call == Some(self.write_chunk_calls) {
+            return encode_response_frame(
+                request_id,
+                &Self::status_response(
+                    ResponseStatus::InternalError,
+                    Some(format!(
+                        "injected write chunk failure on call {}",
+                        self.write_chunk_calls
+                    )),
+                    events,
+                    next_event_ns,
+                ),
             );
         }
         let data = decode_hex(&chunk.data)?;

@@ -31,6 +31,9 @@ struct MemMapping {
     visible_to: Option<Vec<u32>>,
 }
 
+type BulkWriteChunk<'a> = (u64, &'a [u8]);
+type BulkWriteGroup<'a> = (Arc<dyn MemTarget>, Vec<BulkWriteChunk<'a>>);
+
 /// 地址映射的只读描述
 #[derive(Debug)]
 pub struct MappingInfo {
@@ -545,7 +548,9 @@ impl MemBus {
     /// boundaries and re-checking security per chunk.
     ///
     /// All chunks are validated before any data is written, so a violating
-    /// request performs no partial write.
+    /// request performs no partial write. Per-target chunks belong to one
+    /// logical transfer and are delivered through [`MemTarget::write_bulk_chunks`],
+    /// allowing transactional targets to span chunk boundaries.
     pub fn write_bytes(
         &self,
         addr: u64,
@@ -570,12 +575,32 @@ impl MemBus {
             chunks.push((mapping, cur, chunk));
             done += chunk;
         }
+        let mut groups: Vec<BulkWriteGroup<'_>> = Vec::new();
+        let mut current: Option<BulkWriteGroup<'_>> = None;
         let mut done = 0usize;
         for (mapping, cur, chunk) in chunks {
-            mapping
-                .target
-                .write_bulk(cur - mapping.base, &data[done..done + chunk])?;
+            let offset = cur - mapping.base;
+            let buf = &data[done..done + chunk];
             done += chunk;
+            let continues = current
+                .as_ref()
+                .is_some_and(|(target, _)| Arc::ptr_eq(target, &mapping.target));
+            if continues {
+                if let Some((_, parts)) = current.as_mut() {
+                    parts.push((offset, buf));
+                }
+            } else {
+                if let Some(group) = current.take() {
+                    groups.push(group);
+                }
+                current = Some((Arc::clone(&mapping.target), vec![(offset, buf)]));
+            }
+        }
+        if let Some(group) = current.take() {
+            groups.push(group);
+        }
+        for (target, parts) in groups {
+            target.write_bulk_chunks(&parts)?;
         }
         Ok(())
     }

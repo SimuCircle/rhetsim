@@ -8,7 +8,7 @@ use rhetsim_core::irq::IrqSink;
 use rhetsim_core::irq::{MsiDesc, MsiSender, MSI_ADDR_BASE};
 use rhetsim_core::mem::{validate_access_size, AtomicOp, MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_core::qos::{QosArbitration, QosProfile, QosRequest};
-use rhetsim_core::security::MemSecurity;
+use rhetsim_core::security::{MemSecurity, SecurityWorld};
 use rhetsim_core::time::Timeline;
 use rhetsim_core::unit::UnitId;
 use rhetsim_external::{
@@ -783,6 +783,53 @@ fn external_chunked_write_failure_leaves_no_partial_data() {
         .iter()
         .any(|(key, value)| key == "mem_write.status.internal_error" && *value == 1));
     assert_eq!(boundary.state(), BoundaryState::Armed);
+}
+
+#[test]
+fn external_mem_bus_chunked_write_failure_is_atomic_across_chunks() {
+    let (config, observer) = TestDoubleConfig::new()
+        .fail_write_chunk_on_call(5)
+        .with_observer();
+    let mut build = build_external(
+        vec![external_window(
+            0,
+            WindowSide::A,
+            0x1000,
+            0x300000,
+            0x200000,
+        )],
+        Vec::new(),
+        config,
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    boundary.arm().expect("arm");
+    let view = build.window_views.remove(0);
+    let unit: Arc<Mutex<Box<dyn rhetsim_core::unit::Unit>>> = Arc::new(Mutex::new(Box::new(view)));
+    let target: Arc<dyn MemTarget> = Arc::new(rhetsim_core::mem_handle::UnitMemTarget::new(unit));
+    let mut bus = MemBus::new("ext-dma");
+    bus.map(target, 0x1000, MemAttrs::rw(), None)
+        .expect("map external window");
+    let data = vec![0xa5u8; 2 * 1024 * 1024 + 256 * 1024];
+    let error = bus
+        .write_bytes(0x1000, &data, 0, SecurityWorld::Normal)
+        .expect_err("second MemBus chunk must fail");
+    assert!(matches!(error, RhetError::Internal(_)), "{error}");
+    assert!(error.to_string().contains("injected write chunk failure"));
+    for offset in [0x1000u64, 0x1000 + 1024 * 1024] {
+        let probe = bus
+            .read_bytes(offset, 16, 0, SecurityWorld::Normal)
+            .expect("read back after failed write");
+        assert!(
+            probe.iter().all(|byte| *byte == 0),
+            "failed logical write left partial data at {offset:#x}: {probe:?}"
+        );
+    }
+    let obs = observer.lock().unwrap();
+    let ops: Vec<&str> = obs.requests.iter().map(|(op, _)| op.as_str()).collect();
+    assert!(ops.contains(&"mem_write_abort"), "{ops:?}");
+    assert!(!ops.contains(&"mem_write_commit"), "{ops:?}");
 }
 
 #[test]

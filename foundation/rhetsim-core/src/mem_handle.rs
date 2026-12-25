@@ -137,4 +137,8 @@ impl MemTarget for UnitMemTarget {
     fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
         self.with_target(|target| target.write_bulk(offset, buf))?
     }
+
+    fn write_bulk_chunks(&self, chunks: &[(u64, &[u8])]) -> RhetResult<()> {
+        self.with_target(|target| target.write_bulk_chunks(chunks))?
+    }
 }
