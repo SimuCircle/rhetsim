@@ -232,7 +232,8 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
   不得先分配超限 payload。
 - `request_id`、事件 `id`、`seq`、`write_id` 单调递增且不可回绕复用；
   `events[].time_ns` 在同一连接内非递减且 ≤ 请求 `time_ns`；违规 →
-  `ProtocolError` 并终止连接（§10）。
+  `ProtocolError` 并终止连接（§10）。事件 `id` 在同 epoch/连接内严格递增
+  （重复/回退拒绝），每个响应内 `seq` 从 0 开始逐项递增（重复/乱序拒绝）。
 
 ## 6. Arm 握手与协商（EXT-HS1）
 

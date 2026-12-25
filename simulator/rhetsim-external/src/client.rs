@@ -22,6 +22,7 @@ pub struct ExternalClient {
     roundtrips: u64,
     last_request_time: Option<u64>,
     last_event_time: Option<u64>,
+    last_event_id: Option<u64>,
 }
 
 impl ExternalClient {
@@ -33,6 +34,7 @@ impl ExternalClient {
             roundtrips: 0,
             last_request_time: None,
             last_event_time: None,
+            last_event_id: None,
         }
     }
 
@@ -53,8 +55,11 @@ impl ExternalClient {
 
     /// Perform the `hello` handshake and validate the negotiated response.
     pub fn handshake(&mut self, hello: &ExternalHelloRequest) -> RhetResult<ExternalHelloResponse> {
-        // Every handshake epoch starts request ids at 1.
+        // Every handshake epoch starts request ids at 1 and event identity
+        // tracking for the new connection/epoch.
         self.next_request_id = 1;
+        self.last_event_time = None;
+        self.last_event_id = None;
         let payload = self.exchange(hello, hello.time_ns, &hello.event_results)?;
         let response = parse_hello_response(&payload)?;
         self.validate_response_meta(&response.events, response.next_event_ns, hello.time_ns)?;
@@ -119,6 +124,7 @@ impl ExternalClient {
         let response = self.control(&request, time_ns, &[], "reset")?;
         // A reset clears adapter event state for the new epoch.
         self.last_event_time = None;
+        self.last_event_id = None;
         Ok(response)
     }
 
@@ -434,7 +440,25 @@ impl ExternalClient {
             )));
         }
         let mut last_event_time = self.last_event_time;
-        for event in events {
+        let mut last_event_id = self.last_event_id;
+        for (index, event) in events.iter().enumerate() {
+            if let Some(previous) = last_event_id {
+                if event.id() <= previous {
+                    return Err(protocol_error(format!(
+                        "event id {} is not greater than previous {previous}",
+                        event.id()
+                    )));
+                }
+            }
+            last_event_id = Some(event.id());
+            let expected_seq = u32::try_from(index)
+                .map_err(|_| protocol_error("event sequence index overflows u32"))?;
+            if event.seq() != expected_seq {
+                return Err(protocol_error(format!(
+                    "event seq {} is out of order (expected {expected_seq})",
+                    event.seq()
+                )));
+            }
             if event.time_ns() > request_time {
                 return Err(protocol_error(format!(
                     "event time {} exceeds request time {request_time}",
@@ -459,6 +483,7 @@ impl ExternalClient {
             }
         }
         self.last_event_time = last_event_time;
+        self.last_event_id = last_event_id;
         Ok(())
     }
 }
@@ -599,6 +624,33 @@ mod tests {
                         next_event_ns: Some(0),
                     })?,
                 ),
+                "duplicate_event_id" | "backward_event_id" | "out_of_order_seq" => {
+                    let event = |id: u64, seq: u32| crate::message::Event::Irq {
+                        id,
+                        time_ns: 0,
+                        seq,
+                        irq_id: "irq0".into(),
+                        action: "pulse".into(),
+                    };
+                    let events = match self.mode {
+                        "duplicate_event_id" => vec![event(1, 0), event(1, 1)],
+                        "backward_event_id" => vec![event(2, 0), event(1, 1)],
+                        _ => vec![event(1, 0), event(2, 2)],
+                    };
+                    encode_frame(
+                        FrameType::Response,
+                        frame.header.request_id,
+                        &encode_json(&ExternalHelloResponse {
+                            status: ResponseStatus::Ok,
+                            detail: None,
+                            protocol_version: Some(1),
+                            adapter_name: Some("bad".into()),
+                            adapter_version: Some("1".into()),
+                            events,
+                            next_event_ns: None,
+                        })?,
+                    )
+                }
                 _ => encode_frame(
                     FrameType::Response,
                     frame.header.request_id,
@@ -619,6 +671,9 @@ mod tests {
             "missing_fields",
             "event_too_late",
             "next_not_future",
+            "duplicate_event_id",
+            "backward_event_id",
+            "out_of_order_seq",
         ] {
             let calls = Arc::new(AtomicU32::new(0));
             let seen = Arc::new(Mutex::new(Vec::new()));
