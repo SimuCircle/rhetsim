@@ -162,6 +162,17 @@ pub(super) fn create_plugin_unit(
     };
     let code = if error.code != 0 { error.code } else { RH_OK };
     if handle.is_null() || code != RH_OK {
+        if !handle.is_null() {
+            // Defensive cleanup: a failing create must not leak a handle it
+            // partially allocated before returning an error status.
+            if let Err(message) = catch_panic(|| unsafe { (ops.destroy)(handle) }) {
+                tracing::warn!(
+                    target: "rhetsim.plugin",
+                    unit = %ctx.id,
+                    "plugin destroy after failed create panicked: {message}"
+                );
+            }
+        }
         let message = take_error(&error, &bytes, "plugin create returned null");
         let message = if code == RH_ERR_PANIC {
             format!("plugin panicked: {message}")

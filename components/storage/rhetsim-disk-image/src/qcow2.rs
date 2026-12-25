@@ -599,9 +599,14 @@ impl BlockDevice for CowDisk {
 impl Drop for CowDisk {
     fn drop(&mut self) {
         if let Err(error) = self.flush() {
-            eprintln!(
-                "qcow2 COW overlay '{}': flush on drop failed: {error}",
-                self.path.display()
+            // Drop cannot return an error to the caller; surface the failure
+            // through the structured log channel instead of silently losing
+            // overlay data. Callers that need a hard guarantee must call
+            // `flush()` explicitly before dropping.
+            tracing::warn!(
+                target: "rhetsim::disk",
+                path = %self.path.display(),
+                "qcow2 COW overlay flush on drop failed: {error}"
             );
         }
     }

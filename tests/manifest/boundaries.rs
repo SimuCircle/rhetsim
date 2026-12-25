@@ -486,6 +486,31 @@ fn rejects_window_overlap_with_manifest_target() {
 }
 
 #[test]
+fn overlap_bus_does_not_bypass_boundary_window_strict_overlap() {
+    let mut domains = two_domains();
+    domains[0].units.push(unit("uart0", "rhetsim-io-uart"));
+    domains[0].buses[0] = BusDesc::Mem {
+        id: "sys-bus".to_string(),
+        overlap: true,
+        initiators: Vec::new(),
+        targets: vec![rhetsim_manifest::MemTargetDesc {
+            unit: "uart0".to_string(),
+            base: 0x1000_0000,
+            size: Some(0x1000),
+            visible_to: None,
+        }],
+    };
+    let manifest = expanded(
+        domains,
+        vec![boundary(
+            "mbox0",
+            vec![side("root", 0x1000_0000), side("dpu0", 0x0)],
+        )],
+    );
+    assert!(errors(&manifest).contains("overlaps 'uart0'"));
+}
+
+#[test]
 fn rejects_irq_without_a_sink_and_sink_without_irq() {
     let mut side_a = side("root", 0x1000_0000);
     side_a.irq = Some(1);

@@ -1,5 +1,5 @@
 use rhetsim_core::bus::irq_bus::IrqRouter;
-use rhetsim_core::error::RhetResult;
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::irq::IrqLine;
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::mem::MemAccessSize;
@@ -475,6 +475,22 @@ fn pcie_function_capabilities_and_lifecycle() {
         DomainPowerState::On
     );
     assert_eq!(boundary.state(), BoundaryState::Created);
+    // Declarative PCIe function has no guest power mailbox: platform-side
+    // power state publication is supported, guest completion is explicit
+    // NotSupported, and the default request drain is empty.
+    assert!(boundary.take_power_requests().expect("drain").is_empty());
+    let unsupported = boundary
+        .complete_power_request(BoundaryPowerCompletion {
+            side: BoundarySideId::A,
+            action_code: 1,
+            sequence: 1,
+            result: BoundaryPowerResult::NotSupported,
+        })
+        .expect_err("pcie_function has no guest power mailbox");
+    assert!(
+        matches!(unsupported, RhetError::NotSupported(_)),
+        "{unsupported}"
+    );
 }
 
 #[test]

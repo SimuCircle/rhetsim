@@ -138,6 +138,24 @@ fn reference_manifests_validate_and_expose_declared_capabilities() {
 }
 
 #[test]
+fn realizer_rejects_external_domain_without_external_block() {
+    let expanded = parse_expanded(BASE);
+    let realizer =
+        rhetsim_realizer::Realizer::with_catalog(Arc::new(rhetsim_kit::ComponentCatalog::new()))
+            .with_clock(rhetsim_kit::Clock::manual());
+    let error = match realizer.realize_expanded(&expanded, Path::new(".")) {
+        Ok(_) => panic!("realizer must reject external_domain without an external block"),
+        Err(error) => error,
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("external_domain requires an external block"),
+        "{error}"
+    );
+}
+
+#[test]
 fn rejects_missing_or_invalid_external_blocks() {
     let errors = validation_errors(BASE);
     assert!(
@@ -1039,5 +1057,29 @@ target_base = 0x40000000
     assert!(
         error.to_string().contains("cross-boundary alias"),
         "{error}"
+    );
+}
+
+#[test]
+fn external_adapter_and_endpoint_reject_surrounding_whitespace() {
+    let adapter = format!(
+        "{BASE}[boundaries.external]\nadapter = \" test_double \"\nendpoint = \"inproc\"\n"
+    );
+    let errors = validation_errors(&adapter);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("adapter must not have leading or trailing whitespace")),
+        "{errors:?}"
+    );
+    let endpoint = format!(
+        "{BASE}[boundaries.external]\nadapter = \"test_double\"\nendpoint = \" inproc \"\n"
+    );
+    let errors = validation_errors(&endpoint);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("endpoint must not have leading or trailing whitespace")),
+        "{errors:?}"
     );
 }

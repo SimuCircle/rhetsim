@@ -352,6 +352,121 @@ const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn failed_plugin_create_destroys_non_null_handle() {
+    let dir = std::env::temp_dir().join(format!("rhetsim-plugin-cleanup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
+    let plugin = compile_c(
+        r#"
+#include "rhetsim_plugin.h"
+#include <string.h>
+static int unit_storage;
+static int create_calls = 0;
+static int destroy_calls = 0;
+int rh_test_create_count(void) { return create_calls; }
+int rh_test_destroy_count(void) { return destroy_calls; }
+static void *failing_create(RhStr id, RhStr config, const RhHostUnitV1 *host, RhErrorV1 *err) {
+    (void)id;
+    (void)config;
+    (void)host;
+    create_calls++;
+    if (err != NULL) {
+        err->code = RH_ERR_INVALID_CONFIG;
+        const char *message = "create failed";
+        size_t len = strlen(message);
+        if (err->message != NULL && err->message_capacity > 0) {
+            size_t copy = len < err->message_capacity ? len : err->message_capacity;
+            memcpy(err->message, message, copy);
+            err->message_length = copy;
+        }
+    }
+    return &unit_storage;
+}
+static void cleanup_destroy(void *unit) {
+    if (unit == &unit_storage) {
+        destroy_calls++;
+    }
+}
+static const RhUnitOpsV1 OPS = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = failing_create,
+    .destroy = cleanup_destroy,
+};
+static const RhClassDescV1 CLASS = {
+    .struct_size = (uint32_t)sizeof(RhClassDescV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .kind = { "fail-create-cleanup", sizeof("fail-create-cleanup") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .category = RH_CATEGORY_MISC,
+    .roles = RH_ROLE_MMIO_DEVICE,
+    .caps = 0,
+    .fidelities = RH_FIDELITY_FUNCTIONAL,
+    .concurrency = RH_CONCURRENCY_HOST_LOCKED,
+    .ops = &OPS,
+};
+static const RhPluginV1 PLUGIN = {
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = { "fail-create-cleanup", sizeof("fail-create-cleanup") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .class_count = 1,
+    .classes = &CLASS,
+};
+const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
+    (void)host;
+    (void)err;
+    return &PLUGIN;
+}
+"#,
+        &include,
+        &dir,
+        "fail_create_cleanup",
+    );
+    let loaded = load_plugin(&plugin).expect("load cleanup plugin");
+    let class = loaded.class("fail-create-cleanup").expect("class").clone();
+    let report = Conformance::new(class).config(json!({})).run();
+    assert!(!report.passed(), "failing create must not pass conformance");
+    let realize = report
+        .cases
+        .iter()
+        .find(|case| case.name == "realize")
+        .expect("realize case");
+    assert!(
+        realize.detail.contains("create failed"),
+        "unexpected realize error: {}",
+        realize.detail
+    );
+    let path = std::ffi::CString::new(plugin.to_string_lossy().as_bytes()).expect("plugin path");
+    // SAFETY: the path is a valid NUL-terminated string and the handle is
+    // closed below after reading the exported counter.
+    let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    assert!(!handle.is_null(), "dlopen cleanup plugin");
+    let read_counter = |name: &str| {
+        let symbol = std::ffi::CString::new(name).expect("symbol");
+        // SAFETY: `handle` is a live library handle and each symbol is exported
+        // as `int (void)`.
+        let pointer = unsafe { libc::dlsym(handle, symbol.as_ptr()) };
+        assert!(!pointer.is_null(), "dlsym {name}");
+        // SAFETY: the exported symbol has C signature `int (void)`.
+        let counter: unsafe extern "C" fn() -> i32 = unsafe { std::mem::transmute(pointer) };
+        unsafe { counter() }
+    };
+    let creates = read_counter("rh_test_create_count");
+    let destroys = read_counter("rh_test_destroy_count");
+    assert!(creates >= 1, "failing create was never invoked");
+    assert_eq!(
+        destroys, creates,
+        "every failed create must destroy its non-null handle"
+    );
+    unsafe { libc::dlclose(handle) };
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn loader_rejects_missing_symbol_version_and_invalid_class() {
     let dir = std::env::temp_dir().join(format!("rhetsim-plugin-abi-{}", std::process::id()));

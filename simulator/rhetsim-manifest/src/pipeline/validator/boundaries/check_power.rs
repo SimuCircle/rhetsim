@@ -77,7 +77,6 @@ pub(super) fn check_power_grants(
             }
         }
         if !boundary
-            .kind
             .capabilities()
             .contains(BoundaryCapabilities::POWER_CONTROL)
         {

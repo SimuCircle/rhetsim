@@ -222,6 +222,12 @@ pub(super) fn check_external_block(
         return false;
     };
     let adapter = external.adapter.trim();
+    if adapter != external.adapter {
+        report.errors.push(format!(
+            "boundary '{}': external adapter must not have leading or trailing whitespace ('{}')",
+            boundary.id, external.adapter
+        ));
+    }
     if !matches!(adapter, "qemu" | "systemc" | "rtl" | "test_double") {
         report.errors.push(format!(
             "boundary '{}': unknown external adapter '{}' (expected qemu, systemc, rtl or test_double)",
@@ -257,6 +263,14 @@ pub(super) fn check_external_block(
         }
     }
     let endpoint = external.endpoint.as_deref().map(str::trim);
+    if let Some(raw) = external.endpoint.as_deref() {
+        if raw != raw.trim() {
+            report.errors.push(format!(
+                "boundary '{}': external endpoint must not have leading or trailing whitespace ('{}')",
+                boundary.id, raw
+            ));
+        }
+    }
     if adapter == "test_double" {
         if let Some(raw) = endpoint {
             if raw != "inproc" {

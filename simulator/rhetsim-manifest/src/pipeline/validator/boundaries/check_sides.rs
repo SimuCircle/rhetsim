@@ -20,16 +20,13 @@ pub(super) fn check_boundaries(
         for bus in &plan.domain.buses {
             let BusDesc::Mem {
                 id,
-                overlap,
+                overlap: _,
                 targets,
                 ..
             } = bus
             else {
                 continue;
             };
-            if *overlap {
-                continue;
-            }
             for target in targets {
                 let size = target.size.or_else(|| {
                     plan.domain
@@ -429,43 +426,38 @@ pub(super) fn check_boundaries(
                 }
             };
 
-            let overlap = plan.domain.buses.iter().any(|candidate| {
-                matches!(
-                    candidate,
-                    BusDesc::Mem { id, overlap, .. } if id == &bus && *overlap
-                )
-            });
-            if !overlap {
-                let key = (plan.path.as_str().to_string(), bus.clone());
-                let mut conflicts: Vec<String> = Vec::new();
-                if let Some(ranges) = boundary_ranges.get(&key) {
-                    for (start, other_end, label) in ranges {
-                        if side.window_base < *other_end && *start < end {
-                            conflicts.push(label.clone());
-                        }
+            // Boundary side windows use strict overlap checks even on a
+            // bus declared `overlap = true`: target aliases are a bus-level
+            // feature, not a boundary-window shadowing permission.
+            let key = (plan.path.as_str().to_string(), bus.clone());
+            let mut conflicts: Vec<String> = Vec::new();
+            if let Some(ranges) = boundary_ranges.get(&key) {
+                for (start, other_end, label) in ranges {
+                    if side.window_base < *other_end && *start < end {
+                        conflicts.push(label.clone());
                     }
                 }
-                if let Some(ranges) = manifest_ranges.get(&key) {
-                    for (start, other_end, label) in ranges {
-                        if side.window_base < *other_end && *start < end {
-                            conflicts.push(label.clone());
-                        }
+            }
+            if let Some(ranges) = manifest_ranges.get(&key) {
+                for (start, other_end, label) in ranges {
+                    if side.window_base < *other_end && *start < end {
+                        conflicts.push(label.clone());
                     }
                 }
-                for other in conflicts {
-                    report.errors.push(format!(
-                        "boundary '{}' side {side_name}: window [0x{:x}..0x{end:x}) overlaps '{other}' in domain '{}' bus '{bus}'",
-                        boundary.id,
-                        side.window_base,
-                        plan.path.as_str()
-                    ));
-                }
-                boundary_ranges.entry(key).or_default().push((
+            }
+            for other in conflicts {
+                report.errors.push(format!(
+                    "boundary '{}' side {side_name}: window [0x{:x}..0x{end:x}) overlaps '{other}' in domain '{}' bus '{bus}'",
+                    boundary.id,
                     side.window_base,
-                    end,
-                    format!("boundary '{}' side {side_name}", boundary.id),
+                    plan.path.as_str()
                 ));
             }
+            boundary_ranges.entry(key).or_default().push((
+                side.window_base,
+                end,
+                format!("boundary '{}' side {side_name}", boundary.id),
+            ));
 
             match (side.irq, side.irq_sink.as_deref()) {
                 (Some(_), None) => report.errors.push(format!(

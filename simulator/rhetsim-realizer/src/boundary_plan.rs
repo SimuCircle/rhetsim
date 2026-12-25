@@ -38,8 +38,7 @@ use rhetsim_external::{
 use rhetsim_kit::registry::DomainPath;
 use rhetsim_kit::{Boundary, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId, DmaRequester};
 use rhetsim_manifest::expanded::{
-    BoundaryDesc, BoundarySideDesc, DomainPlan, ExpandedManifest, ExternalDomainDesc,
-    IommuPermsDesc,
+    BoundaryDesc, BoundarySideDesc, DomainPlan, ExpandedManifest, IommuPermsDesc,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -447,18 +446,12 @@ impl BoundarySet {
                         })?;
                     let bus_a =
                         resolve_mem_bus(desc, side_desc_a, &BoundarySideId::A, side_a_plan)?;
-                    let fallback;
-                    let external = match &desc.external {
-                        Some(external) => external,
-                        None => {
-                            fallback = ExternalDomainDesc {
-                                adapter: "test_double".into(),
-                                protocol_version: 1,
-                                ..ExternalDomainDesc::default()
-                            };
-                            &fallback
-                        }
-                    };
+                    let external = desc.external.as_ref().ok_or_else(|| {
+                        RhetError::InvalidConfig(format!(
+                            "boundary '{}': external_domain requires an external block",
+                            desc.id
+                        ))
+                    })?;
                     let timeout_ms = external.timeout_ms.unwrap_or(5000).max(1);
                     let connect = ExternalConnectConfig {
                         adapter: external.adapter.clone(),

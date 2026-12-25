@@ -2,7 +2,9 @@
 name = "rhetsim-disk-image"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.88"
 
 [dependencies]
 rhetsim-core = { workspace = true }
+tracing = { workspace = true }
 flate2 = { workspace = true }
