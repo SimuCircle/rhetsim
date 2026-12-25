@@ -223,17 +223,28 @@ ABI v1 外部 IP 范围与能力矩阵见 `component-kit-abi.md` §2.1；完整�
   config、realize、reset、unrealize、fidelity 切换、多实例）；MMIO/IRQ/DMA
   与错误路径由组件作者在仓库测试中通过 `.case(...)` / `.cross_model(...)`
   补充（`ip install` 当前运行自动用例与 `ip.toml` 指定的代表 config，不执行
-  包外自定义测试）；`ComponentFactory::Memory` 内存类以总线目标（`MemTarget`）
-  形式 realize，没有 `Unit` 的 reset/unrealize 生命周期，conformance 检查其
-  metadata/models/config、目标映射可读性、fidelity 与 multi-instance；
+  包外自定义测试）；内置内存类（`rhetsim-mem-sram` / `rhetsim-mem-dram` /
+  `rhetsim-mem-gddr`）通过 `unit_factory` 注册为普通 `Unit`（expose `MemTarget`
+  与 `HostMemory` capability），因此自动覆盖 reset/unrealize 生命周期；
+  兼容路径 `ComponentFactory::Memory`（fixture/外部插件）仍以总线目标
+  （`MemTarget`）形式 realize，没有 `Unit` 的 reset/unrealize 生命周期，
+  conformance 检查其 metadata/models/config、目标映射可读性、fidelity 与
+  multi-instance；
   `Conformance::companion` 可提供宿主拓扑（如 PCI host），
   `Conformance::catalog_class` 可注册 composite 子域类，使 composite 端点的
   conformance 覆盖真实子域展开；内置组件同样纳入覆盖 ratchet：
   `tests/conformance_coverage.toml` 记录每个 built-in class 的 Conformance
   suite 或显式豁免，`components-conformance-inventory` 测试要求新增 class
-  必须先接入自动用例或登记豁免；**没有证据的 IP 不算交付**：模型声明必须满足
+  必须先接入自动用例或登记豁免；剩余 27 个 built-in waiver 保持 baseline，
+  其中未声明 `ModelDesc` 的 core/virtio functional-only class 以 Functional
+  fidelity 的隐式功能语义运行（不参与多 fidelity/交叉校验）；新增或扩展
+  fidelity 的 class 必须声明 `ModelDesc` 与对应证据；**没有证据的 IP 不算交付**：模型声明必须满足
   §3.1 的 `ModelEvidence` 义务，class 构造（build）、IP install 与组件
-  conformance 共用同一套 `check_models` 门禁；
+  conformance 共用同一套 `check_models` 门禁；纯延时/无数据面性能模型使用
+  `ModelGuarantees::TIMING_ONLY`（`io_contract = false`）明确不承诺 guest
+  data-plane 输出，conformance 只对其检查不变量指标/延时声明与偏差包络，
+  不做 canonical MMIO/IRQ/DMA 事件序列一致性比较（KPU/AI2D perf 模型采用
+  此声明）；
 - 运行证据（manifest、digest、metrics、violations）必须能标注到具体 IP
   和版本。
 

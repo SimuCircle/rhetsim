@@ -222,7 +222,8 @@ ComponentClass::builder("acme-accel", ComponentCategory::Accelerator)
 - `factory_for(level)` 选择对应级别工厂，缺失级别回退到主工厂；
 - 标为 `invariant` 的 metrics 必须在所有模型上产生相同值；
 - `EVENT_TIMED` 表示完成延迟到 `TimingModel` 事件；`ACCOUNTING` 同步完成但
-  记录时长；
+  记录时长；`TIMING_ONLY` 表示纯延时/无数据面性能模型（`io_contract = false`，
+  不承诺 guest 输出，conformance 跳过 canonical 事件序列比较）；
 - 用 `--fidelity` / `--fidelity-for kind=level` 选择模型。
 
 ## 5. 测试与 Conformance
