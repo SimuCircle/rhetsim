@@ -84,6 +84,14 @@ pub enum RhetError {
     #[error("busy: {0}")]
     Busy(String),
 
+    /// 没有可用的唤醒源来推进目标域
+    #[error("no wake source: {0}")]
+    NoWakeSource(String),
+
+    /// 操作仍在进行中，尚不能完成或重复提交
+    #[error("in flight: {0}")]
+    InFlight(String),
+
     /// 内部错误
     #[error("internal error: {0}")]
     Internal(String),

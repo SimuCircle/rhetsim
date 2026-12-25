@@ -606,6 +606,10 @@ name = "unit-rhetsim-core-time-tests"
 path = "unit/rhetsim-core/time/tests.rs"
 
 [[test]]
+name = "unit-rhetsim-core-error-tests"
+path = "unit/rhetsim-core/error/tests.rs"
+
+[[test]]
 name = "unit-rhetsim-core-bus-mem_bus-tests"
 path = "unit/rhetsim-core/bus/mem_bus/tests.rs"
 
