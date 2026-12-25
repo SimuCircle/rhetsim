@@ -233,6 +233,21 @@ impl Platform {
         self.domains.iter().find(|domain| &domain.path == path)
     }
 
+    /// Resolve a declared domain id (or an explicit canonical path) to the
+    /// canonical [`DomainPath`] in this platform.
+    pub fn resolve_domain_path(&self, domain: &str) -> Option<DomainPath> {
+        let path = DomainPath::new(domain);
+        if self.domains.iter().any(|candidate| candidate.path == path) {
+            return Some(path);
+        }
+        self.expanded
+            .domain_plan()
+            .ok()?
+            .into_iter()
+            .find(|plan| plan.domain.id == domain)
+            .map(|plan| plan.path)
+    }
+
     /// Find a domain by path, mutably.
     pub fn domain_mut(&mut self, path: &DomainPath) -> Option<&mut DomainRuntime> {
         self.domains.iter_mut().find(|domain| &domain.path == path)

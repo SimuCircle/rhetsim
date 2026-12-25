@@ -152,8 +152,11 @@ pub struct PlatformBootBackend<'a> {
 }
 
 impl PlatformBootBackend<'_> {
-    fn path(domain: &str) -> DomainPath {
-        DomainPath::new(domain)
+    fn path(&self, domain: &str) -> DomainPath {
+        self.built
+            .platform
+            .resolve_domain_path(domain)
+            .unwrap_or_else(|| DomainPath::new(domain))
     }
 
     fn active_child_scope(&self, path: &DomainPath) -> Option<u32> {
@@ -226,7 +229,7 @@ impl PlatformBootBackend<'_> {
 
 impl BootBackend for PlatformBootBackend<'_> {
     fn power_on(&mut self, domain: &str) -> RhetResult<()> {
-        let path = Self::path(domain);
+        let path = self.path(domain);
         let from = self.state(&path)?;
         let cold = from != DomainPowerState::On;
         let previous = self.scope_states(&path);
@@ -241,7 +244,7 @@ impl BootBackend for PlatformBootBackend<'_> {
     }
 
     fn power_off(&mut self, domain: &str) -> RhetResult<()> {
-        let path = Self::path(domain);
+        let path = self.path(domain);
         let previous = self.scope_states(&path);
         self.apply_power(&path, PowerAction::Off)?;
         self.ops
@@ -252,7 +255,7 @@ impl BootBackend for PlatformBootBackend<'_> {
     }
 
     fn reset(&mut self, domain: &str) -> RhetResult<()> {
-        let path = Self::path(domain);
+        let path = self.path(domain);
         let scopes = self.built.platform.scopes_for_domain(&path);
         self.built.platform.set_power(&path, PowerAction::Reset)?;
         self.ops
@@ -265,7 +268,7 @@ impl BootBackend for PlatformBootBackend<'_> {
     }
 
     fn load_firmware(&mut self, domain: &str) -> RhetResult<()> {
-        let path = Self::path(domain);
+        let path = self.path(domain);
         if path.is_root() {
             return Ok(());
         }
@@ -291,7 +294,7 @@ impl BootBackend for PlatformBootBackend<'_> {
         value: u64,
         timeout_steps: u64,
     ) -> RhetResult<bool> {
-        let path = Self::path(domain);
+        let path = self.path(domain);
         let Some(target) = self.active_child_scope(&path) else {
             return Err(RhetError::UnitNotFound(format!(
                 "boot sequence wait_ready domain '{domain}' has no active child machine"

@@ -192,7 +192,7 @@ impl Realizer {
         let boot = plan.domain.boot.as_ref();
         let services = SharedServices::new();
         boundary_set.publish_services(&services)?;
-        let world_map = domain_worlds(&expanded)?;
+        let world_map = domain_worlds(&expanded, &plans)?;
         let ctx = DomainRealizeContext {
             expanded: &expanded,
             manifest_dir,
@@ -251,7 +251,7 @@ impl Realizer {
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
         let plans = expanded.domain_plan()?;
         let shared_plan = SharedPlan::build(&plans, &self.catalog)?;
-        let world_map = domain_worlds(&expanded)?;
+        let world_map = domain_worlds(&expanded, &plans)?;
         let mut boundary_set = BoundarySet::build(&expanded, &plans, self.timeline.clone())?;
         let mut fidelity = BTreeMap::new();
         let mut requested_fidelity = BTreeMap::new();
@@ -313,7 +313,7 @@ impl Realizer {
             domains.push(domain);
         }
         warnings.extend(boundary_set.bind_dma_buses(&domains));
-        let domain_run_gates = composite_domain_run_gates(&expanded, &domains);
+        let domain_run_gates = composite_domain_run_gates(&expanded, &plans, &domains);
         boundary_set.arm()?;
         let dma_ports = boundary_set.dma_registry();
         let power = build_power_manager(&expanded, &plans)?;
@@ -403,7 +403,7 @@ impl Realizer {
         let boot = expanded.root_boot();
         let services = SharedServices::new();
         boundary_set.publish_services(&services)?;
-        let world_map = domain_worlds(&expanded)?;
+        let world_map = domain_worlds(&expanded, &plans)?;
         let ctx = DomainRealizeContext {
             expanded: &expanded,
             manifest_dir,
@@ -479,7 +479,7 @@ impl Realizer {
         let mut warnings = scope_plan.warnings().to_vec();
         let services = SharedServices::new();
         boundary_set.publish_services(&services)?;
-        let world_map = domain_worlds(&expanded)?;
+        let world_map = domain_worlds(&expanded, &plans)?;
         let ctx = DomainRealizeContext {
             expanded: &expanded,
             manifest_dir,

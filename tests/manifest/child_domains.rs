@@ -2,17 +2,20 @@
 
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_core::unit::{RunGate, RunGatePhase, Unit, UnitCaps, UnitId};
 use rhetsim_kit::registry::DomainPath;
 use rhetsim_kit::{
     ComponentCatalog, ComponentCategory, ComponentClass, ConfidenceLevel, ExecutionBinding,
     ExecutionScopeKind, ModelDesc, ModelEvidence,
 };
-use rhetsim_manifest::{BootDesc, DomainDesc, ExpandedManifest, ExpandedUnit, FidelityRequest};
+use rhetsim_manifest::{
+    BootDesc, BoundaryDesc, BoundaryOwner, BoundarySideDesc, DomainDesc, ExpandedManifest,
+    ExpandedUnit, FidelityRequest,
+};
 use rhetsim_realizer::{ChildDomains, Realizer};
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 struct ProbeUnit {
     id: UnitId,
@@ -284,6 +287,134 @@ fn realize_child_domains_rejects_passive_executable_child() {
         message.contains("is Passive but contains executable unit 'dpu0.cpu0'"),
         "{message}"
     );
+}
+
+struct FakeGate {
+    phase: Mutex<RunGatePhase>,
+    epoch: AtomicU64,
+}
+
+impl FakeGate {
+    fn new() -> Self {
+        Self {
+            phase: Mutex::new(RunGatePhase::Running),
+            epoch: AtomicU64::new(0),
+        }
+    }
+}
+
+impl RunGate for FakeGate {
+    fn phase(&self) -> RunGatePhase {
+        *self.phase.lock().expect("gate phase")
+    }
+
+    fn suspend(&self) {
+        *self.phase.lock().expect("gate phase") = RunGatePhase::Paused;
+    }
+
+    fn resume(&self) {
+        *self.phase.lock().expect("gate phase") = RunGatePhase::Running;
+    }
+
+    fn quiesce(&self) {
+        *self.phase.lock().expect("gate phase") = RunGatePhase::Quiesced;
+    }
+
+    fn request_reset(&self) {
+        self.epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn reset_epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Relaxed)
+    }
+
+    fn exec_slices(&self) -> u64 {
+        0
+    }
+}
+
+struct GateUnit {
+    id: UnitId,
+    gate: Arc<FakeGate>,
+}
+
+impl Unit for GateUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        "test-gate-owner"
+    }
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    GateUnit {
+        run_gate: |this| Some(Arc::clone(&this.gate) as Arc<dyn RunGate>),
+    }
+}
+
+fn gate_class(gate: Arc<FakeGate>) -> ComponentClass {
+    ComponentClass::builder("test-gate-owner", ComponentCategory::Misc)
+        .explicit_caps(UnitCaps::empty())
+        .unit_factory(move |ctx| {
+            Ok(Box::new(GateUnit {
+                id: ctx.id.clone(),
+                gate: Arc::clone(&gate),
+            }))
+        })
+        .build()
+        .expect("gate class")
+}
+
+fn boundary_side(domain: &str) -> BoundarySideDesc {
+    BoundarySideDesc {
+        domain: domain.to_string(),
+        view: None,
+        bus: None,
+        window_base: 0,
+        window_size: 0,
+        irq: None,
+        irq_sink: None,
+    }
+}
+
+#[test]
+fn nested_composite_domain_binds_owner_run_gate() {
+    let gate = Arc::new(FakeGate::new());
+    let mut catalog = ComponentCatalog::new();
+    catalog
+        .insert(gate_class(Arc::clone(&gate)))
+        .expect("insert gate class");
+    let mut manifest = expanded(vec![
+        root(Vec::new()),
+        domain(
+            "mid",
+            Some("root"),
+            ExecutionBinding::Passive,
+            vec![unit("owner0", "test-gate-owner")],
+        ),
+        domain("leaf", Some("mid"), ExecutionBinding::Passive, Vec::new()),
+    ]);
+    manifest.boundaries.push(BoundaryDesc {
+        id: "mid.port".to_string(),
+        kind: rhetsim_manifest::BoundaryKind::Channel,
+        owner: BoundaryOwner::Composite,
+        owner_unit: Some("owner0".to_string()),
+        declarative: true,
+        sides: vec![boundary_side("mid"), boundary_side("leaf")],
+        ..BoundaryDesc::default()
+    });
+    let platform = realizer(catalog)
+        .realize_expanded(&manifest, Path::new(""))
+        .expect("realize nested composite");
+    assert!(
+        platform
+            .domain_run_gate(&DomainPath::new("mid.leaf"))
+            .is_some(),
+        "nested child run gate must be bound by canonical DomainPath"
+    );
+    assert!(platform.domain_run_gate(&DomainPath::new("leaf")).is_none());
 }
 
 #[test]

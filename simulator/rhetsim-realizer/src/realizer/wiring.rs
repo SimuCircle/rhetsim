@@ -118,10 +118,22 @@ pub(super) fn collect_components(
     Ok(components)
 }
 
+/// Resolve a boundary/member domain reference (declared domain id) to its
+/// canonical path. Domain ids are globally unique single segments; nested
+/// domains only differ by the parent chain encoded in [`DomainPlan::path`].
+fn resolve_domain_path(plans: &[DomainPlan<'_>], domain: &str) -> Option<DomainPath> {
+    if let Some(plan) = plans.iter().find(|plan| plan.domain.id == domain) {
+        return Some(plan.path.clone());
+    }
+    let path = DomainPath::new(domain);
+    plans.iter().any(|plan| plan.path == path).then_some(path)
+}
+
 /// Bind each composite-owned child domain to the run gate exposed by its
 /// owner unit in the parent domain (for example a PCIe endpoint composite).
 pub(super) fn composite_domain_run_gates(
     expanded: &ExpandedManifest,
+    plans: &[DomainPlan<'_>],
     domains: &[DomainRuntime],
 ) -> BTreeMap<DomainPath, Arc<dyn RunGate>> {
     let mut gates = BTreeMap::new();
@@ -135,13 +147,15 @@ pub(super) fn composite_domain_run_gates(
         let [parent_side, child_side] = boundary.sides.as_slice() else {
             continue;
         };
-        let Some(parent) = domains
-            .iter()
-            .find(|domain| domain.path.as_str() == parent_side.domain)
-        else {
+        let Some(parent_path) = resolve_domain_path(plans, &parent_side.domain) else {
             continue;
         };
-        let child_path = DomainPath::new(child_side.domain.clone());
+        let Some(child_path) = resolve_domain_path(plans, &child_side.domain) else {
+            continue;
+        };
+        let Some(parent) = domains.iter().find(|domain| domain.path == parent_path) else {
+            continue;
+        };
         if !domains.iter().any(|domain| domain.path == child_path) {
             continue;
         }
@@ -256,6 +270,7 @@ pub(super) fn wire_boundary_irqs(
 /// worlds is an authoring error; domains without a declaration are Normal.
 pub(super) fn domain_worlds(
     expanded: &ExpandedManifest,
+    plans: &[DomainPlan<'_>],
 ) -> RhetResult<BTreeMap<DomainPath, SecurityWorld>> {
     let mut map = BTreeMap::new();
     for boundary in &expanded.boundaries {
@@ -264,7 +279,14 @@ pub(super) fn domain_worlds(
         };
         for (index, side) in boundary.sides.iter().enumerate() {
             let world = SecurityWorld::from(security.worlds[index]);
-            let path = DomainPath::new(side.domain.clone());
+            let Some(path) = resolve_domain_path(plans, &side.domain) else {
+                return Err(RhetError::InvalidConfig(format!(
+                    "security boundary '{}' side {} references unknown domain '{}'",
+                    boundary.id,
+                    if index == 0 { "a" } else { "b" },
+                    side.domain
+                )));
+            };
             match map.entry(path.clone()) {
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     entry.insert(world);

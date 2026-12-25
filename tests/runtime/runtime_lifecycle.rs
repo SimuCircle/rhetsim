@@ -1,16 +1,22 @@
 //! SchedulerRuntime lifecycle and one-shot exit/reset regressions.
 
 use rhetsim_control::execute::{build_platform, BuiltPlatform, PlatformHooks, RuntimeContext};
-use rhetsim_control::{RunOptions, SchedulerRuntime, SessionRuntime};
+use rhetsim_control::{
+    PlatformBootBackend, PlatformBootOps, RunOptions, SchedulerRuntime, SessionRuntime,
+};
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::checker::CheckerMode;
 use rhetsim_core::host::{ExitKind, ExitRequest, ShutdownSink};
-use rhetsim_kit::{ComponentCatalog, ExecutionBinding, ExecutionScopeState};
+use rhetsim_core::unit::BootStep;
+use rhetsim_kit::{
+    ComponentCatalog, DomainPath, DomainPowerState, ExecutionBinding, ExecutionScopeState,
+};
 use rhetsim_manifest::{
     BusDesc, DomainDesc, ExpandedManifest, ExpandedUnit, ManifestDocument, MemTargetDesc,
     EXPANDED_SCHEMA_VERSION,
 };
+use rhetsim_runtime::{BootSequencer, Scheduler};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -127,6 +133,92 @@ fn platform_with_sink(request: ExitRequest) -> BuiltPlatform {
         })],
     ));
     built
+}
+
+struct NoopBootOps;
+
+impl PlatformBootOps for NoopBootOps {
+    fn cold_boot(
+        &mut self,
+        _domain: &DomainPath,
+        _built: &mut BuiltPlatform,
+        _scheduler: &mut Scheduler,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn power_off_domain(
+        &mut self,
+        _domain: &DomainPath,
+        _built: &mut BuiltPlatform,
+        _scheduler: &mut Scheduler,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn empty_domain(
+    id: &str,
+    parent: &str,
+    initial_power: rhetsim_kit::DomainPowerState,
+) -> DomainDesc {
+    DomainDesc {
+        id: id.to_string(),
+        parent: Some(parent.to_string()),
+        execution: ExecutionBinding::Passive,
+        always_on: false,
+        boot: None,
+        units: Vec::new(),
+        buses: Vec::new(),
+        initial_power,
+        wake: Vec::new(),
+        shared_devices: None,
+        clock: None,
+    }
+}
+
+#[test]
+fn platform_boot_resolves_nested_domain_ids() {
+    let mut manifest = minimal_manifest();
+    manifest.domains.push(empty_domain(
+        "mid",
+        "root",
+        rhetsim_kit::DomainPowerState::On,
+    ));
+    manifest.domains.push(empty_domain(
+        "leaf",
+        "mid",
+        rhetsim_kit::DomainPowerState::Off,
+    ));
+    let mut built = build_platform(
+        &ManifestDocument::Expanded(manifest),
+        Path::new("."),
+        CheckerMode::Off,
+        None,
+        catalog(),
+        None,
+        None,
+    )
+    .expect("build nested platform");
+    let mut scheduler = Scheduler::new(100);
+    let mut ops = NoopBootOps;
+    let mut backend = PlatformBootBackend {
+        built: &mut built,
+        scheduler: &mut scheduler,
+        ops: &mut ops,
+        root_released: false,
+    };
+    BootSequencer::run(
+        &mut backend,
+        &[BootStep::PowerOn {
+            domain: "leaf".to_string(),
+        }],
+    )
+    .expect("nested boot step resolves canonical domain path");
+    assert_eq!(
+        built.platform.power_state(&DomainPath::new("mid.leaf")),
+        Some(DomainPowerState::On)
+    );
 }
 
 #[test]

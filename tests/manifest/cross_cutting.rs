@@ -104,6 +104,32 @@ fn errors(manifest: &ExpandedManifest) -> String {
 }
 
 #[test]
+fn nested_domain_security_world_uses_canonical_path() {
+    let mut manifest = expanded(Vec::new());
+    manifest.domains = vec![
+        domain("root", None, Vec::new()),
+        domain("outer", Some("root"), Vec::new()),
+        domain("inner", Some("outer"), Vec::new()),
+    ];
+    let mut security = boundary("sec0", BoundaryKind::SecurityDomain);
+    security.sides = sides("root", "inner");
+    security.security = Some(SecurityDomainDesc {
+        worlds: [MemSecurity::NonSecure, MemSecurity::Secure],
+    });
+    manifest.boundaries.push(security);
+    let platform = Realizer::with_catalog(Arc::new(ComponentCatalog::new()))
+        .realize_expanded(&manifest, Path::new(""))
+        .expect("realize nested security boundary");
+    assert_eq!(
+        platform
+            .world_map
+            .get(&rhetsim_kit::DomainPath::new("outer.inner")),
+        Some(&rhetsim_core::security::SecurityWorld::Secure),
+        "nested domain security world must not silently fall back to Normal"
+    );
+}
+
+#[test]
 fn fabric_port_routes_validate() {
     let mut fabric = boundary("noc0", BoundaryKind::FabricPort);
     fabric.fabric = Some(FabricPortDesc {
