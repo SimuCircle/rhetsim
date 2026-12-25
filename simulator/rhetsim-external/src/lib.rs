@@ -17,15 +17,16 @@ pub use frame::{
     MAX_FRAME_PAYLOAD, PROTOCOL_VERSION,
 };
 pub use message::{
-    decode_hex, encode_hex, encode_json, parse_hello_response, parse_mem_atomic_response,
-    parse_mem_read_response, parse_request, parse_status_response, Event, EventResult,
-    ExternalAtomicRequest, ExternalHelloRequest, ExternalHelloResponse, ExternalIrqDesc,
-    ExternalMemAtomicResponse, ExternalMemReadRequest, ExternalMemReadResponse,
-    ExternalMemWriteAbortRequest, ExternalMemWriteBeginRequest, ExternalMemWriteChunkRequest,
-    ExternalMemWriteCommitRequest, ExternalMemWriteRequest, ExternalQuiesceRequest,
-    ExternalResetRequest, ExternalShutdownRequest, ExternalSyncRequest, IrqKind, Request,
-    ResponseStatus, StatusResponse, WindowDesc, WindowSide, EXTERNAL_MAX_MEM_BYTES,
-    MAX_EVENTS_PER_RESPONSE, MAX_EVENT_RESULTS, MAX_EXTERNAL_WRITE_BYTES,
+    decode_hex, encode_hex, encode_json, encode_json_bounded, event_result_wire_len,
+    parse_hello_response, parse_mem_atomic_response, parse_mem_read_response, parse_request,
+    parse_status_response, Event, EventResult, ExternalAtomicRequest, ExternalHelloRequest,
+    ExternalHelloResponse, ExternalIrqDesc, ExternalMemAtomicResponse, ExternalMemReadRequest,
+    ExternalMemReadResponse, ExternalMemWriteAbortRequest, ExternalMemWriteBeginRequest,
+    ExternalMemWriteChunkRequest, ExternalMemWriteCommitRequest, ExternalMemWriteRequest,
+    ExternalQuiesceRequest, ExternalResetRequest, ExternalShutdownRequest, ExternalSyncRequest,
+    IrqKind, Request, ResponseStatus, StatusResponse, WindowDesc, WindowSide,
+    EXTERNAL_MAX_MEM_BYTES, MAX_EVENTS_PER_RESPONSE, MAX_EVENT_RESULTS, MAX_EVENT_RESULTS_BYTES,
+    MAX_EXTERNAL_WRITE_BYTES,
 };
 pub use transport::{
     connect_transport, parse_endpoint, Endpoint, ExternalConnectConfig, TestDoubleConfig,

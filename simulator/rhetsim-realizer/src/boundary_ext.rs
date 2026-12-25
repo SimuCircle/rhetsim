@@ -23,9 +23,10 @@ use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::{ClockDomain, TimelineHandle};
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitId};
 use rhetsim_external::{
-    connect_transport, decode_hex, encode_hex, Event, EventResult, ExternalClient,
-    ExternalConnectConfig, ExternalHelloRequest, ExternalHelloResponse, IrqKind, ResponseStatus,
-    WindowDesc, WindowSide, EXTERNAL_MAX_MEM_BYTES, MAX_EVENT_RESULTS, MAX_EXTERNAL_WRITE_BYTES,
+    connect_transport, decode_hex, encode_hex, event_result_wire_len, Event, EventResult,
+    ExternalClient, ExternalConnectConfig, ExternalHelloRequest, ExternalHelloResponse, IrqKind,
+    ResponseStatus, WindowDesc, WindowSide, EXTERNAL_MAX_MEM_BYTES, MAX_EVENT_RESULTS,
+    MAX_EVENT_RESULTS_BYTES, MAX_EXTERNAL_WRITE_BYTES,
 };
 use rhetsim_kit::{
     Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundaryProbe, BoundarySide,
@@ -910,6 +911,7 @@ struct ExternalInner {
     time_ns: u64,
     next_event_ns: Option<u64>,
     event_results: Vec<EventResult>,
+    event_results_bytes: usize,
     next_write_id: u64,
     windows: Vec<WindowDesc>,
     irqs: Vec<ExternalIrqState>,
@@ -1016,6 +1018,7 @@ impl ExternalInner {
             time_ns: 0,
             next_event_ns: None,
             event_results: Vec::new(),
+            event_results_bytes: 0,
             next_write_id: 1,
             windows,
             irqs,
@@ -1107,7 +1110,7 @@ impl ExternalInner {
             message: message.clone(),
         });
         self.client = None;
-        self.event_results.clear();
+        self.clear_event_results();
         self.next_event_ns = None;
         self.lower_level_irqs("fault");
         self.checker_violation(
@@ -1188,8 +1191,21 @@ impl ExternalInner {
         Ok(())
     }
 
+    fn clear_event_results(&mut self) {
+        self.event_results.clear();
+        self.event_results_bytes = 0;
+    }
+
     fn take_event_results(&mut self) -> Vec<EventResult> {
+        self.event_results_bytes = 0;
         std::mem::take(&mut self.event_results)
+    }
+
+    fn next_event_deadline(&self) -> Option<u64> {
+        if self.state != BoundaryState::Armed || self.fault.is_some() {
+            return None;
+        }
+        self.next_event_ns.filter(|next| *next > self.time_ns)
     }
 
     fn client_call<T>(
@@ -1304,7 +1320,7 @@ impl ExternalInner {
                     self.state = BoundaryState::Created;
                     return Err(error);
                 }
-                self.event_results.clear();
+                self.clear_event_results();
                 self.metrics.bump("handshake_ok");
                 self.state = BoundaryState::Armed;
                 self.timeline_event(
@@ -1365,7 +1381,7 @@ impl ExternalInner {
             }
         };
         self.apply_events_or_fault(response.events)?;
-        self.next_event_ns = response.next_event_ns;
+        self.next_event_ns = None;
         self.lower_level_irqs("quiesce");
         self.state = BoundaryState::Quiesced;
         self.metrics.bump("quiesce");
@@ -1383,7 +1399,7 @@ impl ExternalInner {
         }
         let time_ns = self.time_ns;
         if self.client.is_none() {
-            self.event_results.clear();
+            self.clear_event_results();
             self.lower_level_irqs("reset");
             self.next_event_ns = None;
             self.power_states = [DomainPowerState::On; 2];
@@ -1401,7 +1417,7 @@ impl ExternalInner {
         let response = match call {
             Some(Ok(response)) => response,
             Some(Err(error)) => {
-                self.event_results.clear();
+                self.clear_event_results();
                 self.lower_level_irqs("reset");
                 self.next_event_ns = None;
                 self.power_states = [DomainPowerState::On; 2];
@@ -1417,8 +1433,8 @@ impl ExternalInner {
             self.state = BoundaryState::Created;
             return Err(error);
         }
-        self.next_event_ns = response.next_event_ns;
-        self.event_results.clear();
+        self.next_event_ns = None;
+        self.clear_event_results();
         self.lower_level_irqs("reset");
         self.epoch = next_epoch;
         self.power_states = [DomainPowerState::On; 2];
@@ -1446,7 +1462,7 @@ impl ExternalInner {
         };
         self.lower_level_irqs("shutdown");
         self.client = None;
-        self.event_results.clear();
+        self.clear_event_results();
         self.next_event_ns = None;
         self.fault = None;
         self.power_states = [DomainPowerState::On; 2];
@@ -1523,6 +1539,20 @@ impl ExternalInner {
                 self.id
             )));
         }
+        let result_bytes = event_result_wire_len(&result)?;
+        let total = self.event_results_bytes.checked_add(result_bytes).ok_or_else(|| {
+            RhetError::ProtocolError(format!(
+                "boundary '{}' event_results serialized size exceeds limit {MAX_EVENT_RESULTS_BYTES}",
+                self.id
+            ))
+        })?;
+        if total > MAX_EVENT_RESULTS_BYTES {
+            return Err(RhetError::ProtocolError(format!(
+                "boundary '{}' event_results serialized size {total} exceeds limit {MAX_EVENT_RESULTS_BYTES}",
+                self.id
+            )));
+        }
+        self.event_results_bytes = total;
         self.event_results.push(result);
         Ok(())
     }
@@ -2514,7 +2544,7 @@ impl BoundarySync for ExternalBoundaryShared {
     }
 
     fn next_event_ns(&self) -> Option<u64> {
-        self.inner.lock_or_recover().next_event_ns
+        self.inner.lock_or_recover().next_event_deadline()
     }
 }
 
@@ -2678,7 +2708,7 @@ impl Boundary for ExternalDomainBoundary {
     }
 
     fn next_event_ns(&self) -> Option<u64> {
-        self.shared.inner.lock_or_recover().next_event_ns
+        self.shared.inner.lock_or_recover().next_event_deadline()
     }
 
     fn sync_handle(&self) -> Option<Arc<dyn BoundarySync>> {
@@ -2705,5 +2735,64 @@ impl Boundary for ExternalDomainBoundary {
 impl Drop for ExternalDomainBoundary {
     fn drop(&mut self) {
         let _ = self.shared.inner.lock_or_recover().shutdown();
+    }
+}
+
+#[cfg(test)]
+mod next_event_tests {
+    use super::*;
+
+    fn external_inner() -> ExternalInner {
+        let connect = ExternalConnectConfig {
+            adapter: "test_double".into(),
+            endpoint: Some("inproc".into()),
+            command: None,
+            timeout: std::time::Duration::from_millis(100),
+            test_double: Default::default(),
+        };
+        let hello = ExternalHelloRequest {
+            op: "hello".into(),
+            time_ns: 0,
+            protocol_version: 1,
+            boundary_id: "ext0".into(),
+            adapter: "test_double".into(),
+            capabilities: vec!["sync".into()],
+            windows: Vec::new(),
+            irqs: Vec::new(),
+            epoch: 0,
+            event_results: Vec::new(),
+        };
+        ExternalInner::new(BoundaryId::new("ext0"), connect, hello, None)
+    }
+
+    #[test]
+    fn next_event_deadline_is_armed_future_and_healthy_only() {
+        let mut inner = external_inner();
+        inner.next_event_ns = Some(10);
+        inner.time_ns = 0;
+        assert_eq!(
+            inner.next_event_deadline(),
+            None,
+            "Created state hides deadline"
+        );
+
+        inner.state = BoundaryState::Armed;
+        assert_eq!(inner.next_event_deadline(), Some(10));
+        inner.time_ns = 10;
+        assert_eq!(
+            inner.next_event_deadline(),
+            None,
+            "deadline <= now is stale"
+        );
+        inner.time_ns = 11;
+        assert_eq!(inner.next_event_deadline(), None, "deadline < now is stale");
+
+        inner.time_ns = 0;
+        inner.next_event_ns = Some(12);
+        inner.fault = Some(ExternalFault {
+            kind: ExternalFaultKind::ProtocolError,
+            message: "injected".into(),
+        });
+        assert_eq!(inner.next_event_deadline(), None, "fault hides deadline");
     }
 }

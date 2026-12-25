@@ -1,10 +1,12 @@
 //! Process and in-process transports for the external-adapter protocol.
 
-use crate::frame::{decode_frame, decode_header, encode_frame, FrameType, HEADER_LEN};
+use crate::frame::{
+    decode_frame, decode_header, encode_frame, FrameType, HEADER_LEN, MAX_FRAME_PAYLOAD,
+};
 use crate::message::{
-    decode_hex, encode_hex, encode_json, parse_request, Event, EventResult, ExternalHelloResponse,
-    ExternalMemAtomicResponse, ExternalMemReadResponse, Request, ResponseStatus, StatusResponse,
-    WindowDesc, WindowSide,
+    decode_hex, encode_hex, encode_json_bounded, parse_request, Event, EventResult,
+    ExternalHelloResponse, ExternalMemAtomicResponse, ExternalMemReadResponse, Request,
+    ResponseStatus, StatusResponse, WindowDesc, WindowSide,
 };
 use rhetsim_core::error::{RhetError, RhetResult};
 use serde::Serialize;
@@ -1637,7 +1639,7 @@ impl Transport for TestDoubleTransport {
 }
 
 fn encode_response_frame<T: Serialize>(request_id: u32, response: &T) -> RhetResult<Vec<u8>> {
-    let payload = encode_json(response)?;
+    let payload = encode_json_bounded(response, MAX_FRAME_PAYLOAD)?;
     encode_frame(FrameType::Response, request_id, &payload)
 }
 
@@ -1660,7 +1662,7 @@ mod tests {
 
     #[test]
     fn test_double_rejects_incompatible_hello_with_protocol_error() {
-        use crate::message::{ExternalHelloRequest, WindowSide};
+        use crate::message::{encode_json, ExternalHelloRequest, WindowSide};
         let hello = ExternalHelloRequest {
             op: "hello".into(),
             time_ns: 0,

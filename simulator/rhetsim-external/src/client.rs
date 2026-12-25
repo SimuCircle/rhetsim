@@ -1,14 +1,15 @@
 //! Strict half-duplex request/response client for external adapters.
 
-use crate::frame::{decode_frame, encode_frame, FrameType};
+use crate::frame::{decode_frame, encode_frame, FrameType, MAX_FRAME_PAYLOAD};
 use crate::message::{
-    encode_hex, encode_json, parse_hello_response, parse_mem_atomic_response,
-    parse_mem_read_response, parse_status_response, Event, EventResult, ExternalAtomicRequest,
-    ExternalHelloRequest, ExternalHelloResponse, ExternalMemReadRequest, ExternalMemReadResponse,
-    ExternalMemWriteAbortRequest, ExternalMemWriteBeginRequest, ExternalMemWriteChunkRequest,
-    ExternalMemWriteCommitRequest, ExternalMemWriteRequest, ExternalQuiesceRequest,
-    ExternalResetRequest, ExternalShutdownRequest, ExternalSyncRequest, ResponseStatus,
-    StatusResponse, EXTERNAL_MAX_MEM_BYTES, MAX_EVENTS_PER_RESPONSE, MAX_EXTERNAL_WRITE_BYTES,
+    encode_hex, encode_json_bounded, parse_hello_response, parse_mem_atomic_response,
+    parse_mem_read_response, parse_status_response, validate_event_results_size, Event,
+    EventResult, ExternalAtomicRequest, ExternalHelloRequest, ExternalHelloResponse,
+    ExternalMemReadRequest, ExternalMemReadResponse, ExternalMemWriteAbortRequest,
+    ExternalMemWriteBeginRequest, ExternalMemWriteChunkRequest, ExternalMemWriteCommitRequest,
+    ExternalMemWriteRequest, ExternalQuiesceRequest, ExternalResetRequest, ExternalShutdownRequest,
+    ExternalSyncRequest, ResponseStatus, StatusResponse, EXTERNAL_MAX_MEM_BYTES,
+    MAX_EVENTS_PER_RESPONSE, MAX_EXTERNAL_WRITE_BYTES,
 };
 use crate::transport::Transport;
 use rhetsim_core::error::{RhetError, RhetResult};
@@ -54,7 +55,7 @@ impl ExternalClient {
     pub fn handshake(&mut self, hello: &ExternalHelloRequest) -> RhetResult<ExternalHelloResponse> {
         // Every handshake epoch starts request ids at 1.
         self.next_request_id = 1;
-        let payload = self.exchange(hello, hello.time_ns)?;
+        let payload = self.exchange(hello, hello.time_ns, &hello.event_results)?;
         let response = parse_hello_response(&payload)?;
         self.validate_response_meta(&response.events, response.next_event_ns, hello.time_ns)?;
         if response.status != ResponseStatus::Ok {
@@ -156,7 +157,7 @@ impl ExternalClient {
             len,
             event_results,
         };
-        let payload = self.exchange(&request, time_ns)?;
+        let payload = self.exchange(&request, time_ns, &request.event_results)?;
         let response = parse_mem_read_response(&payload)?;
         self.validate_response_meta(&response.events, response.next_event_ns, time_ns)?;
         if response.status == ResponseStatus::Ok {
@@ -201,7 +202,7 @@ impl ExternalClient {
             data: encode_hex(data),
             event_results,
         };
-        let payload = self.exchange(&request, time_ns)?;
+        let payload = self.exchange(&request, time_ns, &request.event_results)?;
         let response = parse_status_response(&payload)?;
         self.validate_response_meta(&response.events, response.next_event_ns, time_ns)?;
         Ok(response)
@@ -231,7 +232,7 @@ impl ExternalClient {
             write_id,
             event_results,
         };
-        self.status_call(&request, time_ns)
+        self.status_call(&request, time_ns, &request.event_results)
     }
 
     /// Send one chunk of a two-phase write transaction.
@@ -257,7 +258,7 @@ impl ExternalClient {
             data: encode_hex(data),
             event_results,
         };
-        self.status_call(&request, time_ns)
+        self.status_call(&request, time_ns, &request.event_results)
     }
 
     /// Commit a two-phase write transaction atomically.
@@ -273,7 +274,7 @@ impl ExternalClient {
             write_id,
             event_results,
         };
-        self.status_call(&request, time_ns)
+        self.status_call(&request, time_ns, &request.event_results)
     }
 
     /// Abort a two-phase write transaction and discard staged data.
@@ -289,7 +290,7 @@ impl ExternalClient {
             write_id,
             event_results,
         };
-        self.status_call(&request, time_ns)
+        self.status_call(&request, time_ns, &request.event_results)
     }
 
     /// Send a `mem_atomic` request and return the validated response.
@@ -323,7 +324,7 @@ impl ExternalClient {
             new_value,
             event_results,
         };
-        let payload = self.exchange(&request, time_ns)?;
+        let payload = self.exchange(&request, time_ns, &request.event_results)?;
         let response = parse_mem_atomic_response(&payload)?;
         self.validate_response_meta(&response.events, response.next_event_ns, time_ns)?;
         Ok(response)
@@ -340,15 +341,16 @@ impl ExternalClient {
             time_ns,
             event_results,
         };
-        self.status_call(&request, time_ns)
+        self.status_call(&request, time_ns, &request.event_results)
     }
 
     fn status_call<T: Serialize>(
         &mut self,
         request: &T,
         time_ns: u64,
+        event_results: &[EventResult],
     ) -> RhetResult<StatusResponse> {
-        let payload = self.exchange(request, time_ns)?;
+        let payload = self.exchange(request, time_ns, event_results)?;
         let response = parse_status_response(&payload)?;
         self.validate_response_meta(&response.events, response.next_event_ns, time_ns)?;
         Ok(response)
@@ -360,7 +362,7 @@ impl ExternalClient {
         time_ns: u64,
         what: &str,
     ) -> RhetResult<StatusResponse> {
-        let response = self.status_call(request, time_ns)?;
+        let response = self.status_call(request, time_ns, &[])?;
         if response.status != ResponseStatus::Ok {
             return Err(protocol_error(format!(
                 "external {what} failed: {}{}",
@@ -371,7 +373,12 @@ impl ExternalClient {
         Ok(response)
     }
 
-    fn exchange<T: Serialize>(&mut self, request: &T, time_ns: u64) -> RhetResult<Vec<u8>> {
+    fn exchange<T: Serialize>(
+        &mut self,
+        request: &T,
+        time_ns: u64,
+        event_results: &[EventResult],
+    ) -> RhetResult<Vec<u8>> {
         if let Some(last) = self.last_request_time {
             if time_ns < last {
                 return Err(protocol_error(format!(
@@ -379,7 +386,8 @@ impl ExternalClient {
                 )));
             }
         }
-        let payload = encode_json(request)?;
+        validate_event_results_size(event_results)?;
+        let payload = encode_json_bounded(request, MAX_FRAME_PAYLOAD)?;
         let request_id = self.next_request_id;
         self.next_request_id = request_id
             .checked_add(1)

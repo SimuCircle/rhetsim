@@ -1302,3 +1302,173 @@ fn external_boundary_determinism_and_multi_instance_isolation() {
         0x2222
     );
 }
+
+#[test]
+fn external_event_results_budget_accepts_large_valid_and_faults_hostile() {
+    // Four 32 KiB read results (~256 KiB of hex) delivered in one response
+    // stay within the 384 KiB request budget and are acknowledged together.
+    let (mut config, observer) = TestDoubleConfig::new().with_observer();
+    for _ in 0..4 {
+        config.schedule_event(TestDoubleEvent::LocalMem {
+            time_ns: 10,
+            window: 1,
+            offset: 0,
+            op: TestDoubleLocalMemOp::Read { len: 32 * 1024 },
+        });
+    }
+    let window_size = 64 * 1024;
+    let build = build_external(
+        vec![
+            external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000),
+            external_window(1, WindowSide::B, 0x3000, window_size, 0x8000_0000),
+        ],
+        Vec::new(),
+        config,
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    let ram = LocalRam::new(window_size as usize);
+    let bus = local_bus(&ram, 0x8000_0000);
+    boundary
+        .attach_mem_bus(BoundarySideId::A, bus)
+        .expect("attach bus");
+    let checker = Arc::new(MemChecker::new(CheckerMode::Warn));
+    boundary.set_checker(Arc::clone(&checker) as Arc<dyn Checker>);
+    boundary.arm().expect("arm");
+    boundary.sync(10).expect("sync applies four read events");
+    // Flush all four queued results in one request; the cumulative payload
+    // must stay valid and below the frame limit.
+    boundary.sync(20).expect("sync flushes large event results");
+    assert_eq!(boundary.state(), BoundaryState::Armed);
+    assert!(checker.violations().is_empty());
+    let metrics = boundary.metrics_snapshot();
+    assert!(metrics
+        .iter()
+        .any(|(name, value)| name == "protocol_errors" && *value == 0));
+    assert!(metrics
+        .iter()
+        .any(|(name, value)| name == "events_applied" && *value == 4));
+    let obs = observer.lock().unwrap();
+    let last = obs.requests.last().expect("flush request observed");
+    assert_eq!(last.0, "sync");
+    assert_eq!(last.1.len(), 4);
+    assert!(last
+        .1
+        .iter()
+        .all(|result| result.status == ResponseStatus::Ok));
+
+    // Four 64 KiB reads delivered by one response exceed the cumulative
+    // budget on the third result; the boundary faults and clears the queue.
+    let mut hostile = TestDoubleConfig::new();
+    for _ in 0..4 {
+        hostile.schedule_event(TestDoubleEvent::LocalMem {
+            time_ns: 10,
+            window: 1,
+            offset: 0,
+            op: TestDoubleLocalMemOp::Read { len: 64 * 1024 },
+        });
+    }
+    let build = build_external(
+        vec![
+            external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000),
+            external_window(1, WindowSide::B, 0x3000, 0x20000, 0x8000_0000),
+        ],
+        Vec::new(),
+        hostile,
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    let ram = LocalRam::new(0x20000);
+    let bus = local_bus(&ram, 0x8000_0000);
+    boundary
+        .attach_mem_bus(BoundarySideId::A, bus)
+        .expect("attach bus");
+    boundary.arm().expect("arm");
+    let error = boundary.sync(10).expect_err("budget overflow faults");
+    assert!(matches!(error, RhetError::ProtocolError(_)), "{error}");
+    assert!(
+        error.to_string().contains("event_results serialized size"),
+        "{error}"
+    );
+    assert_eq!(boundary.next_event_ns(), None);
+    let again = boundary.sync(20).expect_err("fault persists");
+    assert!(matches!(again, RhetError::ProtocolError(_)));
+    let metrics = boundary.metrics_snapshot();
+    assert!(metrics
+        .iter()
+        .any(|(name, value)| name == "faults" && *value == 1));
+    assert!(metrics
+        .iter()
+        .any(|(name, value)| name == "protocol_errors" && *value >= 1));
+}
+
+#[test]
+fn external_next_event_ns_is_armed_only_and_cleared_on_quiesce_reset_fault() {
+    let mut config = TestDoubleConfig::new();
+    config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 10,
+        irq_id: "irq0".into(),
+        action: "raise".into(),
+    });
+    config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 20,
+        irq_id: "irq0".into(),
+        action: "lower".into(),
+    });
+    let build = build_external(
+        Vec::new(),
+        vec![irq_desc("irq0", 5, IrqKind::Level)],
+        config,
+        Vec::new(),
+        None,
+    );
+    let mut boundary = build.boundary;
+    let sink = Arc::new(Sink::new());
+    boundary
+        .bind_irq_lines(vec![(
+            "irq0".into(),
+            IrqLine::new(sink.clone() as Arc<dyn IrqSink>, 5),
+        )])
+        .expect("bind");
+    boundary.arm().expect("arm");
+    assert_eq!(boundary.next_event_ns(), Some(10));
+    boundary.quiesce().expect("quiesce");
+    assert_eq!(boundary.next_event_ns(), None, "quiesced hides deadline");
+    boundary.arm().expect("re-arm");
+    assert_eq!(boundary.next_event_ns(), Some(10));
+    boundary.reset().expect("reset");
+    assert_eq!(boundary.next_event_ns(), None, "reset clears deadline");
+
+    let mut fault_config = TestDoubleConfig::new();
+    fault_config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 5,
+        irq_id: "missing".into(),
+        action: "raise".into(),
+    });
+    fault_config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 10,
+        irq_id: "irq0".into(),
+        action: "raise".into(),
+    });
+    let build = build_external(
+        Vec::new(),
+        vec![irq_desc("irq0", 5, IrqKind::Level)],
+        fault_config,
+        Vec::new(),
+        None,
+    );
+    let mut boundary = build.boundary;
+    boundary
+        .bind_irq_lines(vec![(
+            "irq0".into(),
+            IrqLine::new(Arc::new(Sink::new()) as Arc<dyn IrqSink>, 5),
+        )])
+        .expect("bind");
+    boundary.arm().expect("arm");
+    assert_eq!(boundary.next_event_ns(), Some(5));
+    let error = boundary.sync(5).expect_err("unknown irq faults");
+    assert!(matches!(error, RhetError::ProtocolError(_)), "{error}");
+    assert_eq!(boundary.next_event_ns(), None, "fault clears deadline");
+}

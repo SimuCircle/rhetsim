@@ -16,7 +16,9 @@ pub const MAX_EXTERNAL_WRITE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_EVENTS_PER_RESPONSE: usize = 1024;
 /// Maximum event results carried in one request.
 pub const MAX_EVENT_RESULTS: usize = 1024;
-
+/// Maximum serialized size of all `event_results` in one request. Kept well
+/// below `MAX_FRAME_PAYLOAD` so a request still fits alongside its envelope.
+pub const MAX_EVENT_RESULTS_BYTES: usize = 384 * 1024;
 /// Response status codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -619,6 +621,43 @@ pub fn encode_json<T: Serialize>(value: &T) -> RhetResult<Vec<u8>> {
         .map_err(|error| protocol_error(format!("JSON encode failed: {error}")))
 }
 
+struct SizeCounter(usize);
+
+impl std::io::Write for SizeCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialized_json_len<T: Serialize>(value: &T) -> RhetResult<usize> {
+    let mut counter = SizeCounter(0);
+    serde_json::to_writer(&mut counter, value)
+        .map_err(|error| protocol_error(format!("JSON size check failed: {error}")))?;
+    Ok(counter.0)
+}
+
+/// Serialized wire size of one `event_results` entry, including its comma
+/// separator inside the JSON array.
+pub fn event_result_wire_len(result: &EventResult) -> RhetResult<usize> {
+    serialized_json_len(result).map(|len| len.saturating_add(1))
+}
+
+/// Encode compact JSON after checking its size without allocating the output.
+pub fn encode_json_bounded<T: Serialize>(value: &T, max_bytes: usize) -> RhetResult<Vec<u8>> {
+    let length = serialized_json_len(value)?;
+    if length > max_bytes {
+        return Err(protocol_error(format!(
+            "JSON payload {length} bytes exceeds limit {max_bytes}"
+        )));
+    }
+    encode_json(value)
+}
+
 fn parse_struct<T: DeserializeOwned>(value: Value, what: &str) -> RhetResult<T> {
     serde_json::from_value(value)
         .map_err(|error| protocol_error(format!("{what}: invalid schema: {error}")))
@@ -684,6 +723,7 @@ fn validate_request(request: &Request) -> RhetResult<()> {
             event_results.len()
         )));
     }
+    validate_event_results_size(event_results)?;
     validate_event_results(event_results)?;
     match request {
         Request::Hello(r) => {
@@ -840,6 +880,30 @@ pub fn parse_mem_atomic_response(payload: &[u8]) -> RhetResult<ExternalMemAtomic
         return Err(protocol_error("mem_atomic response: ok requires old"));
     }
     Ok(response)
+}
+
+pub(crate) fn validate_event_results_size(event_results: &[EventResult]) -> RhetResult<()> {
+    if event_results.len() > MAX_EVENT_RESULTS {
+        return Err(protocol_error(format!(
+            "event_results count {} exceeds limit {MAX_EVENT_RESULTS}",
+            event_results.len()
+        )));
+    }
+    let mut total = 0usize;
+    for result in event_results {
+        let len = event_result_wire_len(result)?;
+        total = total.checked_add(len).ok_or_else(|| {
+            protocol_error(format!(
+                "event_results serialized size exceeds limit {MAX_EVENT_RESULTS_BYTES}"
+            ))
+        })?;
+        if total > MAX_EVENT_RESULTS_BYTES {
+            return Err(protocol_error(format!(
+                "event_results serialized size {total} exceeds limit {MAX_EVENT_RESULTS_BYTES}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_event_results(event_results: &[EventResult]) -> RhetResult<()> {
@@ -1157,5 +1221,67 @@ mod tests {
         assert!(decode_hex("0").is_err());
         assert!(decode_hex("0A").is_err());
         assert!(decode_hex("gg").is_err());
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    fn read_result(data_hex_bytes: usize) -> EventResult {
+        EventResult {
+            event_id: 1,
+            status: ResponseStatus::Ok,
+            detail: None,
+            data: Some("00".repeat(data_hex_bytes)),
+            old: None,
+        }
+    }
+
+    #[test]
+    fn event_results_wire_budget_is_enforced() {
+        // A single 256 KiB read result (512 KiB hex) exceeds the queue budget.
+        let oversized = ExternalSyncRequest {
+            op: "sync".into(),
+            time_ns: 0,
+            event_results: vec![read_result(EXTERNAL_MAX_MEM_BYTES)],
+        };
+        let payload = encode_json(&oversized).expect("encode oversized");
+        let error = parse_request(&payload).expect_err("oversized result must fail");
+        assert!(
+            error.to_string().contains("event_results serialized size"),
+            "{error}"
+        );
+
+        // One mid-sized result fits; two of them exceed the cumulative budget.
+        let one = ExternalSyncRequest {
+            op: "sync".into(),
+            time_ns: 0,
+            event_results: vec![read_result(140 * 1024)],
+        };
+        let payload = encode_json(&one).expect("encode one");
+        assert!(parse_request(&payload).is_ok());
+
+        let two = ExternalSyncRequest {
+            op: "sync".into(),
+            time_ns: 0,
+            event_results: vec![read_result(140 * 1024), read_result(140 * 1024)],
+        };
+        let payload = encode_json(&two).expect("encode two");
+        let error = parse_request(&payload).expect_err("cumulative budget must fail");
+        assert!(
+            error.to_string().contains("event_results serialized size"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn encode_json_bounded_rejects_before_allocation() {
+        let limit = 1024 * 1024;
+        let small = "x".repeat(64);
+        assert!(encode_json_bounded(&small, limit).is_ok());
+        let large = "x".repeat(limit + 1);
+        let error = encode_json_bounded(&large, limit).expect_err("oversized payload");
+        assert!(error.to_string().contains("exceeds limit"), "{error}");
     }
 }
