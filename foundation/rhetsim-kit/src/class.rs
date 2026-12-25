@@ -113,7 +113,9 @@ impl ComponentRole {
 /// Behavioral guarantees a model makes to the rest of the platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct ModelGuarantees {
-    /// The model keeps the same MMIO/IRQ/software contract.
+    /// The model keeps the same MMIO/IRQ/software contract, including the
+    /// guest-visible data plane (writes to guest memory). Pure timing models
+    /// that only model latency/completions set this to `false`.
     pub io_contract: bool,
     /// Metrics marked invariant match the functional model on the same
     /// workload.
@@ -146,6 +148,16 @@ impl ModelGuarantees {
     /// Event-timed model: reports duration and defers completion to time.
     pub const EVENT_TIMED: Self = Self {
         io_contract: true,
+        preserves_invariant_metrics: true,
+        latency_modeled: true,
+        deferred_completion: true,
+        deterministic: true,
+    };
+    /// Timing-only performance model: models latency and deferred completion
+    /// without preserving the guest-visible data plane (`io_contract = false`).
+    /// Workload/invariant accounting metrics still match the functional model.
+    pub const TIMING_ONLY: Self = Self {
+        io_contract: false,
         preserves_invariant_metrics: true,
         latency_modeled: true,
         deferred_completion: true,

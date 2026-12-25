@@ -66,7 +66,7 @@ pub fn kpu_model_provider() -> Result<ModelProvider, ComponentError> {
                 .reference("components/accel/rhetsim-kpu-k230-model-api/src/timing.rs (KpuTiming)")
                 .confidence(ConfidenceLevel::Low, None);
             let model = ModelDesc::new(name, level)
-                .guarantees(ModelGuarantees::EVENT_TIMED)
+                .guarantees(ModelGuarantees::TIMING_ONLY)
                 .metrics(KPU_METRICS)
                 .evidence(evidence);
             let model = match level {

@@ -67,7 +67,7 @@ pub fn ai2d_model_provider() -> Result<ModelProvider, ComponentError> {
                 .reference("components/accel/rhetsim-ai2d-k230-model-api/src/timing.rs (Ai2dTiming)")
                 .confidence(ConfidenceLevel::Low, None);
             let model = ModelDesc::new(name, level)
-                .guarantees(ModelGuarantees::EVENT_TIMED)
+                .guarantees(ModelGuarantees::TIMING_ONLY)
                 .metrics(AI2D_METRICS)
                 .evidence(evidence);
             let model = match level {

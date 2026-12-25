@@ -13,6 +13,10 @@
 //! Pure performance means output tensors are not written; golden tests use
 //! the functional device. The media/probe workloads never inspect KPU
 //! outputs, so they run unchanged against this device.
+//!
+//! This is a timing-only model: its `ModelGuarantees` set `io_contract = false`
+//! (no guest data-plane/output writes); functional golden tests use the
+//! functional model.
 
 use crate::analyze::{replay_job, AnalyzeError};
 use crate::timing::KpuTiming;

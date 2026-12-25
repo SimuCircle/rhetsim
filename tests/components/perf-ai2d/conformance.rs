@@ -130,8 +130,36 @@ fn ai2d_conformance() {
 }
 
 #[test]
+fn ai2d_perf_models_are_timing_only() {
+    let class = ai2d_class();
+    let perf: Vec<_> = class
+        .models
+        .iter()
+        .filter(|model| model.fidelity != FidelityLevel::Functional)
+        .collect();
+    assert!(!perf.is_empty(), "AI2D must declare performance models");
+    for model in perf {
+        assert!(
+            !model.guarantees.io_contract,
+            "{} must not claim the data-plane IO contract",
+            model.name
+        );
+        assert!(model.guarantees.latency_modeled, "{}", model.name);
+        assert!(model.guarantees.deferred_completion, "{}", model.name);
+    }
+}
+
+#[test]
 fn ai2d_rejects_canonical_event_divergence() {
-    let report = Conformance::new(ai2d_class())
+    let mut class = ai2d_class();
+    class
+        .models
+        .iter_mut()
+        .find(|model| model.name == "performance")
+        .expect("performance model")
+        .guarantees
+        .io_contract = true;
+    let report = Conformance::new(class)
         .config(serde_json::json!({ "base": DUT_BASE, "initiator_id": 0 }))
         .cross_model("bad_events", |level, platform| {
             run_tile(level, platform)?;

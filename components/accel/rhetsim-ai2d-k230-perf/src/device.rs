@@ -19,6 +19,10 @@
 //! comparison uses the functional device. A configuration the functional
 //! decoder rejects fails immediately with `intr_num = 2` and an IRQ (the
 //! probe's empty window), without touching the queue.
+//!
+//! This is a timing-only model: its `ModelGuarantees` set `io_contract = false`
+//! (no guest data-plane/output writes); functional golden tests use the
+//! functional model.
 
 use crate::prepare::{prepare, Ai2dWorkCounters};
 use crate::timing::Ai2dTiming;
