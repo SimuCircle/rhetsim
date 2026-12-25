@@ -104,7 +104,7 @@ impl ExternalClient {
             time_ns,
             event_results: Vec::new(),
         };
-        self.control(&request, time_ns, "quiesce")
+        self.control(&request, time_ns, &[], "quiesce")
     }
 
     /// Send `reset` with the new epoch at the current virtual time.
@@ -116,7 +116,7 @@ impl ExternalClient {
             epoch,
             event_results: Vec::new(),
         };
-        let response = self.control(&request, time_ns, "reset")?;
+        let response = self.control(&request, time_ns, &[], "reset")?;
         // A reset clears adapter event state for the new epoch.
         self.last_event_time = None;
         Ok(response)
@@ -124,13 +124,22 @@ impl ExternalClient {
 
     /// Send `shutdown` (best effort) and close the underlying transport.
     pub fn shutdown(&mut self) -> RhetResult<StatusResponse> {
+        self.shutdown_with_results(Vec::new())
+    }
+
+    /// Send `shutdown` carrying pending event receipts, then close the
+    /// underlying transport.
+    pub fn shutdown_with_results(
+        &mut self,
+        event_results: Vec<EventResult>,
+    ) -> RhetResult<StatusResponse> {
         let time_ns = self.current_time_ns();
         let request = ExternalShutdownRequest {
             op: "shutdown".into(),
             time_ns,
-            event_results: Vec::new(),
+            event_results,
         };
-        let result = self.control(&request, time_ns, "shutdown");
+        let result = self.control(&request, time_ns, &request.event_results, "shutdown");
         self.transport.shutdown();
         result
     }
@@ -360,9 +369,10 @@ impl ExternalClient {
         &mut self,
         request: &T,
         time_ns: u64,
+        event_results: &[EventResult],
         what: &str,
     ) -> RhetResult<StatusResponse> {
-        let response = self.status_call(request, time_ns, &[])?;
+        let response = self.status_call(request, time_ns, event_results)?;
         if response.status != ResponseStatus::Ok {
             return Err(protocol_error(format!(
                 "external {what} failed: {}{}",

@@ -1496,3 +1496,134 @@ fn external_sync_same_epoch_time_is_deduplicated() {
     );
 }
 
+#[test]
+fn external_arm_keeps_time_zero_event_ack_and_restores_on_handshake_failure() {
+    let (mut config, observer) = TestDoubleConfig::new().with_observer();
+    config.schedule_event(TestDoubleEvent::LocalMem {
+        time_ns: 0,
+        window: 1,
+        offset: 0,
+        op: TestDoubleLocalMemOp::Read { len: 4 },
+    });
+    config.disconnect_on_request(3);
+    let build = build_external(
+        vec![
+            external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000),
+            external_window(1, WindowSide::B, 0x3000, 0x1000, 0x8000_0000),
+        ],
+        Vec::new(),
+        config,
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    let ram = LocalRam::new(0x1000);
+    let bus = local_bus(&ram, 0x8000_0000);
+    boundary
+        .attach_mem_bus(BoundarySideId::A, bus)
+        .expect("attach bus");
+    boundary.arm().expect("arm receives t=0 event");
+    boundary.quiesce().expect("quiesce keeps queued ack");
+    let error = boundary.arm().expect_err("injected handshake disconnect");
+    assert!(matches!(error, RhetError::ProtocolError(_)), "{error}");
+    boundary
+        .arm()
+        .expect("re-arm after failed handshake restores ack");
+    let obs = observer.lock().unwrap();
+    let restored = obs.requests.iter().any(|(op, results)| {
+        op == "hello"
+            && results
+                .iter()
+                .any(|result| result.event_id == 1 && result.status == ResponseStatus::Ok)
+    });
+    assert!(
+        restored,
+        "restored hello ack was not sent: {:?}",
+        obs.requests
+    );
+}
+
+#[test]
+fn external_reset_retains_response_event_ack_for_next_arm() {
+    let (mut config, observer) = TestDoubleConfig::new().with_observer();
+    config.schedule_reset_event(TestDoubleEvent::LocalMem {
+        time_ns: 0,
+        window: 1,
+        offset: 0,
+        op: TestDoubleLocalMemOp::Read { len: 4 },
+    });
+    let build = build_external(
+        vec![
+            external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000),
+            external_window(1, WindowSide::B, 0x3000, 0x1000, 0x8000_0000),
+        ],
+        Vec::new(),
+        config,
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    let ram = LocalRam::new(0x1000);
+    let bus = local_bus(&ram, 0x8000_0000);
+    boundary
+        .attach_mem_bus(BoundarySideId::A, bus)
+        .expect("attach bus");
+    boundary.arm().expect("arm");
+    boundary.reset().expect("reset applies response event");
+    boundary.arm().expect("re-arm after reset");
+    let obs = observer.lock().unwrap();
+    let hello_with_ack = obs.requests.iter().any(|(op, results)| {
+        op == "hello"
+            && results
+                .iter()
+                .any(|result| result.event_id == 1 && result.status == ResponseStatus::Ok)
+    });
+    assert!(
+        hello_with_ack,
+        "reset response event ack was not sent on next hello: {:?}",
+        obs.requests
+    );
+}
+
+#[test]
+fn external_shutdown_sends_pending_event_results() {
+    let (mut config, observer) = TestDoubleConfig::new().with_observer();
+    config.schedule_event(TestDoubleEvent::LocalMem {
+        time_ns: 0,
+        window: 1,
+        offset: 0,
+        op: TestDoubleLocalMemOp::Read { len: 4 },
+    });
+    let build = build_external(
+        vec![
+            external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000),
+            external_window(1, WindowSide::B, 0x3000, 0x1000, 0x8000_0000),
+        ],
+        Vec::new(),
+        config,
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    let ram = LocalRam::new(0x1000);
+    let bus = local_bus(&ram, 0x8000_0000);
+    boundary
+        .attach_mem_bus(BoundarySideId::A, bus)
+        .expect("attach bus");
+    boundary.arm().expect("arm queues t0 event ack");
+    boundary.shutdown().expect("shutdown sends pending ack");
+    let obs = observer.lock().unwrap();
+    let shutdown = obs
+        .requests
+        .iter()
+        .find(|(op, _)| op == "shutdown")
+        .expect("shutdown request observed");
+    assert!(
+        shutdown
+            .1
+            .iter()
+            .any(|result| result.event_id == 1 && result.status == ResponseStatus::Ok),
+        "pending ack missing from shutdown request: {:?}",
+        shutdown.1
+    );
+}

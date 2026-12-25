@@ -1204,6 +1204,12 @@ impl ExternalInner {
         std::mem::take(&mut self.event_results)
     }
 
+    fn restore_event_results(&mut self, results: Vec<EventResult>) {
+        for result in results {
+            let _ = self.push_event_result(result);
+        }
+    }
+
     fn next_event_deadline(&self) -> Option<u64> {
         if self.state != BoundaryState::Armed || self.fault.is_some() {
             return None;
@@ -1294,7 +1300,7 @@ impl ExternalInner {
         let mut hello = self.hello.clone();
         hello.epoch = self.epoch;
         hello.time_ns = self.time_ns;
-        hello.event_results = self.event_results.clone();
+        hello.event_results = self.take_event_results();
         let result = self
             .client
             .as_mut()
@@ -1324,7 +1330,6 @@ impl ExternalInner {
                     self.state = BoundaryState::Created;
                     return Err(error);
                 }
-                self.clear_event_results();
                 self.metrics.bump("handshake_ok");
                 self.state = BoundaryState::Armed;
                 self.timeline_event(
@@ -1345,6 +1350,8 @@ impl ExternalInner {
                 Ok(())
             }
             Err(error) => {
+                let pending = std::mem::take(&mut hello.event_results);
+                self.restore_event_results(pending);
                 self.metrics.bump("handshake_failed");
                 if matches!(error, RhetError::Timeout(_)) {
                     self.metrics.bump("timeouts");
@@ -1418,6 +1425,10 @@ impl ExternalInner {
                 return Err(self.record_fault(error));
             }
         };
+        // Reset clears pending results from the old epoch; events delivered in
+        // the reset response are applied below and their new receipts remain
+        // queued for the next request.
+        self.clear_event_results();
         let call = self.client.as_mut().map(|client| client.reset(next_epoch));
         let response = match call {
             Some(Ok(response)) => response,
@@ -1440,7 +1451,6 @@ impl ExternalInner {
             return Err(error);
         }
         self.next_event_ns = None;
-        self.clear_event_results();
         self.lower_level_irqs("reset");
         self.last_sync = None;
         self.epoch = next_epoch;
@@ -1457,7 +1467,15 @@ impl ExternalInner {
 
     fn shutdown(&mut self) -> RhetResult<()> {
         let time_ns = self.time_ns;
-        let call = self.client.as_mut().map(|client| client.shutdown());
+        let pending = if self.client.is_some() {
+            self.take_event_results()
+        } else {
+            Vec::new()
+        };
+        let call = self
+            .client
+            .as_mut()
+            .map(|client| client.shutdown_with_results(pending));
         let result = match call {
             Some(Ok(response)) => {
                 let apply = self.apply_events(response.events);

@@ -209,6 +209,10 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
   下一个待发生事件时间，供平台限制空闲推进（§9）。
 - `event_results` 只回传此前已由 RhetSim 应用的 `local_mem` 事件结果；adapter
   MUST 接受结果在**下一次请求**到达，不得假设即刻返回；结果不可重复或丢失。
+  `arm` 会先把旧 `event_results` 放入 hello，握手失败时恢复队列重试
+  （at-least-once）；hello/reset 响应中的 `local_mem` 事件产生的新回执保留到
+  下一请求，不在应用后丢弃。reset 清空旧 epoch 的待回执与本地状态，但保留
+  reset 响应事件的回执供下一 epoch 首次请求回传。
 
 ### 5.4 状态机与上限
 
@@ -359,16 +363,20 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
 - **quiesce**：`Armed → Quiesced`；发送 `quiesce` 请求（adapter 停止接受新
   工作并保持状态）；此后本地访问返回 `InvalidState`；可 re-arm。
 - **reset**：先 quiesce/排空（v1 同步单请求，无在途）；发送 `reset` 请求并
-  校验 `ok`；清空本地事件队列、待回传结果、IRQ latch（lower 已 raise 的
-  level 线）并递增 epoch；状态回 `Created`，下一次 arm 重新握手。reset 失败
-  或对端无响应 → 故障处理。
+  校验 `ok`；清空旧 epoch 的本地事件队列、待回传结果、IRQ latch（lower 已
+  raise 的 level 线）并递增 epoch；reset 响应中的事件仍被应用且其回执保留
+  供下一请求回传；状态回 `Created`，下一次 arm 重新握手。reset 失败或对端
+  无响应 → 故障处理。
 - **Domain reset / 电源**：域 Reset 触发 touching boundary 的 `reset`；
   side A 域 Off/Suspended 时窗口访问返回 `TargetOff`，入站事件被丢弃并记录
   检查器/指标（不产生 canonical guest 事件），结果报告 `target_off`；
   Platform-owned boundary 与共享状态在对端掉电期间保持（I12），恢复后重新
   可用。`set_power_state` 更新边界侧电源状态。
-- **unrealize / shutdown**：发 `shutdown`（受 `timeout_ms` 约束）→ 关闭连接
-  → 必要时 terminate/kill 并 reap 子进程；幂等；Drop 也要尽力清理（无僵尸）。
+- **unrealize / shutdown**：发 `shutdown`（受 `timeout_ms` 约束，携带待回传的
+  旧 `event_results`）→ 关闭连接 → 必要时 terminate/kill 并 reap 子进程；
+  幂等；Drop 也要尽力清理（无僵尸）。shutdown 响应中的事件仍会应用，但连接
+  随后关闭，协议上无法再发送其回执；adapter 不应依赖 shutdown 响应事件的
+  ack（需要 ack 的事件应在 shutdown 之前交付）。
 - **故障**：EOF、子进程崩溃、超时、非法帧/协议违例使 boundary 进入
   functional faulted 状态（Boundary trait 无独立 Faulted 状态时以内部标志
   表示）：后续调用返回稳定错误（`InvalidState`/`ProtocolError`/`Timeout`），

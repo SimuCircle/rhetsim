@@ -763,6 +763,9 @@ pub struct TestDoubleConfig {
     pub observer: Option<Arc<Mutex<TestDoubleObservation>>>,
     /// Simulate a closed connection on the 1-based request count.
     pub disconnect_on_request: Option<u64>,
+    /// Events delivered in a successful `reset` response (reset acknowledgement
+    /// regression hook).
+    pub reset_events: Vec<TestDoubleEvent>,
 }
 
 impl TestDoubleConfig {
@@ -774,6 +777,12 @@ impl TestDoubleConfig {
     /// Schedule one inbound event.
     pub fn schedule_event(&mut self, event: TestDoubleEvent) -> &mut Self {
         self.events.push(event);
+        self
+    }
+
+    /// Schedule one event delivered in a successful `reset` response.
+    pub fn schedule_reset_event(&mut self, event: TestDoubleEvent) -> &mut Self {
+        self.reset_events.push(event);
         self
     }
 
@@ -1493,9 +1502,15 @@ impl TestDoubleTransport {
         request_id: u32,
         reset: crate::message::ExternalResetRequest,
     ) -> RhetResult<Vec<u8>> {
-        let (events, _) = self.take_events(reset.time_ns);
+        let (mut events, _) = self.take_events(reset.time_ns);
         if let Some(error) = self.status_fault("reset") {
             return encode_response_frame(request_id, &Self::error_status(&error, events, None));
+        }
+        for event in self.config.reset_events.clone() {
+            let id = self.next_event_id;
+            self.next_event_id = self.next_event_id.wrapping_add(1);
+            let seq = events.len() as u32;
+            events.push(event.to_wire(id, seq));
         }
         self.epoch = reset.epoch;
         self.pending_writes.clear();
