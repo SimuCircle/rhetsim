@@ -280,3 +280,55 @@ memory = { size = 0 }
     let error = loaded.expect_err("zero memory");
     assert!(error.to_string().contains("memory.size"), "{error}");
 }
+
+#[test]
+fn rejects_memory_units_and_targets_above_64_gib() {
+    use rhetsim_kit::behavior::MAX_MEMORY_SIZE_BYTES;
+    let too_big = MAX_MEMORY_SIZE_BYTES + 1;
+    let report = validate_with_catalog(&format!(
+        r#"
+        name = "oversized-memory"
+        [[units]]
+        id = "cpu0"
+        kind = "rhetsim-cpu-mock"
+        [[units]]
+        id = "dram0"
+        kind = "rhetsim-mem-dram"
+        [units.config]
+        size = {too_big}
+        "#
+    ));
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.contains("exceeds the maximum")),
+        "{:?}",
+        report.errors
+    );
+
+    let report = validate(&format!(
+        r#"
+        name = "oversized-target"
+        [[units]]
+        id = "cpu0"
+        kind = "rhetsim-cpu-mock"
+        [[buses]]
+        kind = "mem"
+        id = "sys"
+        initiators = ["cpu0"]
+        [[buses.targets]]
+        unit = "cpu0"
+        base = 0x80000000
+        size = {too_big}
+        "#
+    ));
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.contains("exceeds the maximum")),
+        "{:?}",
+        report.errors
+    );
+}

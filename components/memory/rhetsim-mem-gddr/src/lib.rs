@@ -6,8 +6,8 @@ use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{validate_access_size, MemAccessSize, MemTarget};
 use rhetsim_kit::sync::RwLockExt;
 use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
-use rhetsim_kit::{BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use std::sync::{Arc, RwLock};
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use std::sync::RwLock;
 
 /// Validate a guest `offset` plus `nbytes` against a backing buffer length.
 fn checked_range(offset: u64, nbytes: usize, len: usize) -> Option<(usize, usize)> {
@@ -173,27 +173,20 @@ pub fn gddr_class() -> Result<ComponentClass, ComponentError> {
         .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
         .unit_caps::<Gddr>()
         .roles(&[ComponentRole::Memory])
-        .memory_factory(|ctx| {
-            let size = ctx
-                .config
-                .get("size")
-                .and_then(|value| value.as_u64())
-                .map(|value| value as usize)
-                .unwrap_or_else(|| {
-                    ctx.config
-                        .get("size_mb")
-                        .and_then(|value| value.as_u64())
-                        .unwrap_or(64) as usize
-                        * 1024
-                        * 1024
-                });
+        .unit_factory(|ctx| {
+            let size_bytes = rhetsim_kit::behavior::memory_size_from_config(ctx.config)
+                .unwrap_or(64 * 1024 * 1024);
+            rhetsim_kit::behavior::validate_memory_size(size_bytes)
+                .map_err(RhetError::InvalidConfig)?;
+            let size = usize::try_from(size_bytes).map_err(|_| {
+                RhetError::InvalidConfig(format!("GDDR size {size_bytes} does not fit host usize"))
+            })?;
             let base = ctx
                 .config
                 .get("base")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(0);
-            let target: Arc<dyn MemTarget> = Arc::new(Gddr::with_base(ctx.id.as_str(), size, base));
-            Ok(BuiltMemory { target, host: None })
+            Ok(Box::new(Gddr::with_base(ctx.id.as_str(), size, base)))
         })
         .build()
 }

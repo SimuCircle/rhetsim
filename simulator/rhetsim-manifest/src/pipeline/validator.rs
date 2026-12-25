@@ -15,7 +15,7 @@ use crate::manifest::{BootDesc, BusDesc, Manifest, UnitDesc};
 use rhetsim_core::error::RhetResult;
 use rhetsim_core::slot::{SlotPowerState, SlotSpec};
 use rhetsim_core::unit::{BootStep, UnitCaps};
-use rhetsim_kit::behavior::{memory_behavior_of, memory_size_from_config};
+use rhetsim_kit::behavior::{memory_behavior_of, memory_size_from_config, validate_memory_size};
 use rhetsim_kit::catalog::ComponentCatalog;
 use rhetsim_kit::class::ComponentFactory;
 use rhetsim_kit::registry::DomainPath;
@@ -120,6 +120,7 @@ impl Validator {
             .collect();
         self.check_references(manifest, &ids, &templates, &mut report);
         self.check_addresses(manifest, &mut report, catalog);
+        self.check_memory_limits(manifest, catalog, &mut report);
         let template_ids: Vec<String> = manifest
             .templates
             .iter()
@@ -195,6 +196,7 @@ impl Validator {
             self.check_domain_clock(plan, &mut report);
             Self::check_shared_devices(plan, &plans, &mut report);
         }
+        self.check_expanded_memory_limits(manifest, &plans, catalog, &mut report);
 
         let domain_ids: Vec<(DomainPath, HashSet<String>)> = plans
             .iter()
@@ -353,6 +355,102 @@ impl Validator {
         }
 
         Ok(report)
+    }
+
+    fn check_memory_limits(
+        &self,
+        manifest: &Manifest,
+        catalog: Option<&ComponentCatalog>,
+        report: &mut ValidationReport,
+    ) {
+        fn check_unit(
+            unit: &UnitDesc,
+            catalog: Option<&ComponentCatalog>,
+            report: &mut ValidationReport,
+        ) {
+            if let Some(size) = unit_size(unit, catalog) {
+                check_memory_capacity(
+                    size,
+                    &format!("unit '{}' (kind '{}')", unit.id, unit.kind),
+                    report,
+                );
+            }
+            for child in &unit.sub_units {
+                check_unit(child, catalog, report);
+            }
+        }
+        for unit in manifest.units.iter().chain(manifest.templates.iter()) {
+            check_unit(unit, catalog, report);
+        }
+        for bus in &manifest.buses {
+            if let BusDesc::Mem { id, targets, .. } = bus {
+                for target in targets {
+                    if let Some(size) = target.size {
+                        check_memory_capacity(
+                            size,
+                            &format!("bus '{id}': target '{}'", target.unit),
+                            report,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_expanded_memory_limits(
+        &self,
+        manifest: &ExpandedManifest,
+        plans: &[DomainPlan<'_>],
+        catalog: Option<&ComponentCatalog>,
+        report: &mut ValidationReport,
+    ) {
+        for plan in plans {
+            for unit in &plan.domain.units {
+                if let Some(size) = expanded_unit_size(unit, catalog) {
+                    check_memory_capacity(
+                        size,
+                        &format!(
+                            "domain '{}': unit '{}' (kind '{}')",
+                            plan.path.as_str(),
+                            unit.id,
+                            unit.kind
+                        ),
+                        report,
+                    );
+                }
+            }
+            for bus in &plan.domain.buses {
+                if let BusDesc::Mem { id, targets, .. } = bus {
+                    for target in targets {
+                        if let Some(size) = target.size {
+                            check_memory_capacity(
+                                size,
+                                &format!(
+                                    "domain '{}': bus '{id}': target '{}'",
+                                    plan.path.as_str(),
+                                    target.unit
+                                ),
+                                report,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for template in &manifest.domain_templates {
+            for unit in &template.units {
+                if let Some(size) = expanded_unit_size(unit, catalog) {
+                    check_memory_capacity(
+                        size,
+                        &format!(
+                            "domain template '{}': unit '{}' (kind '{}')",
+                            template.id, unit.id, unit.kind
+                        ),
+                        report,
+                    );
+                }
+            }
+        }
     }
 
     /// Catalog-dependent expanded checks: known kinds, typed config,
@@ -676,6 +774,12 @@ fn cross_domain_match<'a>(
         .iter()
         .find(|(path, ids)| path != local && reference_exists(reference, ids))
         .map(|(path, _)| path)
+}
+
+fn check_memory_capacity(size: u64, label: &str, report: &mut ValidationReport) {
+    if let Err(message) = validate_memory_size(size) {
+        report.errors.push(format!("{label}: {message}"));
+    }
 }
 
 /// Capacity in bytes for a unit whose class declares memory behavior.

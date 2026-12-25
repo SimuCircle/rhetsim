@@ -578,6 +578,38 @@ impl Realizer {
             realize_order.push(unit_reg.register(unit));
         }
 
+        // 5b. Publish memory-target/host-memory services for Unit-based
+        //     memory classes (and any other addressable unit exposing them),
+        //     matching the service contract of legacy Memory factories.
+        for id in unit_reg.all_ids() {
+            let Some(unit) = unit_reg.get(&id) else {
+                continue;
+            };
+            let (has_target, host) = {
+                let guard = unit.lock_or_recover();
+                (
+                    guard
+                        .capability::<rhetsim_kit::unit::MemTargetCapability>()
+                        .is_some(),
+                    guard.capability_owned::<rhetsim_core::unit::HostMemoryCapability>(),
+                )
+            };
+            if has_target {
+                services.replace(
+                    format!("mem_target:{id}"),
+                    Arc::new(MemTargetService(
+                        Arc::new(UnitMemTarget::new(Arc::clone(&unit))) as Arc<dyn MemTarget>,
+                    )) as Arc<dyn std::any::Any + Send + Sync>,
+                )?;
+            }
+            if let Some(host) = host {
+                services.replace(
+                    format!("host_memory:{id}"),
+                    Arc::new(HostMemoryService(host)) as Arc<dyn std::any::Any + Send + Sync>,
+                )?;
+            }
+        }
+
         // 6. IRQ 接线（需要单元存在后取得 sink/source）。
         wire_irq_buses(&buses_desc, &unit_reg, &mut buses, &mut irq_router)?;
         wire_boundary_irqs(&boundary_views, &unit_reg, &mut irq_router)?;

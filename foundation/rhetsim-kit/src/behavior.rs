@@ -107,7 +107,7 @@ pub struct CompanionUnit {
 #[serde(default, rename_all = "snake_case")]
 pub struct ComponentBehavior {
     /// Memory semantics: capacity is readable from the standard
-    /// `size`/`size_mb` config keys via [`memory_size_from_config`].
+    /// `size`/`size_mb`/`size_kb` config keys via [`memory_size_from_config`].
     pub memory: Option<MemoryBehavior>,
     /// Boot-flow requirements (assets and generic service roles).
     pub boot: Option<BootBehavior>,
@@ -211,22 +211,47 @@ pub fn class_has_attach(
 
 /// Marker for memory-component semantics.
 ///
-/// The standard config contract is `size` (bytes) or `size_mb` (MiB) for the
-/// capacity and `base` for the base address; see [`memory_size_from_config`]
-/// and [`memory_base_from_config`].
+/// The standard config contract is `size` (bytes), `size_mb` (MiB) or
+/// `size_kb` (KiB) for the capacity and `base` for the base address; see
+/// [`memory_size_from_config`] and [`memory_base_from_config`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct MemoryBehavior {}
 
+/// Maximum guest memory capacity accepted from manifest configuration: 64 GiB.
+pub const MAX_MEMORY_SIZE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+
+/// Validate a manifest or factory memory capacity against the 64 GiB bound.
+pub fn validate_memory_size(size: u64) -> Result<(), String> {
+    if size == 0 {
+        return Err("memory size must be greater than zero".to_string());
+    }
+    if size > MAX_MEMORY_SIZE_BYTES {
+        return Err(format!(
+            "memory size {size} bytes exceeds the maximum of {MAX_MEMORY_SIZE_BYTES} bytes (64 GiB)"
+        ));
+    }
+    Ok(())
+}
+
 /// Read a memory component's capacity from its config using the standard
-/// `size` (bytes) / `size_mb` (MiB) keys.
+/// `size` (bytes), `size_mb` (MiB) or `size_kb` (KiB) keys.
 pub fn memory_size_from_config(config: &Value) -> Option<u64> {
-    config.get("size").and_then(Value::as_u64).or_else(|| {
-        config
-            .get("size_mb")
-            .and_then(Value::as_u64)
-            .map(|mb| mb.saturating_mul(1024 * 1024))
-    })
+    config
+        .get("size")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            config
+                .get("size_mb")
+                .and_then(Value::as_u64)
+                .map(|mb| mb.saturating_mul(1024 * 1024))
+        })
+        .or_else(|| {
+            config
+                .get("size_kb")
+                .and_then(Value::as_u64)
+                .map(|kb| kb.saturating_mul(1024))
+        })
 }
 
 /// Read a memory component's base address from its config.

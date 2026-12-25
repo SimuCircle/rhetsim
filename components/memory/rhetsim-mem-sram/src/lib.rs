@@ -3,8 +3,8 @@
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::behavior::{ComponentBehavior, MemoryBehavior};
 use rhetsim_kit::class::{
-    BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ConfidenceLevel, ModelDesc,
-    ModelEvidence, ModelGuarantees,
+    ComponentCategory, ComponentClass, ComponentError, ConfidenceLevel, ModelDesc, ModelEvidence,
+    ModelGuarantees,
 };
 use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::host::HostMemory;
@@ -20,26 +20,102 @@ fn checked_range(offset: u64, nbytes: usize, len: usize) -> Option<(usize, usize
     (end <= len).then_some((start, end))
 }
 
-pub struct Sram {
-    id: UnitId,
+struct SramInner {
     base: u64,
     data: RwLock<Vec<u8>>,
 }
 
+impl SramInner {
+    fn size(&self) -> u64 {
+        self.data.read_or_recover().len() as u64
+    }
+
+    fn reset(&self) {
+        self.data.write_or_recover().fill(0);
+    }
+
+    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
+        let data = self.data.read_or_recover();
+        let Some((off, end)) = checked_range(offset, buf.len(), data.len()) else {
+            return Err(RhetError::AddressNotMapped(
+                self.base.saturating_add(offset),
+            ));
+        };
+        buf.copy_from_slice(&data[off..end]);
+        Ok(())
+    }
+
+    fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
+        let mut data = self.data.write_or_recover();
+        let Some((off, end)) = checked_range(offset, buf.len(), data.len()) else {
+            return Err(RhetError::AddressNotMapped(
+                self.base.saturating_add(offset),
+            ));
+        };
+        data[off..end].copy_from_slice(buf);
+        Ok(())
+    }
+
+    fn host_info(&self) -> (*mut u8, u64, u64) {
+        let data = self.data.read_or_recover();
+        (data.as_ptr() as *mut u8, self.base, data.len() as u64)
+    }
+}
+
+/// Host-side view over an SRAM unit's storage.
+struct SramHost {
+    inner: Arc<SramInner>,
+}
+
+impl HostMemory for SramHost {
+    fn base(&self) -> u64 {
+        self.inner.base
+    }
+
+    fn size(&self) -> u64 {
+        self.inner.size()
+    }
+
+    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
+        self.inner.read_bulk(offset, out)
+    }
+
+    fn write_bytes(&self, offset: u64, data: &[u8]) -> RhetResult<()> {
+        self.inner.write_bulk(offset, data)
+    }
+
+    fn host_info(&self) -> (*mut u8, u64, u64) {
+        self.inner.host_info()
+    }
+
+    fn enable_mttcg_raw(&self) -> Option<DirectMemory> {
+        None
+    }
+}
+
+pub struct Sram {
+    id: UnitId,
+    inner: Arc<SramInner>,
+    host: Arc<dyn HostMemory>,
+}
+
 impl Sram {
     pub fn new(id: &str, size: usize) -> Self {
-        Self {
-            id: UnitId::new(id),
-            base: 0,
-            data: RwLock::new(vec![0u8; size]),
-        }
+        Self::with_base(id, size, 0)
     }
 
     pub fn with_base(id: &str, size: usize, base: u64) -> Self {
-        Self {
-            id: UnitId::new(id),
+        let inner = Arc::new(SramInner {
             base,
             data: RwLock::new(vec![0u8; size]),
+        });
+        let host = Arc::new(SramHost {
+            inner: Arc::clone(&inner),
+        });
+        Self {
+            id: UnitId::new(id),
+            inner,
+            host,
         }
     }
 }
@@ -54,8 +130,7 @@ impl Unit for Sram {
     }
 
     fn reset(&mut self) -> RhetResult<()> {
-        let mut data = self.data.write_or_recover();
-        data.fill(0);
+        self.inner.reset();
         Ok(())
     }
 }
@@ -65,6 +140,9 @@ unit_capabilities! {
         mem_target: |this| {
             Some(this)
         },
+        host_memory: |this| {
+            Some(this.host.clone())
+        },
     }
 }
 
@@ -73,19 +151,19 @@ impl MemTarget for Sram {
         0
     }
     fn base(&self) -> u64 {
-        self.base
+        self.inner.base
     }
 
     fn size(&self) -> u64 {
-        self.data.read_or_recover().len() as u64
+        self.inner.size()
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         validate_access_size(size)?;
-        let data = self.data.read_or_recover();
+        let data = self.inner.data.read_or_recover();
         let Some((off, _)) = checked_range(offset, size as usize, data.len()) else {
             return Err(RhetError::AddressNotMapped(
-                self.base.saturating_add(offset),
+                self.inner.base.saturating_add(offset),
             ));
         };
         let val = match size {
@@ -112,10 +190,10 @@ impl MemTarget for Sram {
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         validate_access_size(size)?;
-        let mut data = self.data.write_or_recover();
+        let mut data = self.inner.data.write_or_recover();
         let Some((off, _)) = checked_range(offset, size as usize, data.len()) else {
             return Err(RhetError::AddressNotMapped(
-                self.base.saturating_add(offset),
+                self.inner.base.saturating_add(offset),
             ));
         };
         match size {
@@ -129,49 +207,34 @@ impl MemTarget for Sram {
     }
 
     fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
-        let data = self.data.read_or_recover();
-        let Some((off, end)) = checked_range(offset, buf.len(), data.len()) else {
-            return Err(RhetError::AddressNotMapped(
-                self.base.saturating_add(offset),
-            ));
-        };
-        buf.copy_from_slice(&data[off..end]);
-        Ok(())
+        self.inner.read_bulk(offset, buf)
     }
 
     fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
-        let mut data = self.data.write_or_recover();
-        let Some((off, end)) = checked_range(offset, buf.len(), data.len()) else {
-            return Err(RhetError::AddressNotMapped(
-                self.base.saturating_add(offset),
-            ));
-        };
-        data[off..end].copy_from_slice(buf);
-        Ok(())
+        self.inner.write_bulk(offset, buf)
     }
 }
 
-/// Component configuration for SRAM.
+/// Host-memory view of the SRAM unit.
 impl HostMemory for Sram {
     fn base(&self) -> u64 {
-        self.base
+        self.inner.base
     }
 
     fn size(&self) -> u64 {
-        MemTarget::size(self)
+        self.inner.size()
     }
 
     fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
-        self.read_bulk(offset, out)
+        self.inner.read_bulk(offset, out)
     }
 
     fn write_bytes(&self, offset: u64, data: &[u8]) -> RhetResult<()> {
-        self.write_bulk(offset, data)
+        self.inner.write_bulk(offset, data)
     }
 
     fn host_info(&self) -> (*mut u8, u64, u64) {
-        let data = self.data.read_or_recover();
-        (data.as_ptr() as *mut u8, self.base, data.len() as u64)
+        self.inner.host_info()
     }
 
     fn enable_mttcg_raw(&self) -> Option<DirectMemory> {
@@ -226,20 +289,27 @@ pub fn sram_class() -> Result<ComponentClass, ComponentError> {
                 ),
         ])
         .config::<SramConfig>()
-        .memory_factory(|ctx| {
+        .unit_factory(|ctx| {
             let config = ctx.config::<SramConfig>()?;
-            let size = config
-                .size
-                .unwrap_or_else(|| config.size_kb.unwrap_or(64) * 1024)
-                as usize;
+            let size_bytes = match config.size {
+                Some(size) => size,
+                None => config
+                    .size_kb
+                    .unwrap_or(64)
+                    .checked_mul(1024)
+                    .ok_or_else(|| {
+                        RhetError::InvalidConfig("SRAM size_kb overflows bytes".to_string())
+                    })?,
+            };
+            rhetsim_kit::behavior::validate_memory_size(size_bytes)
+                .map_err(RhetError::InvalidConfig)?;
+            let size = usize::try_from(size_bytes).map_err(|_| {
+                RhetError::InvalidConfig(format!(
+                    "SRAM size {size_bytes} does not fit host usize"
+                ))
+            })?;
             let base = config.base.unwrap_or(0);
-            let sram = Arc::new(Sram::with_base(ctx.id.as_str(), size, base));
-            let target: Arc<dyn MemTarget> = sram.clone();
-            let host: Arc<dyn HostMemory> = sram;
-            Ok(BuiltMemory {
-                target,
-                host: Some(host),
-            })
+            Ok(Box::new(Sram::with_base(ctx.id.as_str(), size, base)))
         })
         .build()
 }

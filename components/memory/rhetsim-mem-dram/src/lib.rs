@@ -6,8 +6,8 @@ use rhetsim_kit::backend::transaction::{
 };
 use rhetsim_kit::behavior::{ComponentBehavior, MemoryBehavior};
 use rhetsim_kit::class::{
-    BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel,
-    ModelDesc, ModelEvidence, ModelGuarantees,
+    ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel, ModelDesc,
+    ModelEvidence, ModelGuarantees,
 };
 use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{
@@ -87,64 +87,31 @@ impl DramStorage {
     }
 }
 
-pub struct Dram {
-    id: UnitId,
+struct DramInner {
     base: u64,
     data: DramStorage,
     /// Synchronizes host/DMA accesses to the raw backing pointer.
     access: RwLock<()>,
-    /// Optional analytical timing parameters (L1/L2 modeling).
-    timing: Option<MemoryTiming>,
 }
 
-impl Dram {
-    pub fn new(id: &str, size: usize) -> Self {
+impl DramInner {
+    fn new(base: u64, size: usize) -> Self {
         Self {
-            id: UnitId::new(id),
-            base: 0,
-            data: DramStorage::new(size),
-            access: RwLock::new(()),
-            timing: None,
-        }
-    }
-
-    pub fn with_base(id: &str, size: usize, base: u64) -> Self {
-        Self {
-            id: UnitId::new(id),
             base,
             data: DramStorage::new(size),
             access: RwLock::new(()),
-            timing: None,
         }
     }
 
-    /// Create a DRAM with analytical timing parameters.
-    pub fn with_timing(id: &str, size: usize, base: u64, timing: MemoryTiming) -> Self {
-        Self {
-            id: UnitId::new(id),
-            base,
-            data: DramStorage::new(size),
-            access: RwLock::new(()),
-            timing: Some(timing),
-        }
+    fn size(&self) -> u64 {
+        self.data.len as u64
     }
 
-    /// The configured timing parameters, if any.
-    pub fn timing(&self) -> Option<MemoryTiming> {
-        self.timing
-    }
-
-    /// Modeled service time for a burst, if timing is configured.
-    pub fn service_ns(&self, bytes: u64, queued: u32) -> Option<u64> {
-        self.timing.map(|timing| timing.service_ns(bytes, queued))
-    }
-
-    pub fn host_info(&self) -> (*mut u8, u64, u64) {
+    fn host_info(&self) -> (*mut u8, u64, u64) {
         (self.data.ptr, self.base, self.data.len as u64)
     }
 
-    /// Copy `out.len()` bytes starting at guest physical `offset`.
-    pub fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
+    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
         let _guard = self.access.read_or_recover();
         let start = self
             .data
@@ -160,8 +127,7 @@ impl Dram {
         Ok(())
     }
 
-    /// Write bytes starting at guest physical `offset`.
-    pub fn write_bytes(&self, offset: u64, bytes: &[u8]) -> RhetResult<()> {
+    fn write_bytes(&self, offset: u64, bytes: &[u8]) -> RhetResult<()> {
         let _guard = self.access.write_or_recover();
         let start = self
             .data
@@ -177,11 +143,7 @@ impl Dram {
         Ok(())
     }
 
-    /// Return a stable direct-memory handle for the single-thread JIT fast
-    /// TLB, or `None` if the backing buffer is not 8-byte aligned. DRAM
-    /// accesses themselves always use the synchronized locked path; MTTCG
-    /// clears the CPU-side handle so concurrent harts never touch raw memory.
-    pub fn enable_mttcg_raw(&self) -> Option<DirectMemory> {
+    fn enable_mttcg_raw(&self) -> Option<DirectMemory> {
         let (ptr, base, size) = self.host_info();
         if ptr.is_null() || !(ptr as usize).is_multiple_of(8) {
             return None;
@@ -192,46 +154,14 @@ impl Dram {
         // entering MTTCG.
         Some(unsafe { DirectMemory::new(ptr, base, size) })
     }
-}
 
-impl Unit for Dram {
-    fn id(&self) -> &UnitId {
-        &self.id
-    }
-
-    fn kind(&self) -> &'static str {
-        "rhetsim-mem-dram"
-    }
-
-    fn reset(&mut self) -> RhetResult<()> {
+    fn reset(&self) {
         let _guard = self.access.write_or_recover();
         // SAFETY: the pointer owns `len` zero-initializable bytes and the
         // write lock excludes concurrent host accesses.
         unsafe {
             std::ptr::write_bytes(self.data.ptr, 0, self.data.len);
         }
-        Ok(())
-    }
-}
-
-unit_capabilities! {
-    Dram {
-        mem_target: |this| {
-            Some(this)
-        },
-    }
-}
-
-impl MemTarget for Dram {
-    fn target_id(&self) -> u32 {
-        0
-    }
-    fn base(&self) -> u64 {
-        self.base
-    }
-
-    fn size(&self) -> u64 {
-        self.data.len as u64
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
@@ -259,11 +189,6 @@ impl MemTarget for Dram {
         // SAFETY: the range was bounds-checked and the write lock is held.
         unsafe { encode_ptr(self.data.ptr, off, size, val) };
         Ok(())
-    }
-
-    fn atomic_load(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
-        validate_access_size(size)?;
-        self.read(offset, size)
     }
 
     fn atomic_rmw(
@@ -318,13 +243,179 @@ impl MemTarget for Dram {
             Ok(old)
         }
     }
+}
+
+/// Host-side view over a DRAM unit's storage.
+struct DramHost {
+    inner: Arc<DramInner>,
+}
+
+impl rhetsim_kit::host::HostMemory for DramHost {
+    fn base(&self) -> u64 {
+        self.inner.base
+    }
+
+    fn size(&self) -> u64 {
+        self.inner.size()
+    }
+
+    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
+        self.inner.read_bytes(offset, out)
+    }
+
+    fn write_bytes(&self, offset: u64, data: &[u8]) -> RhetResult<()> {
+        self.inner.write_bytes(offset, data)
+    }
+
+    fn host_info(&self) -> (*mut u8, u64, u64) {
+        self.inner.host_info()
+    }
+
+    fn enable_mttcg_raw(&self) -> Option<DirectMemory> {
+        self.inner.enable_mttcg_raw()
+    }
+}
+
+pub struct Dram {
+    id: UnitId,
+    inner: Arc<DramInner>,
+    /// Optional analytical timing parameters (L1/L2 modeling).
+    timing: Option<MemoryTiming>,
+    host: Arc<dyn rhetsim_kit::host::HostMemory>,
+}
+
+impl Dram {
+    fn from_inner(id: &str, inner: Arc<DramInner>, timing: Option<MemoryTiming>) -> Self {
+        let host = Arc::new(DramHost {
+            inner: Arc::clone(&inner),
+        });
+        Self {
+            id: UnitId::new(id),
+            inner,
+            timing,
+            host,
+        }
+    }
+
+    pub fn new(id: &str, size: usize) -> Self {
+        Self::with_base(id, size, 0)
+    }
+
+    pub fn with_base(id: &str, size: usize, base: u64) -> Self {
+        Self::from_inner(id, Arc::new(DramInner::new(base, size)), None)
+    }
+
+    /// Create a DRAM with analytical timing parameters.
+    pub fn with_timing(id: &str, size: usize, base: u64, timing: MemoryTiming) -> Self {
+        Self::from_inner(id, Arc::new(DramInner::new(base, size)), Some(timing))
+    }
+
+    /// The configured timing parameters, if any.
+    pub fn timing(&self) -> Option<MemoryTiming> {
+        self.timing
+    }
+
+    /// Modeled service time for a burst, if timing is configured.
+    pub fn service_ns(&self, bytes: u64, queued: u32) -> Option<u64> {
+        self.timing.map(|timing| timing.service_ns(bytes, queued))
+    }
+
+    pub fn host_info(&self) -> (*mut u8, u64, u64) {
+        self.inner.host_info()
+    }
+
+    /// Copy `out.len()` bytes starting at guest physical `offset`.
+    pub fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
+        self.inner.read_bytes(offset, out)
+    }
+
+    /// Write bytes starting at guest physical `offset`.
+    pub fn write_bytes(&self, offset: u64, bytes: &[u8]) -> RhetResult<()> {
+        self.inner.write_bytes(offset, bytes)
+    }
+
+    pub fn enable_mttcg_raw(&self) -> Option<DirectMemory> {
+        self.inner.enable_mttcg_raw()
+    }
+}
+
+impl Unit for Dram {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        "rhetsim-mem-dram"
+    }
+
+    fn reset(&mut self) -> RhetResult<()> {
+        self.inner.reset();
+        Ok(())
+    }
+}
+
+unit_capabilities! {
+    Dram {
+        mem_target: |this| {
+            Some(this)
+        },
+        host_memory: |this| {
+            Some(this.host.clone())
+        },
+    }
+}
+
+impl MemTarget for Dram {
+    fn target_id(&self) -> u32 {
+        0
+    }
+    fn base(&self) -> u64 {
+        self.inner.base
+    }
+
+    fn size(&self) -> u64 {
+        self.inner.size()
+    }
+
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
+        self.inner.read(offset, size)
+    }
+
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
+        self.inner.write(offset, size, val)
+    }
+
+    fn atomic_load(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
+        validate_access_size(size)?;
+        self.inner.read(offset, size)
+    }
+
+    fn atomic_rmw(
+        &self,
+        offset: u64,
+        size: MemAccessSize,
+        op: AtomicOp,
+        src: u64,
+    ) -> RhetResult<u64> {
+        self.inner.atomic_rmw(offset, size, op, src)
+    }
+
+    fn atomic_cas(
+        &self,
+        offset: u64,
+        size: MemAccessSize,
+        expected: u64,
+        new: u64,
+    ) -> RhetResult<u64> {
+        self.inner.atomic_cas(offset, size, expected, new)
+    }
 
     fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
-        self.read_bytes(offset, buf)
+        self.inner.read_bytes(offset, buf)
     }
 
     fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
-        self.write_bytes(offset, buf)
+        self.inner.write_bytes(offset, buf)
     }
 }
 
@@ -418,11 +509,11 @@ impl TransactionEngine for DramTransaction {
 
 impl rhetsim_kit::host::HostMemory for Dram {
     fn base(&self) -> u64 {
-        self.base
+        self.inner.base
     }
 
     fn size(&self) -> u64 {
-        MemTarget::size(self)
+        self.inner.size()
     }
 
     fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
@@ -504,29 +595,34 @@ pub fn dram_class() -> Result<ComponentClass, ComponentError> {
                 .evidence(dram_evidence()),
         ])
         .config::<DramConfig>()
-        .memory_factory(|ctx| {
+        .unit_factory(|ctx| {
             let config = ctx.config::<DramConfig>()?;
-            let size = config
-                .size
-                .unwrap_or_else(|| config.size_mb.unwrap_or(64) * 1024 * 1024)
-                as usize;
+            let size_bytes = match config.size {
+                Some(size) => size,
+                None => config
+                    .size_mb
+                    .unwrap_or(64)
+                    .checked_mul(1024 * 1024)
+                    .ok_or_else(|| {
+                        RhetError::InvalidConfig("DRAM size_mb overflows bytes".to_string())
+                    })?,
+            };
+            rhetsim_kit::behavior::validate_memory_size(size_bytes)
+                .map_err(RhetError::InvalidConfig)?;
+            let size = usize::try_from(size_bytes).map_err(|_| {
+                RhetError::InvalidConfig(format!("DRAM size {size_bytes} does not fit host usize"))
+            })?;
             let base = config.base.unwrap_or(0);
-            let dram = if ctx.fidelity != FidelityLevel::Functional {
+            Ok(Box::new(if ctx.fidelity != FidelityLevel::Functional {
                 let timing = MemoryTiming::new(
                     config.latency_ns.unwrap_or(80),
                     config.bandwidth_gbps.unwrap_or(25),
                     config.queue_depth.unwrap_or(16),
                 );
-                Arc::new(Dram::with_timing(ctx.id.as_str(), size, base, timing))
+                Dram::with_timing(ctx.id.as_str(), size, base, timing)
             } else {
-                Arc::new(Dram::with_base(ctx.id.as_str(), size, base))
-            };
-            let target: Arc<dyn MemTarget> = dram.clone();
-            let host: Arc<dyn rhetsim_kit::host::HostMemory> = dram;
-            Ok(BuiltMemory {
-                target,
-                host: Some(host),
-            })
+                Dram::with_base(ctx.id.as_str(), size, base)
+            }))
         })
         .build()
 }

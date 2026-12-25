@@ -4,10 +4,12 @@
 //! a representative configuration and optional MMIO/IRQ/DMA cases, then calls
 //! [`Conformance::run`] (or `run_with_evidence` + `assert_ok`). The harness
 //! automatically checks metadata, typed configuration, realize, reset, fidelity
-//! selection, multi-instance behavior and unrealize; memory classes
-//! (`ComponentFactory::Memory`) realize as bus targets without a `Unit`
-//! lifecycle, so their realize check probes the mapped target and reset /
-//! unrealize are not applicable. Report serialization is pure; writing
+//! selection, multi-instance behavior and unrealize; built-in memory classes
+//! (SRAM/DRAM/GDDR) are ordinary unit factories and go through the full unit
+//! lifecycle, while legacy `ComponentFactory::Memory` classes realize as bus
+//! targets without a `Unit` lifecycle (their realize check probes the mapped
+//! target and reset/unrealize are not applicable). Report serialization is
+//! pure; writing
 //! deterministic evidence to `RHETSIM_CONFORMANCE_DIR` is an explicit
 //! simulator-side opt-in through [`write_evidence_if_requested`].
 

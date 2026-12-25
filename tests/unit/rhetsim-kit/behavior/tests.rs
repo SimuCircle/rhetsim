@@ -90,3 +90,20 @@ fn behavior_serializes_as_pure_data() {
         json!("firmware")
     );
 }
+
+#[test]
+fn memory_size_and_validation_cover_all_standard_keys() {
+    assert_eq!(
+        rhetsim_kit::behavior::memory_size_from_config(&serde_json::json!({"size_kb": 4})),
+        Some(4096)
+    );
+    assert!(rhetsim_kit::behavior::validate_memory_size(0).is_err());
+    assert!(rhetsim_kit::behavior::validate_memory_size(
+        rhetsim_kit::behavior::MAX_MEMORY_SIZE_BYTES
+    )
+    .is_ok());
+    assert!(rhetsim_kit::behavior::validate_memory_size(
+        rhetsim_kit::behavior::MAX_MEMORY_SIZE_BYTES + 1
+    )
+    .is_err());
+}

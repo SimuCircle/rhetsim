@@ -255,8 +255,8 @@ fn validate_virtio_blk_config(config: &VirtioBlkConfig) -> Result<(), String> {
             }
         }
         "memory" => {
-            if config.size == Some(0) {
-                return Err("virtio-blk memory backend size must be positive".to_string());
+            if let Some(size) = config.size {
+                rhetsim_kit::behavior::validate_memory_size(size)?;
             }
         }
         other => {
@@ -306,7 +306,13 @@ fn build_virtio_blk_backend(
         }
         "memory" => {
             let size = config.size.unwrap_or(64 * 1024);
-            Box::new(MemoryDisk::new(vec![0u8; size as usize]))
+            rhetsim_kit::behavior::validate_memory_size(size).map_err(RhetError::InvalidConfig)?;
+            let size = usize::try_from(size).map_err(|_| {
+                RhetError::InvalidConfig(format!(
+                    "virtio-blk memory backend size {size} does not fit host usize"
+                ))
+            })?;
+            Box::new(MemoryDisk::new(vec![0u8; size]))
         }
         other => {
             return Err(RhetError::InvalidConfig(format!(
