@@ -259,7 +259,7 @@ fn arm_gicv3_generic_timer_ppi_interrupt() {
 
     // Reach the polling loop with the timer not yet expired.
     cpu.exec(30).unwrap();
-    assert_eq!(cpu.read_memory(0x100, 8), 0);
+    assert_eq!(cpu.read_memory(DRAM_BASE + 0x100, 8), 0);
     assert_eq!(cpu.reg(10), 0);
 
     // Advance the wired timer past CVAL -> PPI 30 becomes pending and vectors.

@@ -9,6 +9,7 @@ use crate::message::{
     ResponseStatus, StatusResponse, WindowDesc, WindowSide,
 };
 use rhetsim_core::error::{RhetError, RhetResult};
+use rhetsim_core::sync::MutexExt;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{ErrorKind, Read};
@@ -62,10 +63,7 @@ fn empty_stderr() -> StderrLog {
 }
 
 fn stderr_tail(log: &StderrLog) -> String {
-    match log.lock() {
-        Ok(log) => log.text(),
-        Err(poisoned) => poisoned.into_inner().text(),
-    }
+    log.lock_or_recover().text()
 }
 
 fn capture_stderr(mut stderr: ChildStderr) -> (StderrLog, Option<JoinHandle<()>>) {
@@ -77,9 +75,7 @@ fn capture_stderr(mut stderr: ChildStderr) -> (StderrLog, Option<JoinHandle<()>>
             match stderr.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(read) => {
-                    if let Ok(mut log) = thread_log.lock() {
-                        log.push(&buffer[..read]);
-                    }
+                    thread_log.lock_or_recover().push(&buffer[..read]);
                 }
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => break,
