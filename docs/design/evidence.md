@@ -155,13 +155,16 @@ v1 replay = **确定性重跑 + digest/timeline 对比**：
 - 用同一 scenario/manifest + config + seed + backend 重跑；
 - 比较 canonical digest 和 canonical timeline；
 - observed 不参与；
-- evidence 记录 replay 输入：manifest/scenario digest、组件 pins、seed、
+- evidence 记录 replay 输入：实际应用 CLI overrides 后的 manifest/scenario
+  digest、`replay.overrides_digest`（有 overrides 时）、组件 pins、seed、
   backend、checker mode、run budget/quantum、max_reboots、关键 env；
+- replay 加载 timeline 及 artifact 路径时统一限制在 bundle 内，拒绝绝对路径
+  与目录穿越；
 - KVM/host-driven、FreeRunning/MTTCG（含 manifest `free_running` scope、
-  多 hart boot 与 boot path 附加的 free-running scope）标记
-  `replayable = false`；
-- 全部 scope 为 deterministic、无 KVM/free-running、且没有声明为非确定性的
-  模型时 `replayable = true`；
+  多 hart boot 与 boot path 附加的 free-running scope）以及包含
+  `ExternalDomain` 外部模拟器边界的运行标记 `replayable = false`；
+- 全部 scope 为 deterministic、无 KVM/free-running、无外部适配器边界、且
+  没有声明为非确定性的模型时 `replayable = true`；
 - 未声明 `ModelDesc` 的组件 metrics 默认按 observed（`canonical = false`
   处理），只有显式声明 `ModelGuarantees::deterministic` 的模型才进入
   canonical 证据；

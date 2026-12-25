@@ -15,7 +15,7 @@ use rhetsim_core::unit::Unit;
 use rhetsim_hotplug::{
     HotplugController, SlotCompletion, SlotOutcome, SlotRealizeEnv, SlotSnapshot,
 };
-use rhetsim_kit::{DomainPath, ExecutionScopeKind, ScopeId, SharedCatalog};
+use rhetsim_kit::{BoundaryKind, DomainPath, ExecutionScopeKind, ScopeId, SharedCatalog};
 use rhetsim_pci::PciHost;
 use rhetsim_realizer::Platform;
 use rhetsim_runtime::{FreeRunningLifecycle, FreeRunningScope, Scheduler};
@@ -53,11 +53,19 @@ pub fn replayable_from_parts(
     has_free_running: bool,
     has_kvm_backend: bool,
     has_non_deterministic_model: bool,
+    boundary_kinds: impl Iterator<Item = BoundaryKind>,
 ) -> bool {
     let all_deterministic = scope_modes
         .into_iter()
         .all(|mode| mode == ExecutionScopeKind::Deterministic);
-    all_deterministic && !has_free_running && !has_kvm_backend && !has_non_deterministic_model
+    let has_external_boundary = boundary_kinds
+        .into_iter()
+        .any(|kind| kind == BoundaryKind::ExternalDomain);
+    all_deterministic
+        && !has_free_running
+        && !has_kvm_backend
+        && !has_non_deterministic_model
+        && !has_external_boundary
 }
 impl BuiltPlatform {
     /// Shutdown sinks discovered in `path` before execution units were
@@ -101,8 +109,9 @@ impl BuiltPlatform {
     ///
     /// A run is replayable only when every realized scope is deterministic,
     /// no free-running/MTTCG scope was attached by the boot path, no unit
-    /// selected the KVM backend, and no declared model reports itself as
-    /// non-deterministic.
+    /// selected the KVM backend, no declared model reports itself as
+    /// non-deterministic, and no boundary connects to an external process
+    /// adapter.
     pub fn is_replayable(&self) -> bool {
         let kvm_backend = self
             .platform
@@ -120,6 +129,10 @@ impl BuiltPlatform {
             self.has_free_running || !self.free_running.is_empty(),
             kvm_backend,
             non_deterministic_model,
+            self.platform
+                .boundaries()
+                .iter()
+                .map(|boundary| boundary.kind()),
         )
     }
 

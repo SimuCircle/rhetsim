@@ -18,10 +18,34 @@ use std::sync::{Arc, Mutex};
 #[test]
 fn replayable_requires_deterministic_scopes_and_no_host_paths() {
     let det = [ExecutionScopeKind::Deterministic];
-    assert!(replayable_from_parts(det.into_iter(), false, false, false));
-    assert!(!replayable_from_parts(det.into_iter(), true, false, false));
-    assert!(!replayable_from_parts(det.into_iter(), false, true, false));
-    assert!(!replayable_from_parts(det.into_iter(), false, false, true));
+    assert!(replayable_from_parts(
+        det.into_iter(),
+        false,
+        false,
+        false,
+        std::iter::empty()
+    ));
+    assert!(!replayable_from_parts(
+        det.into_iter(),
+        true,
+        false,
+        false,
+        std::iter::empty()
+    ));
+    assert!(!replayable_from_parts(
+        det.into_iter(),
+        false,
+        true,
+        false,
+        std::iter::empty()
+    ));
+    assert!(!replayable_from_parts(
+        det.into_iter(),
+        false,
+        false,
+        true,
+        std::iter::empty()
+    ));
 
     let free = [
         ExecutionScopeKind::Deterministic,
@@ -31,14 +55,30 @@ fn replayable_requires_deterministic_scopes_and_no_host_paths() {
         free.into_iter(),
         false,
         false,
-        false
+        false,
+        std::iter::empty()
     ));
     let host = [ExecutionScopeKind::HostDriven];
     assert!(!replayable_from_parts(
         host.into_iter(),
         false,
         false,
-        false
+        false,
+        std::iter::empty()
+    ));
+    assert!(!replayable_from_parts(
+        [ExecutionScopeKind::Deterministic].into_iter(),
+        false,
+        false,
+        false,
+        [BoundaryKind::ExternalDomain].into_iter()
+    ));
+    assert!(replayable_from_parts(
+        [ExecutionScopeKind::Deterministic].into_iter(),
+        false,
+        false,
+        false,
+        [BoundaryKind::Channel, BoundaryKind::PcieFunction].into_iter()
     ));
 }
 
@@ -327,5 +367,41 @@ fn expanded_manifest_with_unknown_unit_kind_is_rejected() {
     assert!(
         error.contains("missing-kind") || error.contains("unknown"),
         "{error}"
+    );
+}
+
+#[test]
+fn external_boundary_makes_built_platform_non_replayable() {
+    let manifest = deterministic_manifest();
+    let mut catalog = ComponentCatalog::new();
+    catalog
+        .insert(rhetsim_cpu_mock::mock_cpu_class().expect("mock cpu"))
+        .expect("insert mock cpu");
+    catalog
+        .insert(rhetsim_mem_dram::dram_class().expect("dram"))
+        .expect("insert dram");
+    let mut built = build_platform(
+        &ManifestDocument::Expanded(manifest),
+        Path::new("."),
+        CheckerMode::Off,
+        None,
+        catalog,
+        None,
+        None,
+    )
+    .expect("build platform");
+    assert!(built.is_replayable(), "internal deterministic platform");
+    built.platform.boundaries.push(Box::new(ProbeBoundary {
+        id: BoundaryId::new("ext0"),
+        sides: [
+            ProbeBoundary::side(BoundarySideId::A, "root"),
+            ProbeBoundary::side(BoundarySideId::B, "root"),
+        ],
+        sync_times: Arc::new(Mutex::new(Vec::new())),
+        next_event: Arc::new(Mutex::new(None)),
+    }));
+    assert!(
+        !built.is_replayable(),
+        "external-domain boundary must clear replayable"
     );
 }
