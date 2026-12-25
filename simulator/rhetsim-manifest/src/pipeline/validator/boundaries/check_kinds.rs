@@ -234,11 +234,19 @@ pub(super) fn check_external_block(
             boundary.id, external.protocol_version
         ));
     }
-    if external.timeout_ms == Some(0) {
-        report.errors.push(format!(
-            "boundary '{}': external timeout_ms must be non-zero",
-            boundary.id
-        ));
+    const MAX_EXTERNAL_TIMEOUT_MS: u64 = 60_000;
+    if let Some(timeout_ms) = external.timeout_ms {
+        if timeout_ms == 0 {
+            report.errors.push(format!(
+                "boundary '{}': external timeout_ms must be non-zero",
+                boundary.id
+            ));
+        } else if timeout_ms > MAX_EXTERNAL_TIMEOUT_MS {
+            report.errors.push(format!(
+                "boundary '{}': external timeout_ms must be <= {MAX_EXTERNAL_TIMEOUT_MS}",
+                boundary.id
+            ));
+        }
     }
     if let Some(command) = &external.command {
         if command.is_empty() || command[0].trim().is_empty() {

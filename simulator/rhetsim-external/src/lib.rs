@@ -25,8 +25,9 @@ pub use message::{
     ExternalMemWriteChunkRequest, ExternalMemWriteCommitRequest, ExternalMemWriteRequest,
     ExternalQuiesceRequest, ExternalResetRequest, ExternalShutdownRequest, ExternalSyncRequest,
     IrqKind, Request, ResponseStatus, StatusResponse, WindowDesc, WindowSide,
-    EXTERNAL_MAX_MEM_BYTES, MAX_EVENTS_PER_RESPONSE, MAX_EVENT_RESULTS, MAX_EVENT_RESULTS_BYTES,
-    MAX_EXTERNAL_WRITE_BYTES,
+    EXTERNAL_MAX_MEM_BYTES, MAX_ADAPTER_NAME_BYTES, MAX_CAPABILITY_BYTES, MAX_DETAIL_BYTES,
+    MAX_EVENTS_PER_RESPONSE, MAX_EVENT_RESULTS, MAX_EVENT_RESULTS_BYTES, MAX_EXTERNAL_WRITE_BYTES,
+    MAX_HELLO_CAPABILITIES, MAX_HELLO_IRQS, MAX_HELLO_WINDOWS, MAX_IRQ_ID_BYTES,
 };
 pub use transport::{
     connect_transport, parse_endpoint, Endpoint, ExternalConnectConfig, TestDoubleConfig,

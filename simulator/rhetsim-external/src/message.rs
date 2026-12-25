@@ -4,9 +4,10 @@
 //! Unknown fields, wrong types and out-of-range values are rejected.
 
 use rhetsim_core::error::{RhetError, RhetResult};
-use serde::de::DeserializeOwned;
+use serde::de::{self, DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Number, Value};
+use std::fmt;
 
 /// Maximum bytes in one memory read/write frame.
 pub const EXTERNAL_MAX_MEM_BYTES: usize = 256 * 1024;
@@ -19,6 +20,21 @@ pub const MAX_EVENT_RESULTS: usize = 1024;
 /// Maximum serialized size of all `event_results` in one request. Kept well
 /// below `MAX_FRAME_PAYLOAD` so a request still fits alongside its envelope.
 pub const MAX_EVENT_RESULTS_BYTES: usize = 384 * 1024;
+/// Maximum bytes in one diagnostic `detail` string.
+pub const MAX_DETAIL_BYTES: usize = 4 * 1024;
+/// Maximum bytes in adapter/identifier strings.
+pub const MAX_ADAPTER_NAME_BYTES: usize = 256;
+/// Maximum bytes in an external `irq_id` string.
+pub const MAX_IRQ_ID_BYTES: usize = 256;
+/// Maximum entries in `hello.capabilities`.
+pub const MAX_HELLO_CAPABILITIES: usize = 64;
+/// Maximum bytes in one `hello.capabilities` entry.
+pub const MAX_CAPABILITY_BYTES: usize = 256;
+/// Maximum declared windows in one `hello` request.
+pub const MAX_HELLO_WINDOWS: usize = 256;
+/// Maximum declared IRQs in one `hello` request.
+pub const MAX_HELLO_IRQS: usize = 256;
+
 /// Response status codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -658,13 +674,98 @@ pub fn encode_json_bounded<T: Serialize>(value: &T, max_bytes: usize) -> RhetRes
     encode_json(value)
 }
 
+/// Strict JSON value parser that rejects duplicate object keys at every depth.
+struct StrictValue(Value);
+
+impl<'de> Deserialize<'de> for StrictValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(StrictValueVisitor)
+    }
+}
+
+struct StrictValueVisitor;
+
+impl<'de> Visitor<'de> for StrictValueVisitor {
+    type Value = StrictValue;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(StrictValue(Value::Bool(value)))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(StrictValue(Value::Number(Number::from(value))))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(StrictValue(Value::Number(Number::from(value))))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Number::from_f64(value)
+            .map(|number| StrictValue(Value::Number(number)))
+            .ok_or_else(|| E::custom("invalid JSON number"))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(StrictValue(Value::String(value.to_string())))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+        Ok(StrictValue(Value::String(value)))
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(StrictValue(Value::Null))
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(StrictValue(Value::Null))
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut values = Vec::new();
+        while let Some(StrictValue(value)) = seq.next_element()? {
+            values.push(value);
+        }
+        Ok(StrictValue(Value::Array(values)))
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut object = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if object.contains_key(&key) {
+                return Err(de::Error::custom(format!("duplicate key '{key}'")));
+            }
+            let StrictValue(value) = map.next_value()?;
+            object.insert(key, value);
+        }
+        Ok(StrictValue(Value::Object(object)))
+    }
+}
+
 fn parse_struct<T: DeserializeOwned>(value: Value, what: &str) -> RhetResult<T> {
     serde_json::from_value(value)
         .map_err(|error| protocol_error(format!("{what}: invalid schema: {error}")))
 }
 
 fn parse_value(payload: &[u8], what: &str) -> RhetResult<Value> {
-    let value: Value = serde_json::from_slice(payload)
+    let StrictValue(value) = serde_json::from_slice::<StrictValue>(payload)
         .map_err(|error| protocol_error(format!("{what}: invalid JSON: {error}")))?;
     if !value.is_object() {
         return Err(protocol_error(format!(
@@ -732,6 +833,34 @@ fn validate_request(request: &Request) -> RhetResult<()> {
             }
             if r.adapter.trim().is_empty() {
                 return Err(protocol_error("hello: adapter must not be empty"));
+            }
+            validate_text_len(&r.boundary_id, MAX_ADAPTER_NAME_BYTES, "hello.boundary_id")?;
+            validate_text_len(&r.adapter, MAX_ADAPTER_NAME_BYTES, "hello.adapter")?;
+            validate_len(
+                r.capabilities.len(),
+                MAX_HELLO_CAPABILITIES,
+                "hello.capabilities",
+            )?;
+            for (index, capability) in r.capabilities.iter().enumerate() {
+                validate_text_len(
+                    capability,
+                    MAX_CAPABILITY_BYTES,
+                    &format!("hello.capabilities[{index}]"),
+                )?;
+            }
+            validate_len(r.windows.len(), MAX_HELLO_WINDOWS, "hello.windows")?;
+            validate_len(r.irqs.len(), MAX_HELLO_IRQS, "hello.irqs")?;
+            for (index, irq) in r.irqs.iter().enumerate() {
+                if irq.id.trim().is_empty() {
+                    return Err(protocol_error(format!(
+                        "hello.irqs[{index}].id must not be empty"
+                    )));
+                }
+                validate_text_len(
+                    &irq.id,
+                    MAX_IRQ_ID_BYTES,
+                    &format!("hello.irqs[{index}].id"),
+                )?;
             }
         }
         Request::MemRead(r) => {
@@ -841,6 +970,17 @@ fn validate_request(request: &Request) -> RhetResult<()> {
 pub fn parse_hello_response(payload: &[u8]) -> RhetResult<ExternalHelloResponse> {
     let response: ExternalHelloResponse =
         parse_struct(parse_value(payload, "hello response")?, "hello response")?;
+    validate_detail(&response.detail, "hello response.detail")?;
+    if let Some(name) = &response.adapter_name {
+        validate_text_len(name, MAX_ADAPTER_NAME_BYTES, "hello response.adapter_name")?;
+    }
+    if let Some(version) = &response.adapter_version {
+        validate_text_len(
+            version,
+            MAX_ADAPTER_NAME_BYTES,
+            "hello response.adapter_version",
+        )?;
+    }
     validate_event_list(&response.events)?;
     Ok(response)
 }
@@ -848,6 +988,7 @@ pub fn parse_hello_response(payload: &[u8]) -> RhetResult<ExternalHelloResponse>
 /// Parse and validate a generic status response payload.
 pub fn parse_status_response(payload: &[u8]) -> RhetResult<StatusResponse> {
     let response: StatusResponse = parse_struct(parse_value(payload, "response")?, "response")?;
+    validate_detail(&response.detail, "response.detail")?;
     validate_event_list(&response.events)?;
     Ok(response)
 }
@@ -858,13 +999,20 @@ pub fn parse_mem_read_response(payload: &[u8]) -> RhetResult<ExternalMemReadResp
         parse_value(payload, "mem_read response")?,
         "mem_read response",
     )?;
+    validate_detail(&response.detail, "mem_read response.detail")?;
     validate_event_list(&response.events)?;
     if response.status == ResponseStatus::Ok {
         let data = response
             .data
             .as_deref()
             .ok_or_else(|| protocol_error("mem_read response: ok requires data"))?;
-        decode_hex(data)?;
+        let decoded = decode_hex(data)?;
+        if decoded.len() > EXTERNAL_MAX_MEM_BYTES {
+            return Err(protocol_error(format!(
+                "mem_read response data length {} exceeds limit {EXTERNAL_MAX_MEM_BYTES}",
+                decoded.len()
+            )));
+        }
     }
     Ok(response)
 }
@@ -875,11 +1023,38 @@ pub fn parse_mem_atomic_response(payload: &[u8]) -> RhetResult<ExternalMemAtomic
         parse_value(payload, "mem_atomic response")?,
         "mem_atomic response",
     )?;
+    validate_detail(&response.detail, "mem_atomic response.detail")?;
     validate_event_list(&response.events)?;
     if response.status == ResponseStatus::Ok && response.old.is_none() {
         return Err(protocol_error("mem_atomic response: ok requires old"));
     }
     Ok(response)
+}
+
+fn validate_len(len: usize, limit: usize, what: &str) -> RhetResult<()> {
+    if len > limit {
+        return Err(protocol_error(format!(
+            "{what}: count {len} exceeds limit {limit}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_text_len(text: &str, limit: usize, what: &str) -> RhetResult<()> {
+    if text.len() > limit {
+        return Err(protocol_error(format!(
+            "{what}: length {} bytes exceeds limit {limit}",
+            text.len()
+        )));
+    }
+    Ok(())
+}
+
+fn validate_detail(detail: &Option<String>, what: &str) -> RhetResult<()> {
+    if let Some(text) = detail {
+        validate_text_len(text, MAX_DETAIL_BYTES, what)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_event_results_size(event_results: &[EventResult]) -> RhetResult<()> {
@@ -908,6 +1083,7 @@ pub(crate) fn validate_event_results_size(event_results: &[EventResult]) -> Rhet
 
 fn validate_event_results(event_results: &[EventResult]) -> RhetResult<()> {
     for result in event_results {
+        validate_detail(&result.detail, "event_results.detail")?;
         if let Some(data) = &result.data {
             decode_hex(data)
                 .map_err(|error| protocol_error(format!("event_results.data: {error}")))?;
@@ -944,6 +1120,7 @@ fn validate_event(event: &Event) -> RhetResult<()> {
             if irq_id.trim().is_empty() {
                 return Err(protocol_error("irq event: irq_id must not be empty"));
             }
+            validate_text_len(irq_id, MAX_IRQ_ID_BYTES, "irq event.irq_id")?;
             if !matches!(action.as_str(), "raise" | "lower" | "pulse") {
                 return Err(protocol_error(format!(
                     "irq event: unsupported action '{action}'"
@@ -1283,5 +1460,141 @@ mod budget_tests {
         let large = "x".repeat(limit + 1);
         let error = encode_json_bounded(&large, limit).expect_err("oversized payload");
         assert!(error.to_string().contains("exceeds limit"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod strict_tests {
+    use super::*;
+
+    fn hello_request() -> ExternalHelloRequest {
+        ExternalHelloRequest {
+            op: "hello".into(),
+            time_ns: 0,
+            protocol_version: 1,
+            boundary_id: "ext0".into(),
+            adapter: "test_double".into(),
+            capabilities: vec!["sync".into()],
+            windows: Vec::new(),
+            irqs: Vec::new(),
+            epoch: 0,
+            event_results: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn duplicate_json_keys_are_rejected_at_every_depth() {
+        let request = br#"{"op":"sync","op":"quiesce","time_ns":0}"#;
+        let error = parse_request(request).expect_err("duplicate request key");
+        assert!(error.to_string().contains("duplicate key"), "{error}");
+
+        let response = br#"{"status":"ok","status":"internal_error"}"#;
+        let error = parse_status_response(response).expect_err("duplicate response key");
+        assert!(error.to_string().contains("duplicate key"), "{error}");
+
+        let nested = br#"{"op":"hello","time_ns":0,"protocol_version":1,"boundary_id":"ext0","adapter":"test_double","capabilities":[],"windows":[{"id":0,"id":1,"side":"a","base":0,"size":0,"target_base":0}],"irqs":[],"epoch":0}"#;
+        let error = parse_request(nested).expect_err("duplicate nested key");
+        assert!(error.to_string().contains("duplicate key"), "{error}");
+
+        let nested_response = br#"{"status":"ok","events":[{"kind":"irq","id":1,"time_ns":0,"seq":0,"irq_id":"irq0","action":"pulse","action":"raise"}]}"#;
+        let error = parse_status_response(nested_response).expect_err("duplicate event key");
+        assert!(error.to_string().contains("duplicate key"), "{error}");
+    }
+
+    #[test]
+    fn protocol_string_and_array_limits_are_enforced() {
+        let long_detail = "d".repeat(MAX_DETAIL_BYTES + 1);
+        let request = ExternalSyncRequest {
+            op: "sync".into(),
+            time_ns: 0,
+            event_results: vec![EventResult {
+                event_id: 1,
+                status: ResponseStatus::Ok,
+                detail: Some(long_detail.clone()),
+                data: None,
+                old: None,
+            }],
+        };
+        let error = parse_request(&encode_json(&request).expect("encode"))
+            .expect_err("oversized event detail");
+        assert!(
+            error.to_string().contains("event_results.detail"),
+            "{error}"
+        );
+
+        let response = serde_json::json!({"status": "protocol_error", "detail": long_detail});
+        let error = parse_status_response(&encode_json(&response).expect("encode"))
+            .expect_err("oversized response detail");
+        assert!(error.to_string().contains("response.detail"), "{error}");
+
+        let hello_response = serde_json::json!({
+            "status": "ok",
+            "protocol_version": 1,
+            "adapter_name": "a".repeat(MAX_ADAPTER_NAME_BYTES + 1),
+            "adapter_version": "1.0",
+        });
+        let error = parse_hello_response(&encode_json(&hello_response).expect("encode"))
+            .expect_err("oversized adapter_name");
+        assert!(
+            error.to_string().contains("hello response.adapter_name"),
+            "{error}"
+        );
+
+        let irq_event = serde_json::json!({
+            "status": "ok",
+            "events": [{
+                "kind": "irq",
+                "id": 1,
+                "time_ns": 0,
+                "seq": 0,
+                "irq_id": "i".repeat(MAX_IRQ_ID_BYTES + 1),
+                "action": "pulse",
+            }],
+        });
+        let error = parse_status_response(&encode_json(&irq_event).expect("encode"))
+            .expect_err("oversized irq_id");
+        assert!(error.to_string().contains("irq event.irq_id"), "{error}");
+
+        let mut hello = hello_request();
+        hello.capabilities = vec!["sync".into(); MAX_HELLO_CAPABILITIES + 1];
+        let error = parse_request(&encode_json(&hello).expect("encode"))
+            .expect_err("too many capabilities");
+        assert!(error.to_string().contains("hello.capabilities"), "{error}");
+
+        let mut hello = hello_request();
+        hello.windows = (0..=MAX_HELLO_WINDOWS as u32)
+            .map(|id| WindowDesc {
+                id,
+                side: WindowSide::A,
+                base: 0,
+                size: 0,
+                target_base: 0,
+            })
+            .collect();
+        let error =
+            parse_request(&encode_json(&hello).expect("encode")).expect_err("too many windows");
+        assert!(error.to_string().contains("hello.windows"), "{error}");
+
+        let mut hello = hello_request();
+        hello.irqs = (0..=MAX_HELLO_IRQS)
+            .map(|index| ExternalIrqDesc {
+                id: format!("irq{index}"),
+                line: 0,
+                kind: IrqKind::Level,
+            })
+            .collect();
+        let error =
+            parse_request(&encode_json(&hello).expect("encode")).expect_err("too many irqs");
+        assert!(error.to_string().contains("hello.irqs"), "{error}");
+
+        let mut hello = hello_request();
+        hello.irqs = vec![ExternalIrqDesc {
+            id: "i".repeat(MAX_IRQ_ID_BYTES + 1),
+            line: 0,
+            kind: IrqKind::Level,
+        }];
+        let error = parse_request(&encode_json(&hello).expect("encode"))
+            .expect_err("oversized hello irq id");
+        assert!(error.to_string().contains("hello.irqs[0].id"), "{error}");
     }
 }

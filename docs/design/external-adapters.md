@@ -217,8 +217,15 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
 - 上限常量（超出 → `ProtocolError`，不得截断/扩容）：
   `MAX_FRAME_PAYLOAD = 1 MiB`、`EXTERNAL_MAX_MEM_BYTES = 256 KiB`、
   `MAX_EXTERNAL_WRITE_BYTES = 64 MiB`、
-  `MAX_EVENTS_PER_RESPONSE = 1024`、`MAX_EVENT_RESULTS = 1024`；
+  `MAX_EVENTS_PER_RESPONSE = 1024`、`MAX_EVENT_RESULTS = 1024`、
+  `MAX_EVENT_RESULTS_BYTES = 384 KiB`（单请求 `event_results` 累计序列化
+  字节预算，超限按协议错误处理）、`MAX_DETAIL_BYTES = 4 KiB`、
+  `MAX_ADAPTER_NAME_BYTES = 256`、`MAX_IRQ_ID_BYTES = 256`、
+  `MAX_HELLO_CAPABILITIES = 64`、`MAX_HELLO_WINDOWS = 256`、
+  `MAX_HELLO_IRQS = 256`；
   `windows`/`irqs` 数量由 manifest 声明，握手时以声明表为权威。
+- JSON 解析 MUST 拒绝对象重复键；请求编码前 MUST 先按帧长上限做尺寸检查，
+  不得先分配超限 payload。
 - `request_id`、事件 `id`、`seq`、`write_id` 单调递增且不可回绕复用；
   `events[].time_ns` 在同一连接内非递减且 ≤ 请求 `time_ns`；违规 →
   `ProtocolError` 并终止连接（§10）。
@@ -414,7 +421,8 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
 ## 13. Manifest 与校验变更汇总
 
 - `ExternalDomainDesc` 新增：`command: Option<Vec<String>>`、
-  `timeout_ms: Option<u64>`（默认 5000）、`irqs: Vec<ExternalIrqDesc>`
+  `timeout_ms: Option<u64>`（默认 5000，允许 `1..=60000`）、
+  `irqs: Vec<ExternalIrqDesc>`
   `{ id, line, sink, kind }`；保留 `adapter`、`endpoint`、
   `protocol_version`、`windows`。
 - `[[boundaries.sides]]`（`kind = "external_domain"`）：side A 允许
@@ -426,6 +434,7 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
     endpoint；`stdio` 必须有非空 `command`；`inproc` 仅 `test_double`；
     `test_double` 禁止 `command`；`unix:<path>` 路径非空；`command` argv 非空；
   - `protocol_version` 仅支持 `1`（其它值含 0 报错）；
+  - `timeout_ms` 必须非零且不超过 `60000`；
   - 非 `test_double` 必须有至少一个 window 或 irq；windows 零长/溢出/同侧
     重叠/非 4 KiB 对齐拒绝；irqs `id` 非空唯一、`line` 与 `sink` 合法、
     `kind ∈ {level, edge}`；

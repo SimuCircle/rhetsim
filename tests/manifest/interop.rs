@@ -536,6 +536,21 @@ fn validates_ext1_external_protocol_and_transport_rules() {
         validation_errors(&zero_timeout)
     );
 
+    let excessive_timeout = qemu_window_external("timeout_ms = 60001\n");
+    assert!(
+        validation_errors(&excessive_timeout)
+            .iter()
+            .any(|e| e.contains("timeout_ms must be <= 60000")),
+        "{:?}",
+        validation_errors(&excessive_timeout)
+    );
+    let max_timeout = qemu_window_external("timeout_ms = 60000\n");
+    assert!(
+        validation_errors(&max_timeout).is_empty(),
+        "{:?}",
+        validation_errors(&max_timeout)
+    );
+
     let no_data_plane = format!(
         "{BASE_WITH_BUS}[boundaries.external]\nadapter = \"qemu\"\nendpoint = \"unix:/tmp/ext.sock\"\n"
     );
