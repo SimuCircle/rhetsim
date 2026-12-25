@@ -50,11 +50,11 @@ impl Validator {
                 .push(format!("domain '{label}': shared_devices.domain is empty"));
             return;
         }
-        if plan.execution == ExecutionBinding::Passive {
+        if matches!(plan.domain.execution, ExecutionBinding::Passive) {
             report.errors.push(format!(
                 "domain '{label}' is Passive and cannot share devices"
             ));
-        } else if !matches!(plan.execution, ExecutionBinding::Local(_)) {
+        } else if !matches!(plan.domain.execution, ExecutionBinding::Local(_)) {
             report.errors.push(format!(
                 "shared-device domain '{label}' requires execution = {{ local = \"...\" }}"
             ));

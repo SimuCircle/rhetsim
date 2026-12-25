@@ -182,6 +182,12 @@ impl BoundarySet {
         let mut irq_domains: BTreeMap<String, Arc<IrqDomainState>> = BTreeMap::new();
         let mut pending_irq_routes: Vec<PendingIrqRoute> = Vec::new();
         for desc in &expanded.boundaries {
+            if desc.kind == BoundaryKind::ExternalDomain && !desc.owner.is_platform() {
+                return Err(RhetError::InvalidConfig(format!(
+                    "boundary '{}' is an external_domain and requires owner = 'platform'",
+                    desc.id
+                )));
+            }
             match desc.kind {
                 BoundaryKind::TranslationDomain => {
                     let state = Arc::new(TranslationState::new());

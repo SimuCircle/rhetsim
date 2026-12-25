@@ -95,6 +95,13 @@ pub(super) fn check_boundaries(
                     boundary.id
                 ));
             }
+        } else if boundary.kind == BoundaryKind::ExternalDomain {
+            if !boundary.owner.is_platform() {
+                report.errors.push(format!(
+                    "boundary '{}' is an external_domain and requires owner = 'platform'; composite-owned external domains are not supported",
+                    boundary.id
+                ));
+            }
         } else if !boundary.owner.is_platform()
             && !(boundary.owner.is_composite() && boundary.owner_unit.is_some())
         {

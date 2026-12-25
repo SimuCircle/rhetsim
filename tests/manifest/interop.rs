@@ -168,6 +168,18 @@ fn rejects_missing_or_invalid_external_blocks() {
     let errors = validation_errors(&test_double);
     assert!(errors.is_empty(), "{errors:?}");
 
+    let composite_owner = BASE.replace(
+        "owner = \"platform\"",
+        "owner = \"composite\"\nowner_unit = \"soc0\"",
+    ) + "[boundaries.external]\nadapter = \"test_double\"\n";
+    let errors = validation_errors(&composite_owner);
+    assert!(
+        errors.iter().any(|e| {
+            e.contains("requires owner = 'platform'") && e.contains("composite-owned")
+        }),
+        "{errors:?}"
+    );
+
     let windows = format!(
         "{BASE}[boundaries.external]\nadapter = \"test_double\"\n[[boundaries.external.windows]]\nside = \"a\"\nbase = 0x1000\nsize = 0x1000\ntarget_base = 0\n[[boundaries.external.windows]]\nside = \"a\"\nbase = 0x1800\nsize = 0x1000\ntarget_base = 0\n"
     );

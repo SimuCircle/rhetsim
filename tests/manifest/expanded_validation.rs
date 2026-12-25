@@ -590,6 +590,36 @@ fn shared_devices_require_local_execution_and_ancestor_provider() {
 }
 
 #[test]
+fn shared_devices_reject_inherited_local_execution() {
+    let mut root_domain = domain(
+        "root",
+        None,
+        ExecutionBinding::Local(ExecutionScopeKind::Deterministic),
+        Vec::new(),
+    );
+    root_domain.buses.push(rhetsim_manifest::BusDesc::Mem {
+        id: "sys-bus".to_string(),
+        overlap: false,
+        initiators: Vec::new(),
+        targets: Vec::new(),
+    });
+    let mut child = domain(
+        "child",
+        Some("root"),
+        ExecutionBinding::Inherit,
+        vec![unit("cpu0", "rhetsim-cpu-riscv")],
+    );
+    child.shared_devices = Some(SharedDevicesDesc {
+        domain: "root".to_string(),
+    });
+    let errors = errors(&expanded(vec![root_domain, child]));
+    assert!(
+        errors.contains("shared-device domain 'child' requires execution = { local = \"...\" }"),
+        "{errors}"
+    );
+}
+
+#[test]
 fn shared_device_provider_requires_memory_bus() {
     let child = {
         let mut child = domain(
