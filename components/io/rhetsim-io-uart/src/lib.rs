@@ -88,6 +88,12 @@ const IIR_LSR: u8 = 0x06;
 // LSR error bits (not modeled, but kept for the interrupt condition)
 const LSR_ERR_MASK: u8 = 0x1E;
 
+/// Maximum bytes buffered in each direction (host TX output and RX input).
+///
+/// Bytes beyond the cap are dropped with a trace diagnostic instead of
+/// growing host memory without bound when the peer never drains the queue.
+pub const UART_QUEUE_CAPACITY: usize = 64 * 1024;
+
 pub struct Uart {
     id: UnitId,
     output: Mutex<Vec<u8>>,
@@ -188,14 +194,19 @@ impl Uart {
     }
 
     pub fn push_input(&self, data: &[u8]) {
-        let queued = {
+        let (queued, dropped) = {
             let mut fifo = self.input.lock_or_recover();
-            fifo.extend(data);
-            fifo.len()
+            let room = UART_QUEUE_CAPACITY.saturating_sub(fifo.len());
+            let accepted = data.len().min(room);
+            fifo.extend(&data[..accepted]);
+            (fifo.len(), data.len() - accepted)
         };
         self.trace_event(
             "mmio",
-            format!("rx push bytes={} queued={queued}", data.len()),
+            format!(
+                "rx push bytes={} queued={queued} dropped={dropped}",
+                data.len()
+            ),
         );
         self.update_irq();
     }
@@ -503,7 +514,19 @@ impl MemTarget for Uart {
                     let _ = std::io::stdout().write_all(&[v]);
                     let _ = std::io::stdout().flush();
                 } else {
-                    self.output.lock_or_recover().push(v);
+                    let mut output = self.output.lock_or_recover();
+                    if output.len() < UART_QUEUE_CAPACITY {
+                        output.push(v);
+                    } else {
+                        drop(output);
+                        self.trace_event(
+                            "mmio",
+                            format!(
+                                "tx drop byte=0x{v:02X} queue full at {} bytes",
+                                UART_QUEUE_CAPACITY
+                            ),
+                        );
+                    }
                 }
                 // The model transmits immediately, so THR is empty again and
                 // the THRE interrupt condition is re-armed.

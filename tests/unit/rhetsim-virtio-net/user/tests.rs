@@ -413,3 +413,18 @@ fn dropping_backends_rejoins_slirp_workers() {
         drop(backend);
     }
 }
+
+#[test]
+fn slirp_backend_accepts_a_simulation_clock() {
+    let clock = rhetsim_kit::Clock::manual();
+    let mut backend = UserBackend::with_clock(Arc::new(NullKicker), clock.clone()).unwrap();
+    backend.transmit(&arp_request(GUEST_MAC, GUEST_IP, GATEWAY_IP));
+    let reply = wait_for(&mut backend, |frame| {
+        frame.len() >= 42 && frame[12] == 0x08 && frame[13] == 0x06
+    });
+    assert_eq!(&reply[0..6], &GUEST_MAC);
+    // Advancing simulation time wakes the slirp worker without host time.
+    clock.advance_by(1_000_000_000);
+    clock.advance_to(2_000_000_000).unwrap();
+    drop(backend);
+}

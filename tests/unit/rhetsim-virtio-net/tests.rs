@@ -345,10 +345,10 @@ fn rx_buffer_too_small_keeps_frame_for_a_later_larger_buffer() {
     let tx = [descriptor(0x1000, packet.len() as u32, false)];
     assert_eq!(net.handle(1, &tx, &mem).unwrap(), Some(0));
 
-    // Too small for header + frame: leave the chain available and keep the
-    // frame queued in the device instead of dropping it.
+    // Too small for header + frame: complete the chain with used_len = 0 so
+    // the available ring advances, while keeping the frame queued.
     let small = [descriptor(0x2000, 4, true)];
-    assert_eq!(net.handle(0, &small, &mem).unwrap(), None);
+    assert_eq!(net.handle(0, &small, &mem).unwrap(), Some(0));
     assert_eq!(net.stats().frames_rx, 0);
 
     let large = [descriptor(0x2200, 2048, true)];
@@ -360,6 +360,71 @@ fn rx_buffer_too_small_keeps_frame_for_a_later_larger_buffer() {
         .read_guest(0x2200, VIRTIO_NET_HDR_LEN + frame.len())
         .unwrap();
     assert_eq!(&received[VIRTIO_NET_HDR_LEN..], frame);
+    assert_eq!(net.stats().frames_rx, 1);
+    assert_eq!(net.stats().bytes_rx, frame.len() as u64);
+}
+
+#[test]
+fn small_rx_chain_advances_ring_and_later_large_chain_delivers() {
+    use rhetsim_virtio::virtqueue::{process_available, VirtQueueRings};
+
+    let mem = TestMem::new(0x8000);
+    let frame = b"RING_RX_FRAME";
+    let mut packet = vec![0u8; VIRTIO_NET_HDR_LEN];
+    packet.extend_from_slice(frame);
+    mem.write_guest(0x1000, &packet).unwrap();
+
+    let mut net = VirtioNet::with_kind(
+        [0x52, 0x54, 0, 0x12, 0x34, 0x56],
+        NetBackendKind::Loopback,
+        null_kicker(),
+    )
+    .unwrap();
+    let tx = [descriptor(0x1000, packet.len() as u32, false)];
+    assert_eq!(net.handle(1, &tx, &mem).unwrap(), Some(0));
+
+    let desc_table = 0x2000u64;
+    let avail = 0x2400u64;
+    let used = 0x2500u64;
+    let write_desc = |slot: u64, addr: u64, len: u32| {
+        let mut bytes = [0u8; 16];
+        bytes[0..8].copy_from_slice(&addr.to_le_bytes());
+        bytes[8..12].copy_from_slice(&len.to_le_bytes());
+        bytes[12..14].copy_from_slice(&VIRTQ_DESC_F_WRITE.to_le_bytes());
+        mem.write_guest(desc_table + slot * 16, &bytes).unwrap();
+    };
+    // Head 0 is too small; head 1 is large enough for the pending frame.
+    write_desc(0, 0x3000, 4);
+    write_desc(1, 0x3200, 2048);
+    mem.write_guest(avail + 2, &2u16.to_le_bytes()).unwrap();
+    mem.write_guest(avail + 4, &0u16.to_le_bytes()).unwrap();
+    mem.write_guest(avail + 6, &1u16.to_le_bytes()).unwrap();
+
+    let rings = VirtQueueRings {
+        queue_index: 0,
+        size: 8,
+        desc: desc_table,
+        avail,
+        used,
+    };
+    let (last_avail, processed) = process_available(&mut net, &mem, rings, 0);
+    assert_eq!(last_avail, 2);
+    assert!(processed);
+    let used_idx = u16::from_le_bytes(mem.read_guest(used + 2, 2).unwrap().try_into().unwrap());
+    assert_eq!(used_idx, 2, "both chains completed");
+    let first = mem.read_guest(used + 4, 8).unwrap();
+    assert_eq!(u32::from_le_bytes(first[0..4].try_into().unwrap()), 0);
+    assert_eq!(u32::from_le_bytes(first[4..8].try_into().unwrap()), 0);
+    let second = mem.read_guest(used + 12, 8).unwrap();
+    assert_eq!(u32::from_le_bytes(second[0..4].try_into().unwrap()), 1);
+    assert_eq!(
+        u32::from_le_bytes(second[4..8].try_into().unwrap()),
+        (VIRTIO_NET_HDR_LEN + frame.len()) as u32
+    );
+    let received = mem
+        .read_guest(0x3200 + VIRTIO_NET_HDR_LEN as u64, frame.len())
+        .unwrap();
+    assert_eq!(&received, frame);
     assert_eq!(net.stats().frames_rx, 1);
     assert_eq!(net.stats().bytes_rx, frame.len() as u64);
 }

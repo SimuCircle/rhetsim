@@ -22,6 +22,7 @@ pub mod system_desc;
 use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::Clock;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 pub use rhetsim_virtio_api::NetBackendKind;
 use rhetsim_virtio_api::{
@@ -72,16 +73,29 @@ pub trait NetBackendBuild {
     fn build(self, kicker: Arc<dyn RxKicker>) -> RhetResult<Box<dyn NetBackend>>;
 }
 
+/// Build the backend, binding slirp user networking to `clock`.
+pub fn build_net_backend_with_clock(
+    kind: NetBackendKind,
+    kicker: Arc<dyn RxKicker>,
+    clock: Clock,
+) -> RhetResult<Box<dyn NetBackend>> {
+    match kind {
+        NetBackendKind::Null => Ok(Box::new(NullBackend)),
+        NetBackendKind::Loopback => Ok(Box::new(LoopbackBackend::default())),
+        NetBackendKind::SocketConnect(address) => {
+            Ok(Box::new(SocketBackend::connect(&address, kicker)?))
+        }
+        NetBackendKind::SocketListen(address) => {
+            Ok(Box::new(SocketBackend::listen(&address, kicker)?))
+        }
+        NetBackendKind::Tap(name) => Ok(Box::new(TapBackend::new(name.as_deref(), kicker)?)),
+        NetBackendKind::User => Ok(Box::new(UserBackend::with_clock(kicker, clock)?)),
+    }
+}
+
 impl NetBackendBuild for NetBackendKind {
     fn build(self, kicker: Arc<dyn RxKicker>) -> RhetResult<Box<dyn NetBackend>> {
-        match self {
-            Self::Null => Ok(Box::new(NullBackend)),
-            Self::Loopback => Ok(Box::new(LoopbackBackend::default())),
-            Self::SocketConnect(address) => Ok(Box::new(SocketBackend::connect(&address, kicker)?)),
-            Self::SocketListen(address) => Ok(Box::new(SocketBackend::listen(&address, kicker)?)),
-            Self::Tap(name) => Ok(Box::new(TapBackend::new(name.as_deref(), kicker)?)),
-            Self::User => Ok(Box::new(UserBackend::new(kicker)?)),
-        }
+        build_net_backend_with_clock(self, kicker, Clock::manual())
     }
 }
 
@@ -487,9 +501,19 @@ impl VirtioNet {
         kind: NetBackendKind,
         kicker: Arc<dyn RxKicker>,
     ) -> RhetResult<Self> {
+        Self::with_kind_and_clock(mac, kind, kicker, Clock::manual())
+    }
+
+    /// Create a backend whose slirp user networking uses `clock`.
+    pub fn with_kind_and_clock(
+        mac: [u8; 6],
+        kind: NetBackendKind,
+        kicker: Arc<dyn RxKicker>,
+        clock: Clock,
+    ) -> RhetResult<Self> {
         Ok(Self {
             mac,
-            backend: kind.build(kicker)?,
+            backend: build_net_backend_with_clock(kind, kicker, clock)?,
             stats: BackendStats::default(),
             pending_rx: None,
         })
@@ -574,10 +598,11 @@ impl VirtioNet {
             });
         let total = VIRTIO_NET_HDR_LEN.saturating_add(frame.len());
         if capacity < total {
-            // Keep the frame queued in the device; deliver it once the guest
-            // posts an RX buffer large enough.
+            // Keep the frame queued in the device and complete this chain
+            // with used_len = 0 so the available ring advances; a later chain
+            // with enough capacity delivers the pending frame.
             self.pending_rx = Some(frame);
-            return Ok(None);
+            return Ok(Some(0));
         }
         let mut packet = vec![0u8; VIRTIO_NET_HDR_LEN];
         packet.extend_from_slice(&frame);
@@ -637,9 +662,11 @@ impl VirtioBackend for VirtioNet {
             0 => {
                 let written = self.receive_packet(chain, mem)?;
                 if let Some(written) = written {
-                    self.stats.frames_rx += 1;
-                    self.stats.bytes_rx +=
-                        u64::from(written.saturating_sub(VIRTIO_NET_HDR_LEN as u32));
+                    if written > 0 {
+                        self.stats.frames_rx += 1;
+                        self.stats.bytes_rx +=
+                            u64::from(written.saturating_sub(VIRTIO_NET_HDR_LEN as u32));
+                    }
                 }
                 Ok(written)
             }
@@ -737,7 +764,7 @@ pub fn virtio_net_class() -> Result<ComponentClass, ComponentError> {
                 Some(text) => parse_mac(text).map_err(RhetError::InvalidConfig)?,
                 None => [0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
             };
-            let net = VirtioNet::with_kind(mac, kind, Arc::new(NullKicker))?;
+            let net = VirtioNet::with_kind_and_clock(mac, kind, Arc::new(NullKicker), ctx.clock())?;
             rhetsim_virtio_api::mmio_unit(
                 ctx.id.as_str(),
                 "rhetsim-io-virtio-net",
@@ -814,6 +841,7 @@ pub fn virtio_net_pci_class() -> Result<ComponentClass, ComponentError> {
                 None => [0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
             };
             let backend = config.backend.clone();
+            let clock = ctx.clock();
             rhetsim_virtio_api::pci_unit_lazy(
                 ctx.id.as_str(),
                 "rhetsim-io-virtio-net-pci",
@@ -822,8 +850,12 @@ pub fn virtio_net_pci_class() -> Result<ComponentClass, ComponentError> {
                     let kind = NetBackendKind::parse(&backend).ok_or_else(|| {
                         RhetError::InvalidConfig(format!("unknown virtio-net backend '{backend}'"))
                     })?;
-                    Ok(Box::new(VirtioNet::with_kind(mac, kind, kicker)?)
-                        as Box<dyn VirtioBackend>)
+                    Ok(Box::new(VirtioNet::with_kind_and_clock(
+                        mac,
+                        kind,
+                        kicker,
+                        clock.clone(),
+                    )?) as Box<dyn VirtioBackend>)
                 }),
                 rhetsim_virtio_api::VirtioPciBindings {
                     iommu: config.iommu,

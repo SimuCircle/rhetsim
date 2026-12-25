@@ -159,3 +159,56 @@ fn uart_wake_hook_fires_on_irq_change() {
     assert!(count.load(Ordering::Relaxed) > before);
     uart.set_wake_hook(None);
 }
+
+struct RecordingTrace {
+    events: std::sync::Mutex<Vec<rhetsim_kit::TraceEvent>>,
+}
+
+impl rhetsim_kit::TraceSink for RecordingTrace {
+    fn emit(&self, event: rhetsim_kit::TraceEvent) {
+        self.events.lock().unwrap().push(event);
+    }
+}
+
+#[test]
+fn uart_input_and_output_queues_are_bounded() {
+    let uart = Uart::new("uart0");
+    let sink = Arc::new(RecordingTrace {
+        events: std::sync::Mutex::new(Vec::new()),
+    });
+    uart.set_trace(rhetsim_kit::Trace::with_sink(
+        "rhetsim-io-uart",
+        sink.clone(),
+    ));
+
+    let mut input = vec![0x41u8; UART_QUEUE_CAPACITY];
+    input.extend_from_slice(&[0x42; 4]);
+    uart.push_input(&input);
+    let mut read = 0usize;
+    let mut saw_extra = false;
+    while uart.has_input() {
+        let byte = uart.read(RBR, MemAccessSize::U8).unwrap();
+        if byte == 0x42 {
+            saw_extra = true;
+        }
+        read += 1;
+    }
+    assert_eq!(read, UART_QUEUE_CAPACITY);
+    assert!(!saw_extra, "bytes beyond the queue cap must be dropped");
+
+    for _ in 0..=UART_QUEUE_CAPACITY {
+        uart.write(THR, MemAccessSize::U8, b'x' as u64).unwrap();
+    }
+    assert_eq!(uart.take_output().len(), UART_QUEUE_CAPACITY);
+    let events = sink.events.lock().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.message.contains("rx push") && event.message.contains("dropped=4")),
+        "missing RX drop diagnostic: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| event.message.contains("tx drop")),
+        "missing TX drop diagnostic: {events:?}"
+    );
+}

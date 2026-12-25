@@ -6,14 +6,25 @@
 //! shared clock into every component build context.
 
 use rhetsim_core::error::{RhetError, RhetResult};
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::ClockDomain;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+type ClockWaker = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct Subscribers {
+    next_id: u64,
+    wakers: BTreeMap<u64, ClockWaker>,
+}
 
 /// Deterministic virtual clock.
 #[derive(Clone, Default)]
 pub struct Clock {
     now_ns: Arc<AtomicU64>,
+    subscribers: Arc<Mutex<Subscribers>>,
 }
 
 impl Clock {
@@ -27,14 +38,48 @@ impl Clock {
         self.now_ns.load(Ordering::SeqCst)
     }
 
+    /// Register a callback invoked after the clock is advanced or set.
+    ///
+    /// Returns a subscription token for [`Clock::unsubscribe`]. Callbacks
+    /// run without holding the subscriber lock; they must be quick and
+    /// non-blocking (for example waking a worker pipe).
+    pub fn subscribe(&self, waker: impl Fn() + Send + Sync + 'static) -> u64 {
+        let mut subscribers = self.subscribers.lock_or_recover();
+        let id = subscribers.next_id;
+        subscribers.next_id += 1;
+        subscribers.wakers.insert(id, Arc::new(waker));
+        id
+    }
+
+    /// Remove a previously registered clock callback.
+    pub fn unsubscribe(&self, id: u64) {
+        self.subscribers.lock_or_recover().wakers.remove(&id);
+    }
+
+    fn notify(&self) {
+        let wakers: Vec<ClockWaker> = self
+            .subscribers
+            .lock_or_recover()
+            .wakers
+            .values()
+            .cloned()
+            .collect();
+        for waker in wakers {
+            waker();
+        }
+    }
+
     /// Advance by `delta_ns`, returning the new time.
     pub fn advance_by(&self, delta_ns: u64) -> u64 {
-        self.now_ns.fetch_add(delta_ns, Ordering::SeqCst) + delta_ns
+        let now = self.now_ns.fetch_add(delta_ns, Ordering::SeqCst) + delta_ns;
+        self.notify();
+        now
     }
 
     /// Set the current time (used when attaching or resuming a scheduler).
     pub fn set_now_ns(&self, now_ns: u64) {
         self.now_ns.store(now_ns, Ordering::SeqCst);
+        self.notify();
     }
 
     /// Advance to an absolute time; moving backwards is an error.
@@ -50,7 +95,10 @@ impl Clock {
                 .now_ns
                 .compare_exchange(current, now_ns, Ordering::SeqCst, Ordering::SeqCst)
             {
-                Ok(_) => return Ok(now_ns),
+                Ok(_) => {
+                    self.notify();
+                    return Ok(now_ns);
+                }
                 Err(observed) => current = observed,
             }
         }

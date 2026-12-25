@@ -23,3 +23,20 @@ fn domain_clock_scales_relative_to_scope() {
     assert_eq!(zero.ratio(), (1, 1));
     assert_eq!(zero.local_ns(42), 42);
 }
+
+#[test]
+fn clock_subscriptions_fire_on_every_advance_and_can_unsubscribe() {
+    let clock = rhetsim_kit::Clock::manual();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let counter = std::sync::Arc::clone(&calls);
+    let token = clock.subscribe(move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    clock.advance_by(10);
+    clock.advance_to(20).unwrap();
+    clock.set_now_ns(5);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    clock.unsubscribe(token);
+    clock.advance_by(10);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+}

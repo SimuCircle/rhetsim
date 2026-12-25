@@ -16,16 +16,16 @@ use super::{NetBackend, RxKicker};
 use libslirp_sys as slirp;
 use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::Clock;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::io::ErrorKind;
 use std::net::Ipv4Addr;
-use std::os::unix::io::RawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
 
 use super::MAX_RX_QUEUE;
 
@@ -40,18 +40,40 @@ pub const VHOST: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
 const VDHCP_START: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
 const VNAMESERVER: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 3);
 
+/// Owned write end of the libslirp worker wake pipe.
+struct WakeWrite {
+    fd: OwnedFd,
+}
+
+impl WakeWrite {
+    fn wake(&self) {
+        wake(self.fd.as_raw_fd());
+    }
+}
+
 /// User-mode (SLIRP) packet backend.
 pub struct UserBackend {
     frames: SyncSender<Vec<u8>>,
     rx: Arc<Mutex<VecDeque<Vec<u8>>>>,
     running: Arc<AtomicBool>,
-    wake: RawFd,
+    wake: Arc<WakeWrite>,
+    clock: Clock,
+    wake_subscription: u64,
     worker: Option<JoinHandle<()>>,
 }
 
 impl UserBackend {
-    /// Create a backend and start its libslirp worker thread.
+    /// Create a backend with a private manual clock (tests/legacy callers).
     pub fn new(kicker: Arc<dyn RxKicker>) -> RhetResult<Self> {
+        Self::with_clock(kicker, Clock::manual())
+    }
+
+    /// Create a backend driven by the platform simulation clock.
+    ///
+    /// libslirp's `clock_get_ns` and timer expiry use `clock`; advancing the
+    /// clock wakes the worker through a pipe so deterministic timers fire on
+    /// simulation time instead of host wall time.
+    pub fn with_clock(kicker: Arc<dyn RxKicker>, clock: Clock) -> RhetResult<Self> {
         let mut pipe = [0 as RawFd; 2];
         // SAFETY: `pipe` points at two writable descriptors.
         if unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
@@ -60,13 +82,18 @@ impl UserBackend {
                 std::io::Error::last_os_error()
             )));
         }
-        let (wake_read, wake_write) = (pipe[0], pipe[1]);
+        // SAFETY: pipe2 returned two fresh descriptors owned by us.
+        let wake_read = unsafe { OwnedFd::from_raw_fd(pipe[0]) };
+        // SAFETY: same as above for the write end.
+        let wake_write = Arc::new(WakeWrite {
+            fd: unsafe { OwnedFd::from_raw_fd(pipe[1]) },
+        });
         let rx = Arc::new(Mutex::new(VecDeque::new()));
         let callbacks = Box::new(Callbacks {
             rx: Arc::clone(&rx),
             kicker,
             timers: Mutex::new(Vec::new()),
-            clock: Instant::now(),
+            clock: clock.clone(),
         });
         let callback_table = Box::new(callback_table());
         let config = config();
@@ -80,15 +107,21 @@ impl UserBackend {
             )
         });
         if slirp.0.is_null() {
-            // SAFETY: both descriptors were created above and are not used.
-            unsafe {
-                libc::close(wake_read);
-                libc::close(wake_write);
-            }
             return Err(RhetError::Internal("libslirp: slirp_new failed".into()));
         }
         let (frames, incoming) = mpsc::sync_channel(MAX_USER_TX_QUEUE);
         let running = Arc::new(AtomicBool::new(true));
+        let wake_subscription = {
+            let wake = Arc::downgrade(&wake_write);
+            let running = Arc::clone(&running);
+            clock.subscribe(move || {
+                if running.load(Ordering::Relaxed) {
+                    if let Some(wake) = wake.upgrade() {
+                        wake.wake();
+                    }
+                }
+            })
+        };
         let worker = {
             let running = Arc::clone(&running);
             thread::spawn(move || {
@@ -107,6 +140,8 @@ impl UserBackend {
             rx,
             running,
             wake: wake_write,
+            clock,
+            wake_subscription,
             worker: Some(worker),
         })
     }
@@ -120,7 +155,7 @@ impl NetBackend for UserBackend {
         // Bounded queue: when the slirp worker falls behind, drop the frame
         // like a congested NIC instead of growing host memory without bound.
         if self.frames.try_send(frame.to_vec()).is_ok() {
-            wake(self.wake);
+            self.wake.wake();
         }
     }
 
@@ -132,7 +167,8 @@ impl NetBackend for UserBackend {
 impl Drop for UserBackend {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
-        wake(self.wake);
+        self.clock.unsubscribe(self.wake_subscription);
+        self.wake.wake();
         if let Some(worker) = self.worker.take() {
             if let Err(payload) = worker.join() {
                 let message = if let Some(message) = payload.downcast_ref::<&str>() {
@@ -145,8 +181,6 @@ impl Drop for UserBackend {
                 eprintln!("virtio-net: slirp worker panicked: {message}");
             }
         }
-        // SAFETY: the worker no longer uses the write end.
-        unsafe { libc::close(self.wake) };
         {
             let mut rx = self.rx.lock_or_recover();
             rx.clear();
@@ -166,7 +200,7 @@ struct Callbacks {
     rx: Arc<Mutex<VecDeque<Vec<u8>>>>,
     kicker: Arc<dyn RxKicker>,
     timers: Mutex<Vec<usize>>,
-    clock: Instant,
+    clock: Clock,
 }
 
 struct Timer {
@@ -228,7 +262,7 @@ struct WorkerGuard {
     slirp: SlirpHandle,
     _callback_table: Box<slirp::SlirpCb>,
     callbacks: Box<Callbacks>,
-    wake_read: RawFd,
+    _wake_read: OwnedFd,
 }
 
 impl Drop for WorkerGuard {
@@ -242,8 +276,6 @@ impl Drop for WorkerGuard {
             // SAFETY: every address came from `Box::into_raw` in `timer_new`.
             unsafe { drop(Box::from_raw(address as *mut Timer)) };
         }
-        // SAFETY: the worker owns the read end and closes it exactly once.
-        unsafe { libc::close(self.wake_read) };
     }
 }
 
@@ -254,14 +286,15 @@ fn worker_loop(
     callback_table: Box<slirp::SlirpCb>,
     callbacks: Box<Callbacks>,
     incoming: Receiver<Vec<u8>>,
-    wake_read: RawFd,
+    wake_read: OwnedFd,
     running: Arc<AtomicBool>,
 ) {
+    let wake_read_fd = wake_read.as_raw_fd();
     let guard = WorkerGuard {
         slirp,
         _callback_table: callback_table,
         callbacks,
-        wake_read,
+        _wake_read: wake_read,
     };
     let slirp = guard.slirp.0;
     let mut polls = PollState { fds: Vec::new() };
@@ -286,11 +319,11 @@ fn worker_loop(
         };
         let wake_index = polls.fds.len();
         polls.fds.push(libc::pollfd {
-            fd: guard.wake_read,
+            fd: wake_read_fd,
             events: libc::POLLIN,
             revents: 0,
         });
-        let timeout = poll_timeout(timeout, &guard.callbacks);
+        let timeout = poll_timeout(timeout);
         // SAFETY: `polls.fds` is a valid array for the duration of the call.
         let count = unsafe {
             libc::poll(
@@ -314,7 +347,7 @@ fn worker_loop(
             )
         };
         if polls.fds[wake_index].revents != 0 {
-            drain_wake(guard.wake_read);
+            drain_wake(wake_read_fd);
         }
         fire_timers(&guard.callbacks);
     }
@@ -404,35 +437,27 @@ fn to_slirp_events(revents: libc::c_short) -> c_int {
     events
 }
 
-fn poll_timeout(timeout: u32, callbacks: &Callbacks) -> c_int {
-    let mut millis = if timeout == u32::MAX {
+/// Host poll timeout derived from libslirp's requested timeout.
+///
+/// libslirp computes its timeout from the simulation clock; simulation timers
+/// are instead driven by the clock subscription wake pipe, so the host poll
+/// only needs a bounded periodic fallback.
+const MAX_HOST_POLL_MS: u32 = 1000;
+
+fn poll_timeout(timeout: u32) -> c_int {
+    if timeout == u32::MAX {
         -1
     } else {
-        timeout.min(i32::MAX as u32) as c_int
-    };
-    if let Some(expire) = earliest_timer(callbacks) {
-        let now = callbacks.clock.elapsed().as_millis() as i64;
-        let delta = expire.saturating_sub(now).max(0).min(i32::MAX as i64) as c_int;
-        millis = if millis < 0 { delta } else { millis.min(delta) };
+        timeout.min(MAX_HOST_POLL_MS) as c_int
     }
-    millis
 }
 
-fn earliest_timer(callbacks: &Callbacks) -> Option<i64> {
-    let timers = callbacks.timers.lock_or_recover();
-    timers
-        .iter()
-        .filter_map(|&address| {
-            // SAFETY: every address in the list is a live `Timer`.
-            let timer = unsafe { &*(address as *const Timer) };
-            let expire = timer.expire_ms.load(Ordering::Relaxed);
-            (expire != i64::MAX).then_some(expire)
-        })
-        .min()
+fn simulation_now_ms(clock: &Clock) -> i64 {
+    (clock.now_ns() / 1_000_000).min(i64::MAX as u64) as i64
 }
 
 fn fire_timers(callbacks: &Callbacks) {
-    let now = callbacks.clock.elapsed().as_millis() as i64;
+    let now = simulation_now_ms(&callbacks.clock);
     let expired: Vec<(slirp::SlirpTimerCb, *mut c_void)> = {
         let timers = callbacks.timers.lock_or_recover();
         timers
@@ -491,7 +516,7 @@ unsafe extern "C" fn clock_get_ns(opaque: *mut c_void) -> i64 {
     }
     // SAFETY: the opaque pointer is the `Callbacks` passed to `slirp_new`.
     let callbacks = unsafe { &*(opaque as *const Callbacks) };
-    callbacks.clock.elapsed().as_nanos() as i64
+    callbacks.clock.now_ns().min(i64::MAX as u64) as i64
 }
 
 unsafe extern "C" fn timer_new(

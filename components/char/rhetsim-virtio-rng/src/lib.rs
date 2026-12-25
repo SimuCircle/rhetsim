@@ -198,7 +198,7 @@ impl Unit for VirtioRngPciUnit {
                 Some(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
                     lookup,
                     format!("{}.dma", self.id),
-                    rhetsim_kit::security::SecurityWorld::Normal,
+                    ctx.world,
                 ))
             } else {
                 None
@@ -253,7 +253,7 @@ impl Unit for VirtioRngPciUnit {
                 let port = rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
                     lookup,
                     format!("{}.dma", self.id),
-                    rhetsim_kit::security::SecurityWorld::Normal,
+                    ctx.world,
                 );
                 dma_port = Some(port.clone());
                 Arc::new(port)

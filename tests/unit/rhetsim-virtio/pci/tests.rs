@@ -1008,3 +1008,62 @@ fn slot_detach_clears_asserted_intx_before_dropping_sender() {
         .expect("second slot detach");
     assert_eq!(&*sink.events.lock_or_recover(), &[(32, true), (32, false)]);
 }
+
+#[test]
+fn msix_table_pba_padding_and_capability_reserved_bits_are_ignored() {
+    let (mut dev, msi) = msix_device();
+    write_msix_entry(&mut dev, 3, 0xFEE0_0000, 0x33, 0);
+
+    // Reads/writes in the padding after the four implemented table entries
+    // read zero and never create or modify a vector.
+    let mut padding = [0xFFu8; 16];
+    assert!(dev.mmio_read(MSIX_TABLE_OFFSET + 4 * 16, &mut padding));
+    assert!(
+        padding.iter().all(|&byte| byte == 0),
+        "table padding must read zero: {padding:?}"
+    );
+    assert!(dev.mmio_write(MSIX_TABLE_OFFSET + 4 * 16, &[0xAA; 16]));
+    dev.signal_vector(4);
+    assert!(msi.sends.lock().unwrap().is_empty());
+
+    // A spanning access that starts in the last implemented entry and ends in
+    // padding updates only the implemented entry bytes.
+    let mut span = [0u8; 20];
+    span[0..8].copy_from_slice(&0xFEE0_1000u64.to_le_bytes());
+    span[8..12].copy_from_slice(&0x44u32.to_le_bytes());
+    span[12..16].copy_from_slice(&0u32.to_le_bytes());
+    span[16..20].copy_from_slice(&[0xEE; 4]);
+    assert!(dev.mmio_write(MSIX_TABLE_OFFSET + 3 * 16, &span));
+    let mut entry = [0u8; 16];
+    assert!(dev.mmio_read(MSIX_TABLE_OFFSET + 3 * 16, &mut entry));
+    assert_eq!(&entry[0..8], &0xFEE0_1000u64.to_le_bytes());
+    assert_eq!(&entry[8..12], &0x44u32.to_le_bytes());
+    assert_eq!(&entry[12..16], &0u32.to_le_bytes());
+    let mut tail = [0xFFu8; 4];
+    assert!(dev.mmio_read(MSIX_TABLE_OFFSET + 4 * 16, &mut tail));
+    assert_eq!(tail, [0; 4]);
+
+    // PBA padding beyond the single pending u64 reads zero; writes are
+    // ignored (PBA is read-only).
+    let mut pba_pad = [0xFFu8; 8];
+    assert!(dev.mmio_read(MSIX_PBA_OFFSET + 8, &mut pba_pad));
+    assert_eq!(pba_pad, [0; 8]);
+    assert!(dev.mmio_write(MSIX_PBA_OFFSET + 8, &[0xFF; 8]));
+    let mut pba = [0u8; 8];
+    assert!(dev.mmio_read(MSIX_PBA_OFFSET, &mut pba));
+    assert_eq!(pba, [0; 8]);
+
+    // Capability header bytes and reserved Message Control bits stay
+    // read-only; only enable/function-mask bits are writable.
+    dev.config_write(0x40, 2, 0xffff);
+    assert_eq!(dev.config_read(0x40, 2), 0x5011);
+    dev.config_write(0x42, 2, 0xffff);
+    assert_eq!(dev.config_read(0x42, 2) & 0x03ff, 3, "table size");
+    assert_eq!(dev.config_read(0x42, 2) & 0xc000, 0xc000);
+    dev.config_write(0x42, 2, 0x0000);
+    assert_eq!(
+        dev.config_read(0x42, 2) & 0x03ff,
+        3,
+        "table size after disable"
+    );
+}
