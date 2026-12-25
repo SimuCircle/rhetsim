@@ -3,7 +3,6 @@
 use crate::cpu::metrics::ARM_CPU_METRICS;
 use crate::cpu::snapshot::{load_arm_snapshot_data, save_arm_snapshot_data, ARM_SNAPSHOT_VERSION};
 use crate::cpu::state::ArmCpu;
-use crate::engine::mttcg::ArmMttcgHart;
 use crate::isa::arch::ArchState;
 use crate::isa::sysreg::SysRegFile;
 use rhetsim_kit::backend::execution::ExecutionBackend;
@@ -178,9 +177,6 @@ unit_capabilities! {
         },
         snapshot: |this| {
             Some(this)
-        },
-        mttcg_hart: |this, hart, platform| {
-            Some(Box::new(ArmMttcgHart::new(*this, hart, platform)))
         },
         metrics_source: |this| {
             Some(this)

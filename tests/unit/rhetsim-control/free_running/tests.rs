@@ -806,3 +806,18 @@ fn stale_boundary_sync_snapshot_is_a_noop_without_protocol_error() {
     poller.sync_to(120).expect("advance 120");
     assert_eq!(*handle.calls.lock().expect("calls"), vec![100, 120]);
 }
+
+#[test]
+fn arm_cpu_does_not_support_mttcg_scope() {
+    let platform = free_running_platform(1, Vec::new(), Vec::new(), None);
+    let cpu = rhetsim_cpu_arm::ArmCpu::with_bus(
+        "arm0",
+        Arc::new(rhetsim_core::bus::mem_bus::MemBus::new("empty-arm-bus")),
+        0,
+    );
+    let error = build_free_running_scope(spec(platform, 0), vec![Box::new(cpu) as Box<dyn Unit>])
+        .err()
+        .expect("ARM must not expose MTTCG hart capability");
+    assert!(error.contains("does not support MTTCG"), "{error}");
+    assert!(error.contains("arm0"), "{error}");
+}

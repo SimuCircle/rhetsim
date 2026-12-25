@@ -20,29 +20,6 @@ impl ArmCpu {
             .unwrap_or(self.arch.insn_count)
     }
 
-    /// Earliest armed Generic Timer deadline within `horizon`, if any.
-    pub(crate) fn next_timer_deadline(&self, horizon: u64) -> u64 {
-        let now = self.current_timer_counter();
-        let end = now.saturating_add(horizon);
-        let mut deadline = u64::MAX;
-        for (ctl, cval) in [
-            (
-                self.arch.sysregs.cntp_ctl_el0,
-                self.arch.sysregs.cntp_cval_el0,
-            ),
-            (
-                self.arch.sysregs.cntv_ctl_el0,
-                self.arch.sysregs.cntv_cval_el0,
-            ),
-        ] {
-            if ctl & CNTP_CTL_ENABLE != 0 && ctl & CNTP_CTL_IMASK == 0 && cval > now && cval <= end
-            {
-                deadline = deadline.min(cval);
-            }
-        }
-        deadline
-    }
-
     /// Sync the physical/virtual timer comparator conditions to the GIC PPI
     /// lines through the generic interrupt-controller contract.
     pub(crate) fn sync_timer_irqs(&mut self) {
