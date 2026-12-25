@@ -1200,8 +1200,39 @@ fn external_status_error_mapping() {
             ResponseStatus::Ok => false,
         };
         assert!(mapped, "status {status:?} mapped to {error:?}");
-        assert_eq!(boundary.state(), BoundaryState::Armed);
+        if status == ResponseStatus::ProtocolError {
+            let metrics = boundary.metrics_snapshot();
+            assert!(metrics
+                .iter()
+                .any(|(name, value)| name == "faults" && *value == 1));
+            assert!(matches!(boundary.sync(1), Err(RhetError::ProtocolError(_))));
+        } else {
+            assert_eq!(boundary.state(), BoundaryState::Armed);
+        }
     }
+}
+
+#[test]
+fn external_backward_sync_time_faults_closed() {
+    let (config, observer) = TestDoubleConfig::new().with_observer();
+    let build = build_external(Vec::new(), Vec::new(), config, Vec::new(), None);
+    let mut boundary = build.boundary;
+    boundary.arm().expect("arm");
+    boundary.sync(10).expect("forward sync");
+    let error = boundary.sync(5).expect_err("backwards sync must fault");
+    assert!(matches!(error, RhetError::ProtocolError(_)), "{error}");
+    let metrics = boundary.metrics_snapshot();
+    assert!(metrics
+        .iter()
+        .any(|(name, value)| name == "faults" && *value == 1));
+    assert!(metrics
+        .iter()
+        .any(|(name, value)| name == "protocol_errors" && *value == 1));
+    let error = boundary.sync(20).expect_err("fault must stay closed");
+    assert!(matches!(error, RhetError::ProtocolError(_)), "{error}");
+    let obs = observer.lock().unwrap();
+    let syncs = obs.requests.iter().filter(|(op, _)| op == "sync").count();
+    assert_eq!(syncs, 1, "faulted boundary must not send more syncs");
 }
 
 #[test]

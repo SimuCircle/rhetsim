@@ -1284,7 +1284,7 @@ impl ExternalInner {
     }
 
     fn status_error(
-        &self,
+        &mut self,
         status: ResponseStatus,
         detail: Option<String>,
         offset: u64,
@@ -1296,7 +1296,7 @@ impl ExternalInner {
                 .map(str::to_string)
                 .unwrap_or_else(|| fallback.to_string())
         };
-        match status {
+        let error = match status {
             ResponseStatus::Ok => RhetError::Internal("external ok status mapped to error".into()),
             ResponseStatus::Unmapped => RhetError::AddressNotMapped(offset),
             ResponseStatus::PermissionDenied => {
@@ -1313,6 +1313,11 @@ impl ExternalInner {
             ResponseStatus::InternalError => {
                 RhetError::Internal(detail_or("external adapter internal error"))
             }
+        };
+        if status == ResponseStatus::ProtocolError {
+            self.record_fault(error)
+        } else {
+            error
         }
     }
 
@@ -1591,7 +1596,7 @@ impl ExternalInner {
                 "boundary '{}' sync time {time_ns} went backwards from {}",
                 self.id, self.time_ns
             ));
-            return Err(error);
+            return Err(self.record_fault(error));
         }
         let results = self.take_event_results();
         let call = self
