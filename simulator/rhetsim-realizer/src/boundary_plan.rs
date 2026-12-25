@@ -727,12 +727,21 @@ impl BoundarySet {
     /// Domains that were reserved for an adapter (or not realized yet, such
     /// as the root in the child-domain boot path) leave the port unbound and
     /// not-ready; a warning records the reason.
-    pub(crate) fn bind_dma_buses(&self, domains: &[DomainRuntime]) -> Vec<String> {
+    pub(crate) fn bind_dma_buses(
+        &self,
+        domains: &[DomainRuntime],
+        initiator_id: &dyn Fn(&str) -> Option<u32>,
+    ) -> Vec<String> {
         let mut warnings = Vec::new();
         for target in &self.dma_targets {
             let Some(port) = self.dma_ports.get(&target.port) else {
                 continue;
             };
+            if let Some(unit) = port.requester().unit.as_ref() {
+                if let Some(id) = initiator_id(unit.as_str()) {
+                    port.set_visibility_initiator(id);
+                }
+            }
             let Some(runtime) = domains.iter().find(|runtime| runtime.path == target.domain) else {
                 warnings.push(format!(
                     "DMA port '{}': target domain '{}' was not realized; port stays not-ready",

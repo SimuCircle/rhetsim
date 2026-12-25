@@ -48,6 +48,7 @@ fn realize(cpu: &mut ArmCpu, hart: u32) {
         shared_providers: &[],
         shared_timers: &[],
         hart_id: Some(hart),
+        initiator_id: 0,
         world: Default::default(),
     };
     cpu.realize(&mut ctx).expect("realize AArch64 CPU");

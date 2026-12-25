@@ -312,7 +312,7 @@ impl Realizer {
             let domain = self.realize_domain(plan, boot, &ctx, &mut out, &domains)?;
             domains.push(domain);
         }
-        warnings.extend(boundary_set.bind_dma_buses(&domains));
+        warnings.extend(boundary_set.bind_dma_buses(&domains, &|id| shared_plan.initiator_id(id)));
         let domain_run_gates = composite_domain_run_gates(&expanded, &plans, &domains);
         boundary_set.arm()?;
         let dma_ports = boundary_set.dma_registry();
@@ -496,7 +496,7 @@ impl Realizer {
             boundary_set: &mut boundary_set,
         };
         let domains = self.realize_plans(&realized, None, &ctx, &mut out)?;
-        warnings.extend(boundary_set.bind_dma_buses(&domains));
+        warnings.extend(boundary_set.bind_dma_buses(&domains, &|id| shared_plan.initiator_id(id)));
 
         let mut boot_domains = Vec::new();
         for plan in plans.iter().filter(|plan| booted.contains(&plan.path)) {

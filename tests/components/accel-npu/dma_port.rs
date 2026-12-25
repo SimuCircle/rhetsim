@@ -67,6 +67,7 @@ fn npu_with_port(port: Arc<DmaPort>) -> Npu {
     let mut ctx = RealizeCtx {
         mem_bus: None,
         hart_id: None,
+        initiator_id: 0,
         dma_ports: Some(lookup),
         translation_domains: None,
         irq_domains: None,
@@ -163,6 +164,7 @@ fn declared_dma_port_without_boundary_fails_realize() {
     let mut ctx = RealizeCtx {
         mem_bus: Some(bus()),
         hart_id: None,
+        initiator_id: 0,
         dma_ports: None,
         translation_domains: None,
         irq_domains: None,

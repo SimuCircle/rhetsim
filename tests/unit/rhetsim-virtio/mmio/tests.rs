@@ -474,6 +474,7 @@ fn self_dma_to_mmio_window_fails_closed_without_deadlock() {
     let mut ctx = RealizeCtx {
         mem_bus: Some(Arc::clone(&bus)),
         hart_id: None,
+        initiator_id: 0,
         dma_ports: None,
         translation_domains: None,
         irq_domains: None,

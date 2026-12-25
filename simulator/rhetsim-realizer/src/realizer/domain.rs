@@ -79,7 +79,7 @@ impl Realizer {
             boundary_set: &mut boundary_set,
         };
         let domains = self.realize_plans(&plans, root_boot, &ctx, &mut out)?;
-        warnings.extend(boundary_set.bind_dma_buses(&domains));
+        warnings.extend(boundary_set.bind_dma_buses(&domains, &|id| shared_plan.initiator_id(id)));
         let domain_run_gates = composite_domain_run_gates(&expanded, &plans, &domains);
         boundary_set.arm()?;
         let dma_ports = boundary_set.dma_registry();
@@ -424,7 +424,26 @@ impl Realizer {
                             } else {
                                 MemAttrs::rw().without_dma()
                             };
-                            bus.map(Arc::clone(&target), target_desc.base, attrs, None)
+                            let visible_to = match &target_desc.visible_to {
+                                Some(names) => {
+                                    let ids = names
+                                        .iter()
+                                        .map(|name| {
+                                            shared_plan.initiator_id(name).ok_or_else(|| {
+                                                rhetsim_core::error::RhetError::InvalidConfig(
+                                                    format!(
+                                                        "mem bus '{id}': target '{}' visible_to references unknown unit '{name}'",
+                                                        target_desc.unit
+                                                    ),
+                                                )
+                                            })
+                                        })
+                                        .collect::<rhetsim_core::error::RhetResult<Vec<u32>>>()?;
+                                    Some(ids)
+                                }
+                                None => None,
+                            };
+                            bus.map(Arc::clone(&target), target_desc.base, attrs, visible_to)
                                 .map_err(|error| {
                                     rhetsim_core::error::RhetError::InvalidConfig(format!(
                                         "mem bus '{id}': map '{}' at 0x{:x}: {error}",
@@ -597,6 +616,10 @@ impl Realizer {
                 }
                 let mut ctx = RealizeCtx {
                     hart_id: hart_ids.get(id.as_str()).copied(),
+                    initiator_id: shared_plan
+                        .initiator_id(id.as_str())
+                        .or_else(|| hart_ids.get(id.as_str()).copied())
+                        .unwrap_or(0),
                     mem_bus,
                     dma_ports: Some(boundary_set.dma_registry()),
                     translation_domains: Some(boundary_set.translation_registry()),

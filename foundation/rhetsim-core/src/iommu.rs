@@ -323,6 +323,20 @@ impl Iommu {
         }
     }
 
+    /// End of the first mapping that covers `iova` and permits `access`.
+    ///
+    /// Callers use this to split a transfer so each chunk stays within one
+    /// IOMMU mapping.
+    pub fn mapping_end(&self, device: DeviceId, iova: u64, access: IommuAccess) -> Option<u64> {
+        let domain = self.device_domain(device)?;
+        let state = self.state.lock_or_recover();
+        let mappings = state.domains.get(&domain)?;
+        mappings.iter().find_map(|mapping| {
+            (iova >= mapping.iova_start && iova < mapping.iova_end && access.allowed(mapping.perms))
+                .then_some(mapping.iova_end)
+        })
+    }
+
     /// Program an interrupt remap entry for `(device, index)`.
     pub fn program_irq(&self, device: DeviceId, index: u32, desc: MsiDesc) -> RhetResult<()> {
         self.irq.program(device, index, desc)
@@ -580,6 +594,11 @@ impl TranslationState {
         access: IommuAccess,
     ) -> RhetResult<u64> {
         self.iommu.translate_domain(domain, iova, len, access)
+    }
+
+    /// End of the first permitted mapping covering `iova` for `stream`.
+    pub fn mapping_end(&self, stream: u32, iova: u64, access: IommuAccess) -> Option<u64> {
+        self.iommu.mapping_end(DeviceId(stream), iova, access)
     }
 
     /// Invalidate one stream (FLR scope).

@@ -604,6 +604,7 @@ impl Platform {
 pub(crate) struct SharedPlan {
     providers: HashMap<DomainPath, DomainPath>,
     hart_bases: HashMap<DomainPath, u32>,
+    initiator_ids: HashMap<String, u32>,
 }
 
 impl SharedPlan {
@@ -665,14 +666,49 @@ impl SharedPlan {
                 .count() as u32;
             next.insert(group, base.saturating_add(executable));
         }
+        // Assign deterministic initiator ids: executable units keep their
+        // guest hart ids, non-executable units use a disjoint high-id range.
+        let mut initiator_ids = HashMap::new();
+        let mut per_domain_exec: HashMap<DomainPath, u32> = HashMap::new();
+        let mut next_device_id: u32 = 0x8000_0000;
+        for plan in plans {
+            let base = hart_bases.get(&plan.path).copied().unwrap_or(0);
+            for unit in &plan.domain.units {
+                let qualified = plan.path.qualify(&unit.id).to_string();
+                let executable = catalog
+                    .get(&unit.kind)
+                    .is_some_and(|class| class.caps.contains(UnitCaps::EXECUTABLE));
+                let id = if executable {
+                    let ordinal = per_domain_exec.entry(plan.path.clone()).or_insert(0);
+                    let id = base.saturating_add(*ordinal);
+                    *ordinal = ordinal.saturating_add(1);
+                    id
+                } else {
+                    let id = next_device_id;
+                    next_device_id = next_device_id.checked_add(1).ok_or_else(|| {
+                        rhetsim_core::error::RhetError::InvalidConfig(
+                            "unit initiator id space exhausted".to_string(),
+                        )
+                    })?;
+                    id
+                };
+                initiator_ids.insert(qualified, id);
+            }
+        }
         Ok(Self {
             providers,
             hart_bases,
+            initiator_ids,
         })
     }
 
     pub(crate) fn provider(&self, path: &DomainPath) -> Option<&DomainPath> {
         self.providers.get(path)
+    }
+
+    /// Deterministic bus initiator id for a qualified unit id.
+    pub(crate) fn initiator_id(&self, qualified: &str) -> Option<u32> {
+        self.initiator_ids.get(qualified).copied()
     }
 
     pub(crate) fn hart_base(&self, path: &DomainPath) -> u32 {

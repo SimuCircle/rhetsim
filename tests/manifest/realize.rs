@@ -863,3 +863,82 @@ connections = []
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn mem_target_visible_to_is_mapped_to_unit_initiator_ids() {
+    let manifest = load_from_str(
+        r#"
+name = "visible-to-test"
+
+[[units]]
+id = "dram0"
+kind = "mem"
+[units.config]
+size = 4096
+base = 0x80000000
+
+[[units]]
+id = "dram1"
+kind = "mem"
+[units.config]
+size = 4096
+base = 0x80001000
+
+[[units]]
+id = "cpu0"
+kind = "cpu"
+
+[[units]]
+id = "dev0"
+kind = "mem"
+[units.config]
+size = 4096
+base = 0x80002000
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = ["cpu0"]
+
+[[buses.targets]]
+unit = "dram0"
+base = 0x80000000
+visible_to = ["cpu0"]
+
+[[buses.targets]]
+unit = "dram1"
+base = 0x80001000
+visible_to = ["dev0"]
+"#,
+    )
+    .expect("parse manifest");
+    let platform = Realizer::with_catalog(Arc::new(catalog()))
+        .realize(&manifest)
+        .expect("realize");
+    let bus = platform.buses().mem_buses.get("sys-bus").expect("sys-bus");
+    assert!(bus
+        .read(0x8000_0000, MemAccessSize::U32, 0, SecurityWorld::Root)
+        .is_ok());
+    assert!(bus
+        .read(0x8000_0000, MemAccessSize::U32, 1, SecurityWorld::Root)
+        .is_err());
+
+    // Non-executable units receive a disjoint high initiator id.
+    let mappings = bus.dump_mappings(None);
+    let dev_mapping = mappings
+        .iter()
+        .find(|mapping| mapping.base == 0x8000_1000)
+        .expect("dev0 target mapping");
+    let dev_id = dev_mapping
+        .visible_to
+        .as_ref()
+        .and_then(|ids| ids.first().copied())
+        .expect("visible_to recorded");
+    assert!(dev_id >= 0x8000_0000, "device id {dev_id:#x}");
+    assert!(bus
+        .read(0x8000_1000, MemAccessSize::U32, dev_id, SecurityWorld::Root)
+        .is_ok());
+    assert!(bus
+        .read(0x8000_1000, MemAccessSize::U32, 1, SecurityWorld::Root)
+        .is_err());
+}

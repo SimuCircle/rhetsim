@@ -518,3 +518,90 @@ fn chunk_validation_failure_has_no_partial_write() {
         (0, 0, 1, 0)
     );
 }
+
+#[test]
+fn translation_chunks_split_at_mapping_boundaries() {
+    let translation = Arc::new(TranslationState::new());
+    translation.attach(7, DomainId(7)).expect("attach stream");
+    let mut bus = MemBus::new("dma-page-map");
+    bus.map(Arc::new(Ram::new(0x4000)), 0x1000, MemAttrs::rw(), None)
+        .expect("map ram");
+    translation
+        .map(7, 0x8000, 0x9000, 0x1000, IommuPerms::rw())
+        .expect("map page 1");
+    translation
+        .map(7, 0x9000, 0xA000, 0x2000, IommuPerms::rw())
+        .expect("map page 2");
+    let port = DmaPort::new("dev0.dma0", requester(7), Some(Arc::clone(&translation)));
+    port.attach_target(Arc::new(bus));
+
+    // 6 KiB starting at IOVA 0x8000 crosses the 4 KiB IOMMU mapping boundary
+    // and must split into two mapped chunks instead of failing a 1 MiB chunk.
+    let payload: Vec<u8> = (0..0x1800).map(|index| (index % 251) as u8).collect();
+    let completion = port.write(
+        &DmaRequest::new(0x8000, payload.len() as u64, DmaDirection::Write),
+        &payload,
+    );
+    assert_eq!(completion.status, DmaStatus::Ok);
+    assert_eq!(completion.bytes, payload.len() as u64);
+    let (completion, read) = port.read(&DmaRequest::new(
+        0x8000,
+        payload.len() as u64,
+        DmaDirection::Read,
+    ));
+    assert_eq!(completion.status, DmaStatus::Ok);
+    assert_eq!(read, payload);
+
+    // Dropping the second page mapping must fail pre-validation without
+    // partially writing the first mapped page.
+    translation.unmap(7, 0x9000, 0xA000);
+    let replacement = vec![0xAAu8; 0x1800];
+    let completion = port.write(
+        &DmaRequest::new(0x8000, replacement.len() as u64, DmaDirection::Write),
+        &replacement,
+    );
+    assert_eq!(completion.status, DmaStatus::TranslationFault);
+    let (completion, _) = port.read(&DmaRequest::new(0x8000, 0x1800, DmaDirection::Read));
+    assert_ne!(completion.status, DmaStatus::Ok, "second page is unmapped");
+    // The still-mapped first page must be unchanged by the failed write.
+    let (completion, first_page) = port.read(&DmaRequest::new(0x8000, 0x1000, DmaDirection::Read));
+    assert_eq!(
+        completion.status,
+        DmaStatus::Ok,
+        "first page remains mapped"
+    );
+    assert_eq!(&first_page[..], &payload[..0x1000]);
+}
+
+#[test]
+fn target_visible_to_uses_visibility_initiator_not_stream() {
+    let (port, translation) = translating_port(7);
+    translation
+        .map(7, 0x8000, 0x9000, 0x1000, IommuPerms::rw())
+        .expect("map");
+    let mut bus = MemBus::new("dma-visible-to");
+    bus.map(
+        Arc::new(Ram::new(0x100)),
+        0x1000,
+        MemAttrs::rw(),
+        Some(vec![42]),
+    )
+    .expect("map ram");
+    port.attach_target(Arc::new(bus));
+
+    // Default visibility initiator is the requester stream (7), which the
+    // mapping hides; translation still uses stream 7.
+    let request = DmaRequest::new(0x8000, 4, DmaDirection::Write);
+    assert_eq!(
+        port.write(&request, &[1, 2, 3, 4]).status,
+        DmaStatus::TargetFault
+    );
+
+    port.set_visibility_initiator(42);
+    assert_eq!(port.visibility_initiator(), 42);
+    assert_eq!(port.stream(), 7);
+    assert_eq!(port.write(&request, &[1, 2, 3, 4]).status, DmaStatus::Ok);
+    let (completion, data) = port.read(&DmaRequest::new(0x8000, 4, DmaDirection::Read));
+    assert_eq!(completion.status, DmaStatus::Ok);
+    assert_eq!(data, vec![1, 2, 3, 4]);
+}

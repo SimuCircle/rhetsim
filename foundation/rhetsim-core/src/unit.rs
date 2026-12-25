@@ -97,6 +97,9 @@ pub struct RealizeCtx<'a> {
     /// Executable-unit index inside the domain (0-based); machine cores use
     /// it as the guest hart id. `None` for non-executable units.
     pub hart_id: Option<u32>,
+    /// Deterministic per-unit bus initiator id (harts use their guest hart
+    /// index; device units receive distinct ids). Used for `visible_to`.
+    pub initiator_id: u32,
     /// Security world of the unit, derived from the domain's boundary
     /// declaration (defaults to Normal). CPU units additionally derive the
     /// effective world from their runtime privilege state.
@@ -113,6 +116,7 @@ impl<'a> RealizeCtx<'a> {
             irq_domains: self.irq_domains.clone(),
             irq_router: self.irq_router,
             hart_id: self.hart_id,
+            initiator_id: self.initiator_id,
             registry: self.registry,
             shared_providers: self.shared_providers,
             shared_timers: self.shared_timers,

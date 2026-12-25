@@ -45,6 +45,9 @@ pub struct DmaPort {
     /// Effective requester stream/endpoint id; host adapters may rebind it
     /// once a runtime PCI BDF determines the VIOT endpoint id.
     stream: AtomicU32,
+    /// Bus initiator id used for target `visible_to` checks. Defaults to the
+    /// requester stream and is replaced by the realizer's per-unit id.
+    visibility_initiator: AtomicU32,
     translation: Option<Arc<TranslationState>>,
     target: RwLock<Option<Arc<DmaTarget>>>,
     enabled: AtomicBool,
@@ -63,11 +66,13 @@ impl DmaPort {
         requester: DmaRequester,
         translation: Option<Arc<TranslationState>>,
     ) -> Self {
-        let stream = AtomicU32::new(requester.stream);
+        let initial_stream = requester.stream;
+        let stream = AtomicU32::new(initial_stream);
         Self {
             id: id.into(),
             requester,
             stream,
+            visibility_initiator: AtomicU32::new(initial_stream),
             translation,
             target: RwLock::new(None),
             enabled: AtomicBool::new(true),
@@ -103,6 +108,17 @@ impl DmaPort {
     /// Rebind the requester stream/endpoint id.
     pub fn set_stream(&self, stream: u32) {
         self.stream.store(stream, Ordering::Release);
+    }
+
+    /// Bus initiator id used for target `visible_to` filtering.
+    pub fn visibility_initiator(&self) -> u32 {
+        self.visibility_initiator.load(Ordering::Acquire)
+    }
+
+    /// Set the bus initiator id used for target `visible_to` filtering.
+    pub fn set_visibility_initiator(&self, initiator: u32) {
+        self.visibility_initiator
+            .store(initiator, Ordering::Release);
     }
 
     /// Bind the target domain's memory bus.
@@ -179,14 +195,14 @@ impl DmaPort {
             Ok(chunks) => chunks,
             Err(status) => return (self.fault_status(request, status, 0), Vec::new()),
         };
-        let stream = self.stream();
+        let initiator = self.visibility_initiator();
         let world = request.world;
         for chunk in &chunks {
             if let Err(status) = self.check_security(&target, chunk.pa, world) {
                 return (self.fault_status(request, status, first_pa), Vec::new());
             }
             if let Err(error) =
-                target.validate(chunk.pa, chunk.len, stream, world, MemAccessKind::Read)
+                target.validate(chunk.pa, chunk.len, initiator, world, MemAccessKind::Read)
             {
                 return (
                     self.fault_status(request, bus_status(&error), first_pa),
@@ -198,10 +214,10 @@ impl DmaPort {
         let result = match &self.qos {
             Some(qos) => qos
                 .submit_with(request.len, priority, || {
-                    self.read_chunks(&target, &chunks, stream, world)
+                    self.read_chunks(&target, &chunks, initiator, world)
                 })
                 .map(|(_, data)| data),
-            None => self.read_chunks(&target, &chunks, stream, world),
+            None => self.read_chunks(&target, &chunks, initiator, world),
         };
         match result {
             Ok(data) => {
@@ -232,14 +248,14 @@ impl DmaPort {
             Ok(chunks) => chunks,
             Err(status) => return self.fault_status(request, status, 0),
         };
-        let stream = self.stream();
+        let initiator = self.visibility_initiator();
         let world = request.world;
         for chunk in &chunks {
             if let Err(status) = self.check_security(&target, chunk.pa, world) {
                 return self.fault_status(request, status, first_pa);
             }
             if let Err(error) =
-                target.validate(chunk.pa, chunk.len, stream, world, MemAccessKind::Write)
+                target.validate(chunk.pa, chunk.len, initiator, world, MemAccessKind::Write)
             {
                 return self.fault_status(request, bus_status(&error), first_pa);
             }
@@ -248,10 +264,10 @@ impl DmaPort {
         let result = match &self.qos {
             Some(qos) => qos
                 .submit_with(request.len, priority, || {
-                    self.write_chunks(&target, &chunks, data, stream, world)
+                    self.write_chunks(&target, &chunks, data, initiator, world)
                 })
                 .map(|(_, ())| ()),
-            None => self.write_chunks(&target, &chunks, data, stream, world),
+            None => self.write_chunks(&target, &chunks, data, initiator, world),
         };
         match result {
             Ok(()) => {
@@ -342,7 +358,7 @@ impl DmaPort {
         let mut chunks = Vec::with_capacity(len.div_ceil(DMA_CHUNK_BYTES));
         let mut offset = 0usize;
         while offset < len {
-            let chunk_len = (len - offset).min(DMA_CHUNK_BYTES);
+            let mut chunk_len = (len - offset).min(DMA_CHUNK_BYTES);
             let iova = request.iova.checked_add(offset as u64).ok_or_else(|| {
                 if self.translation.is_some() {
                     DmaStatus::TranslationFault
@@ -350,6 +366,20 @@ impl DmaPort {
                     DmaStatus::TargetFault
                 }
             })?;
+            if let Some(translation) = &self.translation {
+                // Keep each chunk inside one IOMMU mapping; the 4 KiB page
+                // mapping common in guests would otherwise fail a 1 MiB chunk
+                // with TranslationFault even though every page is mapped.
+                if let Some(mapping_end) = translation.mapping_end(self.stream(), iova, access) {
+                    let available = mapping_end
+                        .checked_sub(iova)
+                        .ok_or(DmaStatus::TranslationFault)?;
+                    if available == 0 {
+                        return Err(DmaStatus::TranslationFault);
+                    }
+                    chunk_len = chunk_len.min(usize::try_from(available).unwrap_or(usize::MAX));
+                }
+            }
             let pa = self.translate_range(iova, chunk_len as u64, access)?;
             chunks.push(DmaChunk { pa, len: chunk_len });
             offset += chunk_len;
@@ -381,10 +411,12 @@ impl DmaPort {
         world: SecurityWorld,
     ) -> Result<(), DmaStatus> {
         match target {
-            DmaTarget::MemBus(bus) => match bus.check_security(pa, self.stream(), world) {
-                Ok(()) => Ok(()),
-                Err(error) => Err(bus_status(&error)),
-            },
+            DmaTarget::MemBus(bus) => {
+                match bus.check_security(pa, self.visibility_initiator(), world) {
+                    Ok(()) => Ok(()),
+                    Err(error) => Err(bus_status(&error)),
+                }
+            }
             DmaTarget::HostMemory(_) => Ok(()),
         }
     }

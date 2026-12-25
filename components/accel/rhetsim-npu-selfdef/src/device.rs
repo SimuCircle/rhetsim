@@ -390,7 +390,7 @@ impl Unit for Npu {
                     })?;
                     Some(NpuDma::Port(client))
                 }
-                None => DmaClient::from_ctx(ctx, 0).map(NpuDma::Local),
+                None => DmaClient::from_ctx(ctx, ctx.initiator_id).map(NpuDma::Local),
             };
             *self.dma.write_or_recover() = transport;
         }

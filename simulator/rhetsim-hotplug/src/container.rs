@@ -115,6 +115,7 @@ impl HotplugContainer for UnitContainer {
         let mut ctx = RealizeCtx {
             mem_bus: env.slot_buses.get(&spec.id).cloned(),
             hart_id: None,
+            initiator_id: 0,
             dma_ports: None,
             translation_domains: None,
             irq_domains: None,

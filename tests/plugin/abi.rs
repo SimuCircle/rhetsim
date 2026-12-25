@@ -2093,6 +2093,7 @@ fn instantiate_dma_unit(
         shared_providers: &[],
         shared_timers: &[],
         hart_id: None,
+        initiator_id: 0,
         world,
     };
     unit.realize(&mut realize_ctx).expect("realize DMA unit");
