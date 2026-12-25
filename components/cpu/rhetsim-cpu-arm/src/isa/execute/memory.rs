@@ -359,12 +359,15 @@ impl ArchState {
                 if size < 8 {
                     val &= (1u64 << (size * 8)) - 1;
                 }
+                mem.barrier(self, BarrierKind::Dmb);
                 self.write_gpr(rt, val);
                 self.pc += 4;
             }
             Instruction::Stlr { size, rt, rn } => {
                 let addr = self.read_gpr_or_sp(rn);
-                if !self.try_store(mem, addr, size as usize, self.read_gpr(rt)) {
+                let value = self.read_gpr(rt);
+                mem.barrier(self, BarrierKind::Dmb);
+                if !self.try_store(mem, addr, size as usize, value) {
                     return true;
                 }
                 self.pc += 4;

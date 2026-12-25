@@ -251,8 +251,8 @@ pub(super) fn emit_memory(
         }
         Instruction::Atomic {
             size,
-            acquire: _,
-            release: _,
+            acquire,
+            release,
             rs,
             op,
             rn,
@@ -260,7 +260,8 @@ pub(super) fn emit_memory(
         } => {
             let addr = load_gpr_or_sp(builder, ctx.state_ptr, rn);
             let operand = load_gpr(builder, ctx.state_ptr, rs);
-            let packed = u64::from(size) | ((op as u64) << 8);
+            let flags = (u64::from(acquire) << 16) | (u64::from(release) << 17);
+            let packed = u64::from(size) | ((op as u64) << 8) | flags;
             let zero = iconst(builder, 0);
             let packed = iconst(builder, packed);
             let old = call_fp_helper(builder, ctx, FP_HELPER_ATOMIC, packed, addr, operand, zero);
@@ -269,8 +270,8 @@ pub(super) fn emit_memory(
         }
         Instruction::Cas {
             size,
-            acquire: _,
-            release: _,
+            acquire,
+            release,
             rs,
             rt,
             rn,
@@ -278,7 +279,8 @@ pub(super) fn emit_memory(
             let addr = load_gpr_or_sp(builder, ctx.state_ptr, rn);
             let expected = load_gpr(builder, ctx.state_ptr, rs);
             let new = load_gpr(builder, ctx.state_ptr, rt);
-            let size_val = iconst(builder, u64::from(size));
+            let flags = (u64::from(acquire) << 16) | (u64::from(release) << 17);
+            let size_val = iconst(builder, u64::from(size) | flags);
             let old = call_fp_helper(builder, ctx, FP_HELPER_CAS, size_val, addr, expected, new);
             emit_fault_check(builder, ctx, site);
             store_gpr(builder, ctx.state_ptr, rs, old);
@@ -286,6 +288,7 @@ pub(super) fn emit_memory(
         Instruction::Ldapr { size, rt, rn } => {
             let addr = load_gpr_or_sp(builder, ctx.state_ptr, rn);
             let value = call_load(builder, ctx, addr, u64::from(size), site);
+            emit_barrier(builder, ctx);
             store_gpr(builder, ctx.state_ptr, rt, value);
         }
         Instruction::CacheOp { op1, crm, op2, rt } => {

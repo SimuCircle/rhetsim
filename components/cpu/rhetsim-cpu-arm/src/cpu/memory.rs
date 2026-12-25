@@ -1,7 +1,10 @@
 //! Bus-backed physical memory access and image loading for the AArch64 CPU.
 
-use crate::cpu::ops::{access_size, value_mask};
+use crate::cpu::ops::{
+    access_size, atomic_rmw_at, clear_overlapping_reservation, compare_and_swap_at, value_mask,
+};
 use crate::cpu::state::ArmCpu;
+use crate::isa::decode::AtomicOp;
 use crate::isa::mmu::{AccessFault, AccessType};
 use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::MemAccessSize;
@@ -34,6 +37,46 @@ impl ArmCpu {
         self.bus
             .write(addr, access_size(size), value, 0, SecurityWorld::Normal)
             .map_err(|_| AccessFault::external(access, va))
+    }
+
+    /// Translate an atomic access address, honoring the Stage-1 MMU when on.
+    fn atomic_pa(&self, va: u64) -> Result<u64, AccessFault> {
+        if self.arch.sysregs.sctlr_el1 & 1 == 0 {
+            Ok(va)
+        } else {
+            self.mmu.translate_state(
+                &self.arch.sysregs,
+                self.arch.pstate.el,
+                va,
+                AccessType::Store,
+            )
+        }
+    }
+
+    /// LSE atomic read-modify-write used by the JIT helper.
+    pub(crate) fn atomic_rmw_checked(
+        &mut self,
+        va: u64,
+        size: usize,
+        operand: u64,
+        op: AtomicOp,
+    ) -> Result<u64, AccessFault> {
+        let pa = self.atomic_pa(va)?;
+        clear_overlapping_reservation(&mut self.arch, va, size);
+        atomic_rmw_at(&self.bus, pa, va, size, operand, op)
+    }
+
+    /// LSE compare-and-swap used by the JIT helper.
+    pub(crate) fn compare_and_swap_checked(
+        &mut self,
+        va: u64,
+        size: usize,
+        expected: u64,
+        new: u64,
+    ) -> Result<u64, AccessFault> {
+        let pa = self.atomic_pa(va)?;
+        clear_overlapping_reservation(&mut self.arch, va, size);
+        compare_and_swap_at(&self.bus, pa, va, size, expected, new)
     }
 
     /// Load `data` at `offset` bytes from `mem_base` through the memory bus.

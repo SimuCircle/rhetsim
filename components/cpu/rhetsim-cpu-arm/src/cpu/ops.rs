@@ -11,17 +11,10 @@ use crate::isa::sysreg::{
     SYSREG_ICC_SGI1R_EL1, SYSREG_ICC_SRE_EL1,
 };
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::mem::MemAccessSize;
+use rhetsim_kit::mem::{AtomicOp as CoreAtomicOp, MemAccessSize};
 use rhetsim_kit::rhetsim_core::irq::{IrqController, TimerSource};
 use rhetsim_kit::security::SecurityWorld;
-use std::sync::{Arc, Mutex, OnceLock};
-
-/// Serializes atomic read-modify-write operations across harts in one
-/// process so LSE atomics behave atomically on shared memory.
-pub(crate) fn lse_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
+use std::sync::Arc;
 
 pub(crate) struct CpuOps<'a> {
     pub(crate) bus: &'a MemBus,
@@ -89,16 +82,70 @@ impl CpuOps<'_> {
             .write(addr, access_size(size), value, 0, SecurityWorld::Normal)
             .map_err(|_| AccessFault::external(access, va))
     }
+}
 
-    fn clear_overlapping_reservation(state: &mut ArchState, addr: u64, size: usize) {
-        if let Some(reservation) = state.exclusive {
-            let res_end = reservation.addr.saturating_add(u64::from(reservation.size));
-            let end = addr.saturating_add(size as u64);
-            if addr < res_end && reservation.addr < end {
-                state.exclusive = None;
-            }
+pub(crate) fn clear_overlapping_reservation(state: &mut ArchState, addr: u64, size: usize) {
+    if let Some(reservation) = state.exclusive {
+        let res_end = reservation.addr.saturating_add(u64::from(reservation.size));
+        let end = addr.saturating_add(size as u64);
+        if addr < res_end && reservation.addr < end {
+            state.exclusive = None;
         }
     }
+}
+
+/// Perform an LSE atomic read-modify-write through the memory bus atomics.
+pub(crate) fn atomic_rmw_at(
+    bus: &MemBus,
+    pa: u64,
+    va: u64,
+    size: usize,
+    operand: u64,
+    op: AtomicOp,
+) -> Result<u64, AccessFault> {
+    let (core_op, src) = match op {
+        AtomicOp::Add => (CoreAtomicOp::Add, operand),
+        AtomicOp::Clr => (CoreAtomicOp::And, !operand),
+        AtomicOp::Eor => (CoreAtomicOp::Xor, operand),
+        AtomicOp::Set => (CoreAtomicOp::Or, operand),
+        AtomicOp::SMax => (CoreAtomicOp::Max, operand),
+        AtomicOp::SMin => (CoreAtomicOp::Min, operand),
+        AtomicOp::UMax => (CoreAtomicOp::MaxU, operand),
+        AtomicOp::UMin => (CoreAtomicOp::MinU, operand),
+        AtomicOp::Swap => (CoreAtomicOp::Swap, operand),
+    };
+    bus.atomic_rmw(
+        pa,
+        access_size(size),
+        core_op,
+        src,
+        0,
+        SecurityWorld::Normal,
+    )
+    .map(|old| old & value_mask(size))
+    .map_err(|_| AccessFault::external(AccessType::Store, va))
+}
+
+/// Perform an LSE compare-and-swap through the memory bus atomics.
+pub(crate) fn compare_and_swap_at(
+    bus: &MemBus,
+    pa: u64,
+    va: u64,
+    size: usize,
+    expected: u64,
+    new: u64,
+) -> Result<u64, AccessFault> {
+    let mask = value_mask(size);
+    bus.atomic_cas(
+        pa,
+        access_size(size),
+        expected & mask,
+        new & mask,
+        0,
+        SecurityWorld::Normal,
+    )
+    .map(|old| old & mask)
+    .map_err(|_| AccessFault::external(AccessType::Store, va))
 }
 
 impl MemoryOps for CpuOps<'_> {
@@ -149,7 +196,7 @@ impl MemoryOps for CpuOps<'_> {
         size: usize,
         value: u64,
     ) -> Result<(), AccessFault> {
-        Self::clear_overlapping_reservation(state, va, size);
+        clear_overlapping_reservation(state, va, size);
         if !mmu_enabled(state) {
             return self.write_phys(va, size, value, AccessType::Store, va);
         }
@@ -267,7 +314,7 @@ impl MemoryOps for CpuOps<'_> {
         state: &mut ArchState,
         va: u64,
         size: usize,
-        _acquire: bool,
+        acquire: bool,
     ) -> Result<u64, AccessFault> {
         let value = self.load(state, va, size, AccessType::Load)?;
         let masked = value & value_mask(size);
@@ -276,6 +323,9 @@ impl MemoryOps for CpuOps<'_> {
             size: size as u8,
             value: masked,
         });
+        if acquire {
+            self.barrier(state, BarrierKind::Dmb);
+        }
         Ok(masked)
     }
 
@@ -285,7 +335,7 @@ impl MemoryOps for CpuOps<'_> {
         va: u64,
         size: usize,
         value: u64,
-        _release: bool,
+        release: bool,
     ) -> Result<bool, AccessFault> {
         let reservation = state.exclusive.take();
         let Some(reservation) = reservation else {
@@ -300,6 +350,9 @@ impl MemoryOps for CpuOps<'_> {
             self.mmu
                 .translate_state(&state.sysregs, state.pstate.el, va, AccessType::Store)?
         };
+        if release {
+            self.barrier(state, BarrierKind::Dmb);
+        }
         let mask = value_mask(size);
         let expected = reservation.value & mask;
         match self.bus.atomic_cas(
@@ -324,28 +377,8 @@ impl MemoryOps for CpuOps<'_> {
         op: AtomicOp,
     ) -> Result<u64, AccessFault> {
         let pa = self.translate_atomic(state, va)?;
-        Self::clear_overlapping_reservation(state, va, size);
-        let access = access_size(size);
-        let mask = value_mask(size);
-        let _guard = lse_lock().lock().unwrap_or_else(|err| err.into_inner());
-        loop {
-            let old = self
-                .bus
-                .atomic_load(pa, access, 0, SecurityWorld::Normal)
-                .map_err(|_| AccessFault::external(AccessType::Load, va))?
-                & mask;
-            let new = crate::isa::atomic::apply_atomic(op, old, operand, size as u8) & mask;
-            match self
-                .bus
-                .atomic_cas(pa, access, old, new, 0, SecurityWorld::Normal)
-            {
-                Ok(observed) if (observed & mask) == old => return Ok(old),
-                Ok(_) => continue,
-                Err(_) => {
-                    return Err(AccessFault::external(AccessType::Store, va));
-                }
-            }
-        }
+        clear_overlapping_reservation(state, va, size);
+        atomic_rmw_at(self.bus, pa, va, size, operand, op)
     }
 
     fn compare_and_swap(
@@ -357,21 +390,8 @@ impl MemoryOps for CpuOps<'_> {
         new: u64,
     ) -> Result<u64, AccessFault> {
         let pa = self.translate_atomic(state, va)?;
-        Self::clear_overlapping_reservation(state, va, size);
-        let mask = value_mask(size);
-        let _guard = lse_lock().lock().unwrap_or_else(|err| err.into_inner());
-        let old = self
-            .bus
-            .atomic_cas(
-                pa,
-                access_size(size),
-                expected & mask,
-                new & mask,
-                0,
-                SecurityWorld::Normal,
-            )
-            .map_err(|_| AccessFault::external(AccessType::Store, va))?;
-        Ok(old & mask)
+        clear_overlapping_reservation(state, va, size);
+        compare_and_swap_at(self.bus, pa, va, size, expected, new)
     }
 
     fn invalidate_icache(&mut self, _state: &mut ArchState, _va: Option<u64>) {

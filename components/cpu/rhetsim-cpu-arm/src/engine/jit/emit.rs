@@ -118,6 +118,10 @@ fn call_fp_helper(
     builder.inst_results(call)[0]
 }
 
+pub(super) fn emit_barrier(builder: &mut FunctionBuilder, ctx: &EmitCtx) {
+    let _ = call_fp_const(builder, ctx, FP_HELPER_BARRIER, 0, 0, 0, 0);
+}
+
 fn call_fp_const(
     builder: &mut FunctionBuilder,
     ctx: &EmitCtx,

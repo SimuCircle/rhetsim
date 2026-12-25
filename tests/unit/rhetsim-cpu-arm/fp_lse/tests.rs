@@ -4,7 +4,9 @@
 mod support;
 
 use rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_core::mem::MemTarget;
 use rhetsim_cpu_arm::cpu::ArmCpu;
+use std::sync::Arc;
 use support::cpu::arm_cpu_with_ram;
 
 fn movz(rd: u32, imm16: u32, shift: u32) -> u32 {
@@ -642,5 +644,194 @@ fn scalar_fma_and_vector_multiply_accumulate() {
             u64::from(21u32) | (u64::from(32u32) << 32),
             "mul v11.2s low half"
         );
+    }
+}
+
+struct CountingRam {
+    data: std::sync::Mutex<Vec<u8>>,
+    reads: std::sync::atomic::AtomicUsize,
+    writes: std::sync::atomic::AtomicUsize,
+    atomic_rmws: std::sync::atomic::AtomicUsize,
+    atomic_cass: std::sync::atomic::AtomicUsize,
+}
+
+impl CountingRam {
+    fn new(size: usize) -> Self {
+        Self {
+            data: std::sync::Mutex::new(vec![0u8; size]),
+            reads: std::sync::atomic::AtomicUsize::new(0),
+            writes: std::sync::atomic::AtomicUsize::new(0),
+            atomic_rmws: std::sync::atomic::AtomicUsize::new(0),
+            atomic_cass: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn decode(data: &[u8], off: usize, size: rhetsim_core::mem::MemAccessSize) -> u64 {
+        use rhetsim_core::mem::MemAccessSize;
+        match size {
+            MemAccessSize::U8 => data[off] as u64,
+            MemAccessSize::U16 => u16::from_le_bytes(data[off..off + 2].try_into().unwrap()) as u64,
+            MemAccessSize::U32 => u32::from_le_bytes(data[off..off + 4].try_into().unwrap()) as u64,
+            MemAccessSize::U64 => u64::from_le_bytes(data[off..off + 8].try_into().unwrap()),
+            MemAccessSize::U128 => unreachable!(),
+        }
+    }
+
+    fn encode(data: &mut [u8], off: usize, size: rhetsim_core::mem::MemAccessSize, val: u64) {
+        use rhetsim_core::mem::MemAccessSize;
+        match size {
+            MemAccessSize::U8 => data[off] = val as u8,
+            MemAccessSize::U16 => data[off..off + 2].copy_from_slice(&(val as u16).to_le_bytes()),
+            MemAccessSize::U32 => data[off..off + 4].copy_from_slice(&(val as u32).to_le_bytes()),
+            MemAccessSize::U64 => data[off..off + 8].copy_from_slice(&val.to_le_bytes()),
+            MemAccessSize::U128 => unreachable!(),
+        }
+    }
+}
+
+impl rhetsim_core::mem::MemTarget for CountingRam {
+    fn target_id(&self) -> u32 {
+        0
+    }
+    fn base(&self) -> u64 {
+        0
+    }
+    fn size(&self) -> u64 {
+        self.data.lock().unwrap().len() as u64
+    }
+    fn read(
+        &self,
+        offset: u64,
+        size: rhetsim_core::mem::MemAccessSize,
+    ) -> rhetsim_core::error::RhetResult<u64> {
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let data = self.data.lock().unwrap();
+        let off = offset as usize;
+        let n = size as usize;
+        if off + n > data.len() {
+            return Err(rhetsim_core::error::RhetError::AddressNotMapped(offset));
+        }
+        Ok(Self::decode(&data, off, size))
+    }
+    fn write(
+        &self,
+        offset: u64,
+        size: rhetsim_core::mem::MemAccessSize,
+        val: u64,
+    ) -> rhetsim_core::error::RhetResult<()> {
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut data = self.data.lock().unwrap();
+        let off = offset as usize;
+        let n = size as usize;
+        if off + n > data.len() {
+            return Err(rhetsim_core::error::RhetError::AddressNotMapped(offset));
+        }
+        Self::encode(&mut data, off, size, val);
+        Ok(())
+    }
+    fn atomic_rmw(
+        &self,
+        offset: u64,
+        size: rhetsim_core::mem::MemAccessSize,
+        op: rhetsim_core::mem::AtomicOp,
+        src: u64,
+    ) -> rhetsim_core::error::RhetResult<u64> {
+        self.atomic_rmws
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut data = self.data.lock().unwrap();
+        let off = offset as usize;
+        let old = Self::decode(&data, off, size);
+        let new = rhetsim_core::mem::apply_atomic_op(old, src, size, op);
+        Self::encode(&mut data, off, size, new);
+        Ok(old)
+    }
+    fn atomic_cas(
+        &self,
+        offset: u64,
+        size: rhetsim_core::mem::MemAccessSize,
+        expected: u64,
+        new: u64,
+    ) -> rhetsim_core::error::RhetResult<u64> {
+        self.atomic_cass
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut data = self.data.lock().unwrap();
+        let off = offset as usize;
+        let old = Self::decode(&data, off, size);
+        let mask = rhetsim_core::mem::access_mask(size);
+        if old == (expected & mask) {
+            Self::encode(&mut data, off, size, new & mask);
+        }
+        Ok(old)
+    }
+}
+
+#[test]
+fn lse_atomics_use_bus_atomic_operations_and_preserve_acquire_release() {
+    let program = [
+        movz(2, 0x100, 0),
+        movz(0, 7, 0),
+        0xF8E0_0041, // ldaddal x0, x1, [x2] (acquire+release)
+        0xF940_0047, // ldr x7, [x2]
+        movz(8, 200, 0),
+        0xC8E7_FC48, // casal x7, x8, [x2] (acquire+release)
+        wfi(),
+    ];
+    for jit in [false, true] {
+        let target = Arc::new(CountingRam::new(4096));
+        target
+            .write(0x100, rhetsim_core::mem::MemAccessSize::U64, 10)
+            .unwrap();
+        let mut bus = rhetsim_core::bus::mem_bus::MemBus::new("counting-bus");
+        bus.map(
+            Arc::clone(&target) as Arc<dyn rhetsim_core::mem::MemTarget>,
+            0,
+            rhetsim_core::mem::MemAttrs::rw(),
+            None,
+        )
+        .unwrap();
+        let mut cpu = ArmCpu::with_bus("lse-counting", Arc::new(bus), 0);
+        cpu.load_binary(&image(&program), 0);
+        cpu.set_pc(0);
+        if jit {
+            cpu.set_jit_hot_threshold(1);
+            cpu.set_jit_enabled(true);
+        } else {
+            cpu.set_jit_enabled(false);
+        }
+        target.reads.store(0, std::sync::atomic::Ordering::Relaxed);
+        target.writes.store(0, std::sync::atomic::Ordering::Relaxed);
+        target
+            .atomic_rmws
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        target
+            .atomic_cass
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+
+        cpu.exec(100).unwrap();
+        assert!(cpu.is_waiting_for_interrupt(), "jit={jit}");
+        assert_eq!(cpu.reg(2), 0x100, "jit={jit}");
+        assert_eq!(cpu.reg(0), 7, "ldaddal operand preserved jit={jit}");
+        assert_eq!(cpu.reg(1), 10, "ldaddal old jit={jit}");
+        assert_eq!(cpu.reg(7), 17, "ldr sees ldaddal jit={jit}");
+        assert_eq!(
+            target
+                .atomic_rmws
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "LSE RMW must use the bus atomic path jit={jit}"
+        );
+        assert_eq!(
+            target
+                .atomic_cass
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "CAS must use the bus atomic path jit={jit}"
+        );
+        let value = target
+            .read(0x100, rhetsim_core::mem::MemAccessSize::U64)
+            .unwrap();
+        assert_eq!(value, 200, "final memory value jit={jit}");
     }
 }

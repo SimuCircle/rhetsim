@@ -1,8 +1,6 @@
 //! Runtime helpers called from JIT-generated code.
 
-use crate::cpu::ops::lse_lock;
 use crate::cpu::state::ArmCpu;
-use crate::isa::atomic::{apply_atomic, size_mask};
 use crate::isa::decode::{AtomicOp, FpOp, FpRound, VecOp};
 use crate::isa::fp::{
     dup_element, dup_general, fp_binary, fp_compare, fp_cvt_from_int, fp_cvt_int, fp_cvt_precision,
@@ -43,6 +41,7 @@ pub(super) const FP_HELPER_ATOMIC: u64 = 17;
 pub(super) const FP_HELPER_CAS: u64 = 18;
 pub(super) const FP_HELPER_DC_ZVA: u64 = 19;
 pub(super) const FP_HELPER_FP_FMA: u64 = 20;
+pub(super) const FP_HELPER_BARRIER: u64 = 21;
 
 fn fp_op_from_code(code: u64) -> FpOp {
     match code {
@@ -313,52 +312,40 @@ pub(super) extern "C" fn arm_helper_fp(
             let word = (b & 1) as usize;
             cpu.arch.fp_simd.v[reg][word]
         }
+        FP_HELPER_BARRIER => {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            0
+        }
         FP_HELPER_ATOMIC => {
             ctx.fault = 0;
             let size = (a & 0xFF) as u8;
             let op = atomic_op_from_code((a >> 8) & 0xFF);
-            let _guard = lse_lock().lock().unwrap_or_else(|err| err.into_inner());
-            let old = match cpu.mem_read_checked(b, usize::from(size), AccessType::Load, b) {
-                Ok(value) => value & size_mask(size),
+            let old = match cpu.atomic_rmw_checked(b, usize::from(size), c, op) {
+                Ok(old) => old,
                 Err(fault) => {
                     cpu.jit_fault = Some(fault);
                     ctx.fault = 1;
                     return 0;
                 }
             };
-            let new = apply_atomic(op, old, c, size);
-            if let Err(fault) =
-                cpu.mem_write_checked(b, usize::from(size), new, AccessType::Store, b)
-            {
-                cpu.jit_fault = Some(fault);
-                ctx.fault = 1;
-                return old;
+            if a & ((1 << 16) | (1 << 17)) != 0 {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
             }
             old
         }
         FP_HELPER_CAS => {
             ctx.fault = 0;
             let size = (a & 0xFF) as u8;
-            let _guard = lse_lock().lock().unwrap_or_else(|err| err.into_inner());
-            let old = match cpu.mem_read_checked(b, usize::from(size), AccessType::Load, b) {
-                Ok(value) => value & size_mask(size),
+            let old = match cpu.compare_and_swap_checked(b, usize::from(size), c, d) {
+                Ok(old) => old,
                 Err(fault) => {
                     cpu.jit_fault = Some(fault);
                     ctx.fault = 1;
                     return 0;
                 }
             };
-            if old == (c & size_mask(size)) {
-                if let Err(fault) = cpu.mem_write_checked(
-                    b,
-                    usize::from(size),
-                    d & size_mask(size),
-                    AccessType::Store,
-                    b,
-                ) {
-                    cpu.jit_fault = Some(fault);
-                    ctx.fault = 1;
-                }
+            if a & ((1 << 16) | (1 << 17)) != 0 {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
             }
             old
         }
