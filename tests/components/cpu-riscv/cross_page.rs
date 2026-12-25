@@ -59,9 +59,13 @@ fn setup_cpu(second_flags: u64, pmp_whole_space: bool, jit: bool) -> RiscvCpu {
         cpu.csr_mut().pmpaddr[0] = (1 << 54) - 1;
         cpu.csr_mut().pmpcfg[0] = 0x1F;
     } else {
-        // Allow S/U access only to the first data page at 0x4000..0x4fff.
+        // Allow S/U access to the first data page at 0x4000..0x4fff and to
+        // the page-table pages at 0x0000..0x3fff (implicit PTE reads are
+        // S-mode loads subject to PMP). The second data page at 0x6000
+        // stays denied.
         cpu.csr_mut().pmpaddr[0] = (0x4000 >> 2) | (4096 / 8 - 1);
-        cpu.csr_mut().pmpcfg[0] = 0x1B;
+        cpu.csr_mut().pmpaddr[1] = 16 * 1024 / 8 - 1;
+        cpu.csr_mut().pmpcfg[0] = 0x1B | (0x1B << 8);
     }
     let mut write = |offset: u64, value: u64| {
         cpu.load_binary(&value.to_le_bytes(), offset)

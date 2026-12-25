@@ -868,3 +868,46 @@ fn test_menvcfg_csr_write_sets_stce() {
     assert_eq!(cpu.csr().menvcfg, csr::MENVCFG_STCE);
     assert_eq!(cpu.reg(2), csr::MENVCFG_STCE);
 }
+
+#[test]
+fn failed_partial_store_still_bumps_mttcg_store_epoch() {
+    use rhetsim_cpu_riscv::AtomicMonitor;
+    use rhetsim_kit::mem::{MemAttrs, MemTarget};
+    use rhetsim_mem_dram::Dram;
+    use std::sync::atomic::AtomicU64;
+
+    let dram = Arc::new(Dram::with_base("dram", 4096, 0));
+    let mut bus = MemBus::new("partial-store-bus");
+    bus.map(dram as Arc<dyn MemTarget>, 0, MemAttrs::rw(), None)
+        .expect("map dram");
+    let bus = Arc::new(bus);
+
+    let monitor = Arc::new(AtomicMonitor::new());
+    // Another hart's LR reservation on the range touched by the first segment.
+    monitor.lock().reserve(1, 0xffc, 8, 0x1234);
+    let mut cpu = RiscvCpu::with_bus_type("partial-store", bus, 0, RiscvCpuType::default());
+    cpu.enable_mttcg(
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(AtomicU64::new(0)),
+        Arc::clone(&monitor),
+    );
+    let insns = [
+        (1u32 << 12) | (2 << 7) | 0x37, // lui x2, 1
+        addi(2, 2, -4),                 // x2 = 0xffc
+        addi(1, 0, 0x55),               // x1 = 0x55
+        sd(1, 2, 0),                    // sd x1, 0(x2): crosses into unmapped 0x1000
+    ];
+    for (i, insn) in insns.iter().enumerate() {
+        cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
+            .expect("load code");
+    }
+    cpu.set_pc(0);
+    cpu.exec(10).unwrap();
+    assert_eq!(cpu.csr().mcause, 7);
+    assert_eq!(cpu.phys_read(0xffc, 4), 0x55, "first segment committed");
+    assert_eq!(
+        monitor.lock().check_reservation(1, 0xffc, 8),
+        None,
+        "failed partial store must advance the shared store epoch"
+    );
+}

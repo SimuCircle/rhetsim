@@ -291,3 +291,49 @@ fn sfence_vma_invalidates_compiled_blocks_and_refaults_instruction_page() {
         }
     }
 }
+
+#[test]
+fn sv39_page_walk_enforces_smode_pmp_on_pte_reads() {
+    for jit in [false, true] {
+        let mut cpu = cpu_with_ram("pte-pmp", 0x1_0000, 0);
+        cpu.set_jit_enabled(jit);
+        cpu.set_jit_hot_threshold(1);
+        // TOR PMP: allow [0, 0x3000), deny [0x3000, 0x4000) (page-table root),
+        // allow [0x4000, 0x10000). The target page is mapped and accessible,
+        // so only the implicit PTE read from the denied root page can fault.
+        cpu.csr_mut().pmpaddr[0] = 0x3000 >> 2;
+        cpu.csr_mut().pmpaddr[1] = 0x4000 >> 2;
+        cpu.csr_mut().pmpaddr[2] = 0x10000 >> 2;
+        cpu.csr_mut().pmpcfg[0] = 0x0F | (0x08 << 8) | (0x0F << 16);
+
+        let mut write = |offset: u64, value: u64| {
+            cpu.load_binary(&value.to_le_bytes(), offset)
+                .expect("load page table");
+        };
+        // Root @ PPN 3 (0x3000, denied to S-mode), L1 @ PPN 4, L0 @ PPN 5.
+        write(0x3000, (4 << 10) | 1);
+        write(0x4000, (5 << 10) | 1);
+        write(0x5008, (6 << 10) | 0x1 | 0x2 | 0x4 | 0x40 | 0x80);
+        cpu.load_binary(&0x1122_3344u32.to_le_bytes(), 0x6000)
+            .expect("load data");
+        cpu.csr_mut().satp = (8u64 << 60) | 3;
+        cpu.csr_mut().mstatus = csr::MSTATUS_MPRV | ((csr::PRV_S as u64) << 11);
+
+        let program = [
+            (1 << 12) | (1 << 7) | 0x37, // lui x1, 1 -> VA 0x1000
+            encode_i(0x03, 2, 2, 1, 0),  // lw x2, 0(x1)
+            0x0000_0073,                 // ecall (halt on trap if reached)
+        ];
+        for (index, insn) in program.iter().enumerate() {
+            cpu.load_binary(&insn.to_le_bytes(), (index * 4) as u64)
+                .expect("load program");
+        }
+        cpu.set_pc(0);
+        cpu.exec(100).expect("execute");
+
+        assert!(cpu.is_halted(), "jit={jit} pc={:#x}", cpu.pc());
+        assert_eq!(cpu.csr().mcause, 5, "PTE PMP access fault jit={jit}");
+        assert_eq!(cpu.csr().mtval, 0x1000, "jit={jit}");
+        assert_eq!(cpu.reg(2), 0, "load must not complete jit={jit}");
+    }
+}

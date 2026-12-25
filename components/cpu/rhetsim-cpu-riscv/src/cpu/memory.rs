@@ -165,6 +165,11 @@ fn translate_walk_mem(
         state.csr.mstatus,
         pte_attr_mask(state),
         &|addr| {
+            // Implicit page-table reads are S-mode loads for PMP purposes;
+            // deny reads of PMP-hidden memory before touching the bus.
+            if !pmp::check(&state.csr, csr::PRV_S, addr, 8, AccessType::Load) {
+                return Err(PageFault::access_fault(access, va));
+            }
             phys_read_mem_checked(bus, initiator, state, addr, 8)
                 .map_err(|_| PageFault::access_fault(access, va))
         },
@@ -326,16 +331,21 @@ pub(crate) fn write_segments_reserved(
 ) -> RhetResult<()> {
     if let Some(ctx) = mttcg {
         let mut monitor = ctx.monitor.lock();
-        write_segments_mem(bus, initiator, state, segments, value)?;
+        let result = write_segments_mem(bus, initiator, state, segments, value);
+        // A cross-page store can commit an earlier segment before a later
+        // segment faults. Always invalidate local LR state and bump the shared
+        // store epoch so other harts cannot accept a stale SC on that range.
         for segment in segments.iter() {
             clear_reservation_overlap(state, segment.pa, segment.len);
         }
         monitor.store_done();
+        result?;
     } else {
-        write_segments_mem(bus, initiator, state, segments, value)?;
+        let result = write_segments_mem(bus, initiator, state, segments, value);
         for segment in segments.iter() {
             clear_reservation_overlap(state, segment.pa, segment.len);
         }
+        result?;
     }
     Ok(())
 }
