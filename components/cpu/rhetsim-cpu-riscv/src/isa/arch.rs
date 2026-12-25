@@ -130,6 +130,7 @@ impl ArchState {
     /// Reset architectural state for a hart restarting at `pc`.
     pub(crate) fn reset(&mut self, pc: u64) {
         self.regs = [0; 32];
+        self.fregs = [0; 32];
         self.pc = pc;
         self.halted = false;
         self.insn_count = 0;

@@ -445,7 +445,7 @@ pub(crate) fn emit_instruction(
             builder.seal_block(nb);
         }
         Instruction::FenceI => {
-            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_FENCEI, idx, 0);
+            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_FENCEI, idx, raw);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);
@@ -569,7 +569,7 @@ pub(crate) fn emit_instruction(
         Instruction::Thead { .. } | Instruction::Vector { .. } => return None,
         Instruction::Fence => {
             if smp {
-                emit_exit_insn(builder, state_ptr, insn_pc, EXIT_FENCE, idx, 0);
+                emit_exit_insn(builder, state_ptr, insn_pc, EXIT_FENCE, idx, raw);
                 builder.ins().jump(exit_block, &[]);
                 let nb = builder.create_block();
                 builder.switch_to_block(nb);

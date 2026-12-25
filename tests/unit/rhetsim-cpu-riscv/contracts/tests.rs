@@ -282,3 +282,15 @@ fn backend_name_reflects_profile_and_jit() {
     let u74 = cpu_with_ram_type("test", 4096, BASE, RiscvCpuType::U74);
     assert_eq!(u74.backend_name(), "rv64-u74-jit");
 }
+
+#[test]
+fn reset_clears_fp_registers() {
+    let mut cpu = support::cpu::cpu_with_ram("reset-fp", 4096, 0);
+    cpu.set_fp64(1, 2.0);
+    cpu.set_fp32(2, 3.0);
+    assert_ne!(cpu.freg(1), 0);
+    assert_ne!(cpu.freg(2), 0);
+    rhetsim_kit::backend::execution::ExecutionBackend::reset(&mut cpu).expect("reset");
+    assert_eq!(cpu.freg(1), 0);
+    assert_eq!(cpu.freg(2), 0);
+}

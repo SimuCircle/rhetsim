@@ -198,7 +198,10 @@ impl ArchState {
                 rs2,
                 rs3,
             } => {
-                let ok = if Self::fp_op_needs_double(funct7) {
+                // FMA funct7 carries rs3 in bits [6:2], so only bit 0
+                // selects binary64 vs binary32 (funct7 == 0x20 is a valid
+                // single-precision FMA when rs3 == f8).
+                let ok = if funct7 & 1 != 0 {
                     self.require_double()
                 } else {
                     self.require_fp()

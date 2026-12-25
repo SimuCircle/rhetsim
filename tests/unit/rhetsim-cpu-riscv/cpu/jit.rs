@@ -102,6 +102,22 @@ fn cold_fence_i_invalidates_compiled_code_at_default_threshold() {
 }
 
 #[test]
+fn jit_fence_i_exit_records_raw_instruction_for_diagnostics() {
+    let mut cpu = cpu_with_ram("fence-i-raw", 4096, 0);
+    cpu.set_jit_enabled(true);
+    cpu.set_jit_hot_threshold(1);
+    let fence_i: u32 = 0x0000_100F;
+    cpu.load_binary(&fence_i.to_le_bytes(), 0).expect("fence.i");
+    cpu.load_binary(&0x0000_0073u32.to_le_bytes(), 4)
+        .expect("ecall");
+    cpu.set_pc(0);
+    cpu.exec(1).unwrap();
+    assert_eq!(cpu.pc(), 4);
+    assert_eq!(cpu.insn_count(), 1);
+    assert_eq!(cpu.cur_raw, fence_i);
+}
+
+#[test]
 fn jit_exec_respects_small_step_budgets() {
     let mut cpu = cpu_with_ram("jit-budget", 8192, 0);
     cpu.set_jit_enabled(true);
@@ -1563,4 +1579,25 @@ fn fast_tlb_respects_subpage_pmp_permissions() {
             assert!(stats.0 > 0, "JIT must compile the block: {stats:?}");
         }
     }
+}
+
+#[test]
+fn fmadd_s_with_rs3_f8_does_not_require_double_precision() {
+    let insns = [
+        fp_fma(0x43, 0x00, 9, 1, 2, 8), // fmadd.s f9, f1, f2, f8 (funct7 == 0x20)
+        0x0000_0073,                    // ecall
+    ];
+    let setup = |cpu: &mut RiscvCpu| {
+        cpu.csr_mut().misa &= !(1 << 3); // disable D while keeping F
+        cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
+        cpu.set_fp32(1, 2.0);
+        cpu.set_fp32(2, 3.0);
+        cpu.set_fp32(8, 4.0);
+    };
+    let jit_cpu = run_jit_parity_program_setup(&insns, true, setup);
+    let interp_cpu = run_jit_parity_program_setup(&insns, false, setup);
+    assert_jit_lowered(&jit_cpu);
+    assert_jit_parity(&jit_cpu, &interp_cpu);
+    assert_eq!(jit_cpu.fp32(9), 10.0);
+    assert_eq!(interp_cpu.fp32(9), 10.0);
 }
