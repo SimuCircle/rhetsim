@@ -400,6 +400,13 @@ impl Realizer {
                 };
                 let mut bus = MemBus::with_overlap_policy(id.clone(), policy);
                 for target_desc in targets {
+                    let memory_target = mem_targets.contains_key(&target_desc.unit)
+                        || domain.units.iter().any(|desc| {
+                            path.qualify(&desc.id).as_str() == target_desc.unit
+                                && self.class(&desc.kind).is_some_and(|class| {
+                                    class.category == rhetsim_kit::class::ComponentCategory::Memory
+                                })
+                        });
                     let target = mem_targets.get(&target_desc.unit).cloned().or_else(|| {
                         let unit = unit_reg.get(&UnitId::new(target_desc.unit.clone()))?;
                         let addressable = unit
@@ -412,7 +419,12 @@ impl Realizer {
                     });
                     match target {
                         Some(target) => {
-                            bus.map(Arc::clone(&target), target_desc.base, MemAttrs::rw(), None)
+                            let attrs = if memory_target {
+                                MemAttrs::rw()
+                            } else {
+                                MemAttrs::rw().without_dma()
+                            };
+                            bus.map(Arc::clone(&target), target_desc.base, attrs, None)
                                 .map_err(|error| {
                                     rhetsim_core::error::RhetError::InvalidConfig(format!(
                                         "mem bus '{id}': map '{}' at 0x{:x}: {error}",

@@ -59,13 +59,13 @@ impl DmaClient {
     /// Read one little-endian u32.
     pub fn read_u32(&self, addr: u64) -> RhetResult<u32> {
         self.bus
-            .read(addr, MemAccessSize::U32, self.initiator, self.world)
+            .dma_read(addr, MemAccessSize::U32, self.initiator, self.world)
             .map(|value| value as u32)
     }
 
     /// Write one little-endian u32.
     pub fn write_u32(&self, addr: u64, value: u32) -> RhetResult<()> {
-        self.bus.write(
+        self.bus.dma_write(
             addr,
             MemAccessSize::U32,
             u64::from(value),

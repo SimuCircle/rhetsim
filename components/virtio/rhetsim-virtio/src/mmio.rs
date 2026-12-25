@@ -55,7 +55,6 @@ impl Queue {
 }
 
 struct State {
-    backend: Box<dyn VirtioBackend>,
     device_feature_select: u32,
     driver_feature_select: u32,
     driver_features: u64,
@@ -72,6 +71,8 @@ pub struct VirtioMmio {
     mem: Arc<dyn GuestMem>,
     irq: IrqLine,
     target_id: AtomicU32,
+    backend: Mutex<Box<dyn VirtioBackend>>,
+    notify_lock: Mutex<()>,
     state: Mutex<State>,
 }
 
@@ -92,8 +93,9 @@ impl VirtioMmio {
             mem,
             irq,
             target_id: AtomicU32::new(0),
+            backend: Mutex::new(backend),
+            notify_lock: Mutex::new(()),
             state: Mutex::new(State {
-                backend,
                 device_feature_select: 0,
                 driver_feature_select: 0,
                 driver_features: 0,
@@ -123,13 +125,16 @@ impl VirtioMmio {
         match offset {
             0x000 => MAGIC,
             0x004 => VERSION,
-            0x008 => u32::from(state.backend.device_type()),
+            0x008 => u32::from(self.backend.lock_or_recover().device_type()),
             0x00c => VENDOR_ID,
-            0x010 => match state.device_feature_select {
-                0 => state.backend.features() as u32,
-                1 => (state.backend.features() >> 32) as u32,
-                _ => 0,
-            },
+            0x010 => {
+                let features = self.backend.lock_or_recover().features();
+                match state.device_feature_select {
+                    0 => features as u32,
+                    1 => (features >> 32) as u32,
+                    _ => 0,
+                }
+            }
             0x014 => state.device_feature_select,
             0x020 => match state.driver_feature_select {
                 0 => state.driver_features as u32,
@@ -158,8 +163,9 @@ impl VirtioMmio {
             offset if offset >= CONFIG_SPACE => {
                 let base = offset - CONFIG_SPACE;
                 let mut word = 0u32;
+                let backend = self.backend.lock_or_recover();
                 for index in 0..4 {
-                    word |= u32::from(state.backend.config_read(base + index)) << (index * 8);
+                    word |= u32::from(backend.config_read(base + index)) << (index * 8);
                 }
                 if Self::debug_enabled() {
                     eprintln!("virtio-mmio: config read +{base:#x} -> {word:#010x}");
@@ -170,10 +176,54 @@ impl VirtioMmio {
         }
     }
 
-    fn write_word(&self, state: &mut State, offset: u64, value: u32) {
+    fn write_mmio(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
+        if offset >= CONFIG_SPACE {
+            // Device configuration is read-only for the block device.
+            return Ok(());
+        }
+        match size {
+            MemAccessSize::U8 | MemAccessSize::U16 => {
+                let width = size as u32;
+                let aligned = offset & !3;
+                let shift = (offset & 3) * 8;
+                let mask = if width == 1 { 0xffu64 } else { 0xffffu64 };
+                let current = {
+                    let state = self.state.lock_or_recover();
+                    u64::from(self.read_word(&state, aligned))
+                };
+                let merged = (current & !(mask << shift)) | ((val & mask) << shift);
+                self.write_word(aligned, merged as u32);
+            }
+            MemAccessSize::U32 => self.write_word(offset & !3, val as u32),
+            MemAccessSize::U64 => {
+                self.write_word(offset, val as u32);
+                self.write_word(offset + 4, (val >> 32) as u32);
+            }
+            MemAccessSize::U128 => {
+                return Err(RhetError::InvalidConfig(
+                    "virtio-mmio does not support 128-bit MMIO accesses".into(),
+                ))
+            }
+        }
+        Ok(())
+    }
+
+    fn write_word(&self, offset: u64, value: u32) {
         if Self::debug_enabled() {
             eprintln!("virtio-mmio: wr {offset:#05x} <- {value:#x}");
         }
+        match offset {
+            0x050 => {
+                self.notify_queue(value as u16);
+                return;
+            }
+            0x070 => {
+                self.write_status(value as u8);
+                return;
+            }
+            _ => {}
+        }
+        let mut state = self.state.lock_or_recover();
         match offset {
             0x014 => state.device_feature_select = value,
             0x020 => {
@@ -207,47 +257,18 @@ impl VirtioMmio {
                         && queue.size <= queue.num_max;
                 }
             }
-            0x050 => {
-                let queue = value as u16;
-                self.notify(state, queue);
-                // A device may have produced a packet for another queue as a
-                // side effect (virtio-net loopback does this on TX); poll the
-                // others too.
-                for other in 0..state.queues.len() as u16 {
-                    if other != queue {
-                        self.notify(state, other);
-                    }
-                }
-            }
             0x064 => {
                 state.interrupt_status &= !value;
                 if state.interrupt_status == 0 {
                     let _ = self.irq.lower();
                 }
             }
-            0x070 => {
-                if Self::debug_enabled() {
-                    eprintln!("virtio-mmio: status write {value:#x}");
-                }
-                let requested = value as u8;
-                if requested == 0 {
-                    state.status = 0;
-                    self.reset_device(state);
-                } else {
-                    let driver_features = state.driver_features;
-                    state.status = rhetsim_virtio_api::apply_status_write(
-                        state.backend.as_mut(),
-                        driver_features,
-                        requested,
-                    );
-                }
-            }
-            0x080 => Self::queue_address(state, |queue| &mut queue.desc, false, value),
-            0x084 => Self::queue_address(state, |queue| &mut queue.desc, true, value),
-            0x090 => Self::queue_address(state, |queue| &mut queue.driver, false, value),
-            0x094 => Self::queue_address(state, |queue| &mut queue.driver, true, value),
-            0x0a0 => Self::queue_address(state, |queue| &mut queue.device, false, value),
-            0x0a4 => Self::queue_address(state, |queue| &mut queue.device, true, value),
+            0x080 => Self::queue_address(&mut state, |queue| &mut queue.desc, false, value),
+            0x084 => Self::queue_address(&mut state, |queue| &mut queue.desc, true, value),
+            0x090 => Self::queue_address(&mut state, |queue| &mut queue.driver, false, value),
+            0x094 => Self::queue_address(&mut state, |queue| &mut queue.driver, true, value),
+            0x0a0 => Self::queue_address(&mut state, |queue| &mut queue.device, false, value),
+            0x0a4 => Self::queue_address(&mut state, |queue| &mut queue.device, true, value),
             _ => {}
         }
     }
@@ -268,45 +289,72 @@ impl VirtioMmio {
         }
     }
 
-    fn notify(&self, state: &mut State, index: u16) {
-        if state.status
-            & (rhetsim_virtio_api::VIRTIO_STATUS_FEATURES_OK
-                | rhetsim_virtio_api::VIRTIO_STATUS_DRIVER_OK)
-            != (rhetsim_virtio_api::VIRTIO_STATUS_FEATURES_OK
-                | rhetsim_virtio_api::VIRTIO_STATUS_DRIVER_OK)
-        {
-            return;
+    fn notify_queue(&self, queue: u16) {
+        let _notify = self.notify_lock.lock_or_recover();
+        self.notify_locked(queue);
+        // A device may have produced a packet for another queue as a side
+        // effect (virtio-net loopback does this on TX); poll the others too.
+        let count = self.state.lock_or_recover().queues.len() as u16;
+        for other in 0..count {
+            if other != queue {
+                self.notify_locked(other);
+            }
         }
-        if !state.backend.handles_queue(index) {
-            return;
-        }
-        let (size, desc, avail, used, last) = match state.queues.get(index as usize) {
-            Some(queue) if queue.ready && queue.size != 0 => (
-                queue.size,
-                queue.desc,
-                queue.driver,
-                queue.device,
-                queue.last_avail,
-            ),
-            _ => return,
+    }
+
+    /// Notify one queue without holding the transport state lock across backend
+    /// callbacks; callers must hold `notify_lock` for serialization.
+    fn notify_locked(&self, index: u16) {
+        let (size, desc, avail, used, last) = {
+            let state = self.state.lock_or_recover();
+            if state.status
+                & (rhetsim_virtio_api::VIRTIO_STATUS_FEATURES_OK
+                    | rhetsim_virtio_api::VIRTIO_STATUS_DRIVER_OK)
+                != (rhetsim_virtio_api::VIRTIO_STATUS_FEATURES_OK
+                    | rhetsim_virtio_api::VIRTIO_STATUS_DRIVER_OK)
+            {
+                return;
+            }
+            match state.queues.get(index as usize) {
+                Some(queue) if queue.ready && queue.size != 0 => (
+                    queue.size,
+                    queue.desc,
+                    queue.driver,
+                    queue.device,
+                    queue.last_avail,
+                ),
+                _ => return,
+            }
         };
-        let (last, processed) = virtqueue::process_available(
-            state.backend.as_mut(),
-            self.mem.as_ref(),
-            virtqueue::VirtQueueRings {
-                queue_index: index,
-                size,
-                desc,
-                avail,
-                used,
-            },
-            last,
-        );
-        if let Some(queue) = state.queues.get_mut(index as usize) {
-            queue.last_avail = last;
-        }
-        if processed {
-            state.interrupt_status |= 1;
+        let (last, processed) = {
+            let mut backend = self.backend.lock_or_recover();
+            if !backend.handles_queue(index) {
+                return;
+            }
+            virtqueue::process_available(
+                backend.as_mut(),
+                self.mem.as_ref(),
+                virtqueue::VirtQueueRings {
+                    queue_index: index,
+                    size,
+                    desc,
+                    avail,
+                    used,
+                },
+                last,
+            )
+        };
+        let interrupt = {
+            let mut state = self.state.lock_or_recover();
+            if let Some(queue) = state.queues.get_mut(index as usize) {
+                queue.last_avail = last;
+            }
+            if processed {
+                state.interrupt_status |= 1;
+            }
+            processed
+        };
+        if interrupt {
             let _ = self.irq.raise();
         }
         if Self::debug_enabled() {
@@ -314,21 +362,29 @@ impl VirtioMmio {
         }
     }
 
-    /// Poll the device's host-side RX queue (virtio-net).
-    ///
-    /// Host frames are delivered when the run loop polls; the MMIO transport
-    /// has no vCPU kicker, so a no-op [`crate::RxKicker`] is sufficient.
-    pub fn poll_rx(&self) {
-        let mut state = self.state.lock_or_recover();
-        let Some(index) = state.backend.rx_queue() else {
-            return;
-        };
-        if state.backend.handles_queue(index) {
-            self.notify(&mut state, index);
+    fn write_status(&self, requested: u8) {
+        let _notify = self.notify_lock.lock_or_recover();
+        if Self::debug_enabled() {
+            eprintln!("virtio-mmio: status write {requested:#x}");
         }
+        if requested == 0 {
+            {
+                let mut state = self.state.lock_or_recover();
+                Self::reset_state_fields(&mut state);
+            }
+            self.backend.lock_or_recover().reset();
+            let _ = self.irq.lower();
+            return;
+        }
+        let driver_features = self.state.lock_or_recover().driver_features;
+        let status = {
+            let mut backend = self.backend.lock_or_recover();
+            rhetsim_virtio_api::apply_status_write(backend.as_mut(), driver_features, requested)
+        };
+        self.state.lock_or_recover().status = status;
     }
 
-    fn reset_device(&self, state: &mut State) {
+    fn reset_state_fields(state: &mut State) {
         for queue in &mut state.queues {
             queue.reset();
         }
@@ -338,16 +394,42 @@ impl VirtioMmio {
         state.driver_feature_select = 0;
         state.device_feature_select = 0;
         state.queue_select = 0;
-        state.backend.reset();
+    }
+
+    fn reset_device(&self) {
+        let _notify = self.notify_lock.lock_or_recover();
+        {
+            let mut state = self.state.lock_or_recover();
+            Self::reset_state_fields(&mut state);
+        }
+        self.backend.lock_or_recover().reset();
         let _ = self.irq.lower();
+    }
+
+    /// Poll the device's host-side RX queue (virtio-net).
+    ///
+    /// Host frames are delivered when the run loop polls; the MMIO transport
+    /// has no vCPU kicker, so a no-op [`crate::RxKicker`] is sufficient.
+    pub fn poll_rx(&self) {
+        let _notify = self.notify_lock.lock_or_recover();
+        let index = {
+            let backend = self.backend.lock_or_recover();
+            let Some(index) = backend.rx_queue() else {
+                return;
+            };
+            if !backend.handles_queue(index) {
+                return;
+            }
+            index
+        };
+        self.notify_locked(index);
     }
 }
 
 impl VirtioMmio {
     /// Reset queues, status, interrupt state and backend state.
     pub fn reset_state(&self) {
-        let mut state = self.state.lock_or_recover();
-        self.reset_device(&mut state);
+        self.reset_device();
     }
 }
 
@@ -540,32 +622,6 @@ impl MemTarget for VirtioMmio {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
-        let mut state = self.state.lock_or_recover();
-        if offset >= CONFIG_SPACE {
-            // Device configuration is read-only for the block device.
-            return Ok(());
-        }
-        match size {
-            MemAccessSize::U8 | MemAccessSize::U16 => {
-                let width = size as u32;
-                let aligned = offset & !3;
-                let shift = (offset & 3) * 8;
-                let mask = if width == 1 { 0xffu64 } else { 0xffffu64 };
-                let current = u64::from(self.read_word(&state, aligned));
-                let merged = (current & !(mask << shift)) | ((val & mask) << shift);
-                self.write_word(&mut state, aligned, merged as u32);
-            }
-            MemAccessSize::U32 => self.write_word(&mut state, offset & !3, val as u32),
-            MemAccessSize::U64 => {
-                self.write_word(&mut state, offset, val as u32);
-                self.write_word(&mut state, offset + 4, (val >> 32) as u32);
-            }
-            MemAccessSize::U128 => {
-                return Err(RhetError::InvalidConfig(
-                    "virtio-mmio does not support 128-bit MMIO accesses".into(),
-                ))
-            }
-        }
-        Ok(())
+        self.write_mmio(offset, size, val)
     }
 }

@@ -8,6 +8,11 @@ use rhetsim_kit::regs::{Access, RegSpec, RegisterMap};
 /// OUT_OF_RANGE, never an allocation.
 pub const GEMM_MAX_BYTES: u64 = 64 << 20;
 pub const SOFTMAX_MAX_ELEMENTS: usize = 4 << 20;
+/// Per-descriptor INT8 GEMM MAC budget (functional model bound against
+/// guest-controlled multi-minute host loops).
+pub const GEMM_MAX_MACS: u64 = 1 << 20;
+/// Per-doorbell cumulative MAC budget shared across queued descriptors.
+pub const DOORBELL_MAX_MACS: u64 = 4 << 20;
 
 pub const REG_VERSION: u64 = 0x000;
 /// Capability register.

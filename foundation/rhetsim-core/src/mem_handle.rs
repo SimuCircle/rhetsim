@@ -4,7 +4,41 @@ use crate::error::{RhetError, RhetResult};
 use crate::mem::{AtomicOp, MemAccessSize, MemTarget};
 use crate::sync::MutexExt;
 use crate::unit::Unit;
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
+
+thread_local! {
+    /// Active `UnitMemTarget` units on the current thread (by registry Arc).
+    static UNIT_MEM_TARGET_STACK: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+struct DepthGuard {
+    key: usize,
+}
+
+impl DepthGuard {
+    fn enter(key: usize) -> Option<Self> {
+        UNIT_MEM_TARGET_STACK.with(|stack| {
+            let mut stack = stack.borrow_mut();
+            if stack.contains(&key) {
+                return None;
+            }
+            stack.push(key);
+            Some(Self { key })
+        })
+    }
+}
+
+impl Drop for DepthGuard {
+    fn drop(&mut self) {
+        UNIT_MEM_TARGET_STACK.with(|stack| {
+            let mut stack = stack.borrow_mut();
+            if let Some(position) = stack.iter().rposition(|key| *key == self.key) {
+                stack.remove(position);
+            }
+        });
+    }
+}
 
 /// A `MemTarget` view over an addressable unit.
 ///
@@ -21,6 +55,12 @@ impl UnitMemTarget {
     }
 
     fn with_target<R>(&self, f: impl FnOnce(&dyn MemTarget) -> R) -> RhetResult<R> {
+        let key = Arc::as_ptr(&self.unit) as usize;
+        let Some(_guard) = DepthGuard::enter(key) else {
+            return Err(RhetError::PermissionDenied(
+                "reentrant unit memory access is not allowed".into(),
+            ));
+        };
         let guard = self.unit.lock_or_recover();
         let target = guard
             .capability::<crate::unit::MemTargetCapability>()

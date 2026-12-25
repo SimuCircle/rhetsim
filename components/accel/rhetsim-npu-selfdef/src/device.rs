@@ -1,7 +1,9 @@
 //! Functional NPU device state, descriptor queue, DMA transport, and Unit model.
 
 use super::metrics::{descriptor_work, NpuMetrics, NPU_METRICS};
-use super::regs::{IRQ_DONE, IRQ_ERROR, IRQ_QUEUE_EMPTY, STATUS_BUSY, STATUS_ERROR, STATUS_IDLE};
+use super::regs::{
+    DOORBELL_MAX_MACS, IRQ_DONE, IRQ_ERROR, IRQ_QUEUE_EMPTY, STATUS_BUSY, STATUS_ERROR, STATUS_IDLE,
+};
 use crate::desc::{completion, opcode, Descriptor, DESCRIPTOR_SIZE};
 use crate::timing::NpuTiming;
 use rhetsim_kit::bus::mem_bus::MemBus;
@@ -216,6 +218,7 @@ impl Npu {
         let _ = self.irq.set(asserted);
 
         let mut error = None;
+        let mut mac_budget = DOORBELL_MAX_MACS;
         for queued in 0..pending {
             let index = head % queue_size;
             let Some(desc_addr) = queue_base.checked_add(u64::from(index) * DESCRIPTOR_SIZE as u64)
@@ -246,7 +249,7 @@ impl Npu {
             }
 
             let descriptor = Descriptor::decode(&bytes).unwrap_or_default();
-            let status = self.execute(&descriptor);
+            let status = self.execute(&descriptor, &mut mac_budget);
             if status == completion::DONE {
                 self.record_metrics(&descriptor, queued);
                 self.trace_event("dma", format!("complete descriptor={index}"));

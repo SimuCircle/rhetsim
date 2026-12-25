@@ -1,12 +1,21 @@
+use rhetsim_kit::bus::irq_bus::IrqRouter;
+use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::RhetError;
 use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::mem::MemAccessSize;
+use rhetsim_kit::mem::MemAttrs;
 use rhetsim_kit::mem::MemTarget;
 use rhetsim_kit::rhetsim_core::irq::IrqLine;
 use rhetsim_kit::rhetsim_core::irq::IrqSink;
+use rhetsim_kit::rhetsim_core::mem_handle::UnitMemTarget;
+use rhetsim_kit::rhetsim_core::registry::UnitRegistry;
+use rhetsim_kit::security::SecurityWorld;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitId};
+use rhetsim_mem_dram::Dram;
 use rhetsim_virtio::mmio::*;
 use rhetsim_virtio::pci::VirtioDesc;
+use rhetsim_virtio::pci::VIRTIO_F_VERSION_1;
 use rhetsim_virtio_api::VirtioBackend;
 use rhetsim_virtio_api::VIRTIO_MMIO_SIZE;
 use std::sync::atomic::AtomicUsize;
@@ -398,4 +407,150 @@ fn randomized_mmio_accesses_do_not_panic() {
             let _ = dev.write(offset, size, rng.next());
         }
     }
+}
+
+struct SelfDmaBackend {
+    calls: Arc<AtomicUsize>,
+    self_base: u64,
+}
+
+impl VirtioBackend for SelfDmaBackend {
+    fn device_type(&self) -> u16 {
+        2
+    }
+    fn class_code(&self) -> u32 {
+        0
+    }
+    fn features(&self) -> u64 {
+        VIRTIO_F_VERSION_1
+    }
+    fn num_queues(&self) -> u16 {
+        1
+    }
+    fn config_read(&self, _offset: u64) -> u8 {
+        0
+    }
+    fn handle(
+        &mut self,
+        _queue: u16,
+        _chain: &[VirtioDesc],
+        mem: &dyn GuestMem,
+    ) -> RhetResult<Option<u32>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let _ = mem.read_guest(self.self_base, 4)?;
+        Ok(Some(0))
+    }
+    fn reset(&mut self) {}
+}
+
+#[test]
+fn self_dma_to_mmio_window_fails_closed_without_deadlock() {
+    const BASE: u64 = 0x1000_1000;
+    let mut bus = MemBus::new("virtio-self-dma");
+    bus.map(
+        Arc::new(Dram::with_base("dram0", 0x10000, 0)) as Arc<dyn MemTarget>,
+        0,
+        MemAttrs::rw(),
+        None,
+    )
+    .expect("map dram");
+    let bus = Arc::new(bus);
+    let unit_id = UnitId::new("virtio0");
+    let sink = Arc::new(RecordingSink::default());
+    let mut irq_router = IrqRouter::new();
+    irq_router.register_line(&unit_id, "irq", IrqLine::new(sink, 1));
+    let registry = UnitRegistry::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut unit = VirtioMmioUnit::new(
+        "virtio0",
+        "test-virtio",
+        BASE,
+        VIRTIO_MMIO_SIZE,
+        Box::new(SelfDmaBackend {
+            calls: Arc::clone(&calls),
+            self_base: BASE,
+        }),
+    );
+    let mut ctx = RealizeCtx {
+        mem_bus: Some(Arc::clone(&bus)),
+        hart_id: None,
+        dma_ports: None,
+        translation_domains: None,
+        irq_domains: None,
+        world: SecurityWorld::Normal,
+        irq_router: &mut irq_router,
+        registry: &registry,
+        shared_providers: &[],
+        shared_timers: &[],
+    };
+    unit.realize(&mut ctx).expect("realize virtio-mmio unit");
+    let unit: Arc<Mutex<Box<dyn Unit>>> = Arc::new(Mutex::new(Box::new(unit)));
+    bus.map_dynamic(
+        Arc::new(UnitMemTarget::new(unit)),
+        BASE,
+        MemAttrs::rw().without_dma(),
+        None,
+    )
+    .expect("map virtio mmio");
+
+    let write_u32 = |offset: u64, value: u64| {
+        bus.write(
+            BASE + offset,
+            MemAccessSize::U32,
+            value,
+            0,
+            SecurityWorld::Root,
+        )
+        .expect("mmio write");
+    };
+    let write_bytes = |addr: u64, bytes: &[u8]| {
+        for (index, byte) in bytes.iter().enumerate() {
+            bus.write(
+                addr + index as u64,
+                MemAccessSize::U8,
+                u64::from(*byte),
+                0,
+                SecurityWorld::Root,
+            )
+            .expect("ram write");
+        }
+    };
+    // Descriptor 0: readable request; descriptor 1: writable status.
+    let mut desc = Vec::new();
+    desc.extend_from_slice(&0x400u64.to_le_bytes());
+    desc.extend_from_slice(&4u32.to_le_bytes());
+    desc.extend_from_slice(&1u16.to_le_bytes());
+    desc.extend_from_slice(&1u16.to_le_bytes());
+    write_bytes(0x100, &desc);
+    let mut desc = Vec::new();
+    desc.extend_from_slice(&0x500u64.to_le_bytes());
+    desc.extend_from_slice(&1u32.to_le_bytes());
+    desc.extend_from_slice(&2u16.to_le_bytes());
+    desc.extend_from_slice(&0u16.to_le_bytes());
+    write_bytes(0x110, &desc);
+    write_bytes(0x200, &[0u8; 2]);
+    write_bytes(0x202, &1u16.to_le_bytes());
+    write_bytes(0x204, &0u16.to_le_bytes());
+
+    write_u32(0x070, 1 | 2);
+    write_u32(0x030, 0);
+    write_u32(0x038, 8);
+    write_u32(0x080, 0x100);
+    write_u32(0x090, 0x200);
+    write_u32(0x0a0, 0x300);
+    write_u32(0x044, 1);
+    write_u32(0x024, 1);
+    write_u32(0x020, 1);
+    write_u32(0x070, 1 | 2 | 4 | 8);
+    write_u32(0x050, 0);
+
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let used_idx = bus
+        .read(0x302, MemAccessSize::U16, 0, SecurityWorld::Root)
+        .expect("used idx") as u16;
+    assert_eq!(used_idx, 1);
+    let status = bus
+        .read(0x500, MemAccessSize::U8, 0, SecurityWorld::Root)
+        .expect("status byte") as u8;
+    assert_eq!(status, 1);
 }

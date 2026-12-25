@@ -1,20 +1,20 @@
 //! NPU compute execution for INT8 GEMM and softmax descriptors.
 
 use super::device::Npu;
-use super::regs::{GEMM_MAX_BYTES, SOFTMAX_MAX_ELEMENTS};
+use super::regs::{GEMM_MAX_BYTES, GEMM_MAX_MACS, SOFTMAX_MAX_ELEMENTS};
 use crate::desc::{completion, dtype, opcode, Descriptor, FLAG_RELU};
 
 impl Npu {
-    pub(super) fn execute(&self, descriptor: &Descriptor) -> u32 {
+    pub(super) fn execute(&self, descriptor: &Descriptor, mac_budget: &mut u64) -> u32 {
         match descriptor.opcode {
             opcode::NOP | opcode::SYNC => completion::DONE,
-            opcode::GEMM_INT8 => self.execute_gemm_int8(descriptor),
+            opcode::GEMM_INT8 => self.execute_gemm_int8(descriptor, mac_budget),
             opcode::SOFTMAX => self.execute_softmax(descriptor),
             _ => completion::INVALID_OPCODE,
         }
     }
 
-    fn execute_gemm_int8(&self, descriptor: &Descriptor) -> u32 {
+    fn execute_gemm_int8(&self, descriptor: &Descriptor, mac_budget: &mut u64) -> u32 {
         if descriptor.dtype != dtype::INT8
             || descriptor.flags & !FLAG_RELU != 0
             || descriptor.scale != 0
@@ -26,6 +26,12 @@ impl Npu {
         let n = u64::from(descriptor.n);
         let k = u64::from(descriptor.k);
         if m == 0 || n == 0 || k == 0 {
+            return completion::OUT_OF_RANGE;
+        }
+        let Some(macs) = m.checked_mul(n).and_then(|value| value.checked_mul(k)) else {
+            return completion::OUT_OF_RANGE;
+        };
+        if macs > GEMM_MAX_MACS || macs > *mac_budget {
             return completion::OUT_OF_RANGE;
         }
         let Some(a_len) = m.checked_mul(k) else {
@@ -78,6 +84,7 @@ impl Npu {
         if output.try_reserve_exact(output_len).is_err() {
             return completion::OUT_OF_RANGE;
         }
+        *mac_budget = mac_budget.saturating_sub(macs);
         for i in 0..m_usize {
             for j in 0..n_usize {
                 let mut acc = 0i32;

@@ -1,15 +1,19 @@
 //! Adversarial guest-input hardening and deterministic fuzz checks for the
 //! closeout GUEST-HARDEN item (NPU, GPGPU, DMA, virtqueue, virtio-iommu).
 
+use rhetsim_component_conformance::TestPlatform;
 use rhetsim_dpu_sapphire::blk::SramVirtioBlk;
 use rhetsim_dpu_sapphire::DpuMemory;
 use rhetsim_gpgpu_sagora::{cmd_proc, Gpgpu};
 use rhetsim_io_dma::DmaEngine;
+use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::backend::transaction::{Request, RequestOp, TransactionEngine};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{GuestMem, MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_kit::rhetsim_core::mem_handle::UnitMemTarget;
 use rhetsim_kit::security::SecurityWorld;
+use rhetsim_kit::unit::Unit;
 use rhetsim_mem_dram::Dram;
 use rhetsim_npu_selfdef::desc::{completion, dtype, opcode, Descriptor};
 use rhetsim_npu_selfdef::{
@@ -160,6 +164,210 @@ fn npu_queue_base_overflow_reports_bad_address() {
         npu.read(REG_QUEUE_HEAD, MemAccessSize::U32).unwrap() as u32,
         2
     );
+}
+
+#[test]
+fn npu_self_dma_to_own_mmio_fails_closed_without_deadlock() {
+    let bus = bus_with_dram(0x10000);
+    let npu = Npu::with_bus("npu0", NPU_BASE, Arc::clone(&bus));
+    let unit: Arc<Mutex<Box<dyn Unit>>> = Arc::new(Mutex::new(Box::new(npu)));
+    bus.map_dynamic(
+        Arc::new(UnitMemTarget::new(unit)),
+        NPU_BASE,
+        MemAttrs::rw().without_dma(),
+        None,
+    )
+    .expect("map npu mmio");
+    let write = |offset: u64, value: u64| {
+        bus.write(
+            NPU_BASE + offset,
+            MemAccessSize::U32,
+            value,
+            0,
+            SecurityWorld::Root,
+        )
+        .expect("mmio write");
+    };
+    write(REG_QUEUE_BASE_LO, NPU_BASE);
+    write(REG_QUEUE_BASE_HI, 0);
+    write(REG_QUEUE_SIZE, u64::from(NPU_QUEUE_SIZE));
+    write(REG_CONTROL, 1);
+    write(REG_QUEUE_TAIL, 1);
+    write(REG_DOORBELL, 1);
+
+    let read = |offset: u64| {
+        bus.read(
+            NPU_BASE + offset,
+            MemAccessSize::U32,
+            0,
+            SecurityWorld::Root,
+        )
+        .expect("mmio read") as u32
+    };
+    assert_eq!(read(REG_ERROR), completion::BAD_ADDRESS);
+    assert_eq!(read(REG_QUEUE_HEAD), 1);
+}
+
+#[test]
+fn npu_gemm_output_to_own_mmio_fails_closed() {
+    let bus = bus_with_dram(0x10000);
+    let npu = Npu::with_bus("npu0", NPU_BASE, Arc::clone(&bus));
+    let unit: Arc<Mutex<Box<dyn Unit>>> = Arc::new(Mutex::new(Box::new(npu)));
+    bus.map_dynamic(
+        Arc::new(UnitMemTarget::new(unit)),
+        NPU_BASE,
+        MemAttrs::rw().without_dma(),
+        None,
+    )
+    .expect("map npu mmio");
+    let descriptor = Descriptor {
+        opcode: opcode::GEMM_INT8,
+        input_addr: 0x4000,
+        input_len: 8,
+        output_addr: NPU_BASE,
+        output_len: 16,
+        m: 2,
+        n: 2,
+        k: 2,
+        dtype: dtype::INT8,
+        ..Descriptor::default()
+    };
+    npu_write_descriptor(&bus, 0, &descriptor);
+    let write = |offset: u64, value: u64| {
+        bus.write(
+            NPU_BASE + offset,
+            MemAccessSize::U32,
+            value,
+            0,
+            SecurityWorld::Root,
+        )
+        .expect("mmio write");
+    };
+    write(REG_QUEUE_BASE_LO, NPU_QUEUE_BASE);
+    write(REG_QUEUE_BASE_HI, 0);
+    write(REG_QUEUE_SIZE, u64::from(NPU_QUEUE_SIZE));
+    write(REG_CONTROL, 1);
+    write(REG_QUEUE_TAIL, 1);
+    write(REG_DOORBELL, 1);
+    assert_eq!(
+        bus.read(
+            NPU_BASE + REG_ERROR,
+            MemAccessSize::U32,
+            0,
+            SecurityWorld::Root
+        )
+        .expect("error") as u32,
+        completion::BAD_ADDRESS
+    );
+    assert_eq!(
+        bus.read(
+            NPU_BASE + REG_QUEUE_HEAD,
+            MemAccessSize::U32,
+            0,
+            SecurityWorld::Root
+        )
+        .expect("head") as u32,
+        1
+    );
+}
+
+#[test]
+fn realizer_marks_device_mmio_as_non_dma() {
+    let class = rhetsim_npu_selfdef::npu_class().expect("npu class");
+    let platform = TestPlatform::new(&class, serde_json::json!({}), FidelityLevel::Functional, 1)
+        .expect("conformance platform");
+    let write = |offset: u64, value: u64| {
+        platform
+            .mmio_write(offset, MemAccessSize::U32, value)
+            .expect("mmio write");
+    };
+    write(REG_QUEUE_BASE_LO, rhetsim_component_conformance::DUT_BASE);
+    write(REG_QUEUE_BASE_HI, 0);
+    write(REG_QUEUE_SIZE, u64::from(NPU_QUEUE_SIZE));
+    write(REG_CONTROL, 1);
+    write(REG_QUEUE_TAIL, 1);
+    write(REG_DOORBELL, 1);
+    let error = platform
+        .mmio_read(REG_ERROR, MemAccessSize::U32)
+        .expect("error") as u32;
+    assert_eq!(error, completion::BAD_ADDRESS);
+    let head = platform
+        .mmio_read(REG_QUEUE_HEAD, MemAccessSize::U32)
+        .expect("head") as u32;
+    assert_eq!(head, 1);
+}
+
+#[test]
+fn npu_gemm_mac_budget_rejects_oversized_descriptor() {
+    let (bus, npu) = npu_platform();
+    // Fits every byte cap, but m*n*k = 1_114_112 exceeds GEMM_MAX_MACS.
+    npu_write_descriptor(
+        &bus,
+        0,
+        &Descriptor {
+            opcode: opcode::GEMM_INT8,
+            input_addr: 0x4000,
+            input_len: 8_704,
+            output_addr: 0x5000,
+            output_len: 262_144,
+            m: 256,
+            n: 256,
+            k: 17,
+            dtype: dtype::INT8,
+            ..Descriptor::default()
+        },
+    );
+    npu_configure(&npu, NPU_QUEUE_BASE);
+    npu.write(REG_QUEUE_TAIL, MemAccessSize::U32, 1).unwrap();
+    npu.write(REG_DOORBELL, MemAccessSize::U32, 1).unwrap();
+    assert_eq!(
+        npu.read(REG_ERROR, MemAccessSize::U32).unwrap() as u32,
+        completion::OUT_OF_RANGE
+    );
+}
+
+#[test]
+fn npu_gemm_doorbell_mac_budget_is_cumulative() {
+    let (bus, npu) = npu_platform();
+    let descriptor = Descriptor {
+        opcode: opcode::GEMM_INT8,
+        input_addr: 0x4000,
+        input_len: 32_768,
+        output_addr: 0xC000,
+        output_len: 16_384,
+        m: 64,
+        n: 64,
+        k: 256,
+        dtype: dtype::INT8,
+        ..Descriptor::default()
+    };
+    for index in 0..5u32 {
+        npu_write_descriptor(&bus, index, &descriptor);
+    }
+    npu_configure(&npu, NPU_QUEUE_BASE);
+    npu.write(REG_QUEUE_TAIL, MemAccessSize::U32, 5).unwrap();
+    npu.write(REG_DOORBELL, MemAccessSize::U32, 1).unwrap();
+    assert_eq!(
+        npu.read(REG_ERROR, MemAccessSize::U32).unwrap() as u32,
+        completion::OUT_OF_RANGE
+    );
+    assert_eq!(
+        npu.read(REG_QUEUE_HEAD, MemAccessSize::U32).unwrap() as u32,
+        5
+    );
+    let status = |index: u64| {
+        bus.read(
+            NPU_QUEUE_BASE + index * NPU_DESC_SIZE + 0x3C,
+            MemAccessSize::U32,
+            0,
+            SecurityWorld::Root,
+        )
+        .expect("status read") as u32
+    };
+    for index in 0..4 {
+        assert_eq!(status(index), completion::DONE, "descriptor {index}");
+    }
+    assert_eq!(status(4), completion::OUT_OF_RANGE);
 }
 
 #[test]

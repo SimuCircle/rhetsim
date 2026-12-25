@@ -115,6 +115,8 @@ pub struct MemAttrs {
     pub cacheable: bool,
     /// 安全属性，默认 NonSecure
     pub security: MemSecurity,
+    /// 是否允许设备 DMA 访问该映射（默认允许；MMIO/设备寄存器映射应关闭）
+    pub dma_allowed: bool,
 }
 
 impl MemAttrs {
@@ -126,6 +128,7 @@ impl MemAttrs {
             executable: false,
             cacheable: true,
             security: MemSecurity::NonSecure,
+            dma_allowed: true,
         }
     }
 
@@ -137,6 +140,7 @@ impl MemAttrs {
             executable: false,
             cacheable: true,
             security: MemSecurity::NonSecure,
+            dma_allowed: true,
         }
     }
 
@@ -148,7 +152,14 @@ impl MemAttrs {
             executable: true,
             cacheable: true,
             security: MemSecurity::NonSecure,
+            dma_allowed: true,
         }
+    }
+
+    /// 禁止设备 DMA 访问此映射（MMIO/设备寄存器等不可重入目标）。
+    pub fn without_dma(mut self) -> Self {
+        self.dma_allowed = false;
+        self
     }
 }
 

@@ -677,3 +677,64 @@ fn byte_ranges_are_chunked_and_cross_mapping_boundaries() {
         .iter()
         .all(|len| *len <= first_len));
 }
+
+#[test]
+fn device_dma_rejects_non_dma_mappings_but_cpu_access_still_works() {
+    let mut bus = MemBus::new("dma-policy");
+    bus.map(
+        Arc::new(TestRam::new(0x1000, 0x100)) as Arc<dyn MemTarget>,
+        0x1000,
+        MemAttrs::rw(),
+        None,
+    )
+    .expect("map ram");
+    bus.map(
+        Arc::new(TestRam::new(0x2000, 0x100)) as Arc<dyn MemTarget>,
+        0x2000,
+        MemAttrs::rw().without_dma(),
+        None,
+    )
+    .expect("map device");
+
+    // CPU/MMIO accesses to a device mapping remain valid.
+    assert!(bus
+        .write(0x2000, MemAccessSize::U32, 0x42, 0, SecurityWorld::Normal)
+        .is_ok());
+    assert_eq!(
+        bus.read(0x2000, MemAccessSize::U32, 0, SecurityWorld::Normal)
+            .expect("cpu read"),
+        0x42
+    );
+
+    // Every DMA path refuses the device mapping before touching the target.
+    let error = bus
+        .read_bytes(0x2000, 4, 0, SecurityWorld::Normal)
+        .expect_err("bulk DMA read must fail");
+    assert!(matches!(error, RhetError::PermissionDenied(_)), "{error}");
+    let error = bus
+        .write_bytes(0x2000, &[1, 2, 3, 4], 0, SecurityWorld::Normal)
+        .expect_err("bulk DMA write must fail");
+    assert!(matches!(error, RhetError::PermissionDenied(_)), "{error}");
+    assert!(matches!(
+        bus.dma_read(0x2000, MemAccessSize::U32, 0, SecurityWorld::Normal),
+        Err(RhetError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        bus.dma_write(0x2000, MemAccessSize::U32, 1, 0, SecurityWorld::Normal),
+        Err(RhetError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        bus.validate_bytes(0x2000, 4, MemAccessKind::Write, 0, SecurityWorld::Normal),
+        Err(RhetError::PermissionDenied(_))
+    ));
+
+    // Normal RAM mappings remain DMA-accessible.
+    bus.dma_write(0x1000, MemAccessSize::U32, 7, 0, SecurityWorld::Normal)
+        .expect("ram dma write");
+    assert_eq!(
+        bus.read_bytes(0x1000, 4, 0, SecurityWorld::Normal)
+            .expect("ram dma read")
+            .as_slice(),
+        &7u32.to_le_bytes()
+    );
+}

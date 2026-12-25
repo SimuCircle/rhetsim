@@ -458,6 +458,48 @@ impl MemBus {
             .write_from(addr - mapping.base, size, val, initiator_id)
     }
 
+    /// 设备 DMA 读取一个标量地址；拒绝访问非 DMA 映射（MMIO/设备寄存器）。
+    pub fn dma_read(
+        &self,
+        addr: u64,
+        size: MemAccessSize,
+        initiator_id: u32,
+        world: SecurityWorld,
+    ) -> RhetResult<u64> {
+        let mapping =
+            self.resolve_access(addr, size, MemAccessKind::Read, false, initiator_id, world)?;
+        Self::check_dma_target(&mapping, addr)?;
+        mapping
+            .target
+            .read_from(addr - mapping.base, size, initiator_id)
+    }
+
+    /// 设备 DMA 写入一个标量地址；拒绝访问非 DMA 映射（MMIO/设备寄存器）。
+    pub fn dma_write(
+        &self,
+        addr: u64,
+        size: MemAccessSize,
+        val: u64,
+        initiator_id: u32,
+        world: SecurityWorld,
+    ) -> RhetResult<()> {
+        let mapping =
+            self.resolve_access(addr, size, MemAccessKind::Write, false, initiator_id, world)?;
+        Self::check_dma_target(&mapping, addr)?;
+        mapping
+            .target
+            .write_from(addr - mapping.base, size, val, initiator_id)
+    }
+
+    fn check_dma_target(mapping: &MemMapping, addr: u64) -> RhetResult<()> {
+        if !mapping.attrs.dma_allowed {
+            return Err(RhetError::PermissionDenied(format!(
+                "DMA access to non-DMA mapping at {addr:#x}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Read a byte range as `initiator_id` in `world`, splitting at mapping
     /// boundaries and re-checking security per chunk.
     ///
@@ -481,6 +523,7 @@ impl MemBus {
             let mapping = self.find(cur, initiator_id)?;
             self.check_access(cur, MemAccessSize::U8, MemAccessKind::Read, initiator_id)?;
             self.check_security(cur, initiator_id, world)?;
+            Self::check_dma_target(&mapping, cur)?;
             let room = usize::try_from(mapping.base + mapping.size - cur)
                 .map_err(|_| RhetError::AddressNotMapped(cur))?;
             let chunk = room.min(len - done).min(DMA_CHUNK_BYTES);
@@ -520,6 +563,7 @@ impl MemBus {
             let mapping = self.find(cur, initiator_id)?;
             self.check_access(cur, MemAccessSize::U8, MemAccessKind::Write, initiator_id)?;
             self.check_security(cur, initiator_id, world)?;
+            Self::check_dma_target(&mapping, cur)?;
             let room = usize::try_from(mapping.base + mapping.size - cur)
                 .map_err(|_| RhetError::AddressNotMapped(cur))?;
             let chunk = room.min(data.len() - done).min(DMA_CHUNK_BYTES);
@@ -560,6 +604,7 @@ impl MemBus {
             let mapping = self.find(cur, initiator_id)?;
             self.check_access(cur, MemAccessSize::U8, kind, initiator_id)?;
             self.check_security(cur, initiator_id, world)?;
+            Self::check_dma_target(&mapping, cur)?;
             let room = usize::try_from(mapping.base + mapping.size - cur)
                 .map_err(|_| RhetError::AddressNotMapped(cur))?;
             let chunk = room.min(len - done).min(DMA_CHUNK_BYTES);

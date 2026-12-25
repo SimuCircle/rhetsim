@@ -245,7 +245,7 @@ pub(super) fn build_hotplug(
                             size: SLOT_PCI_ECAM_SIZE,
                         }),
                         SLOT_PCI_ECAM_BASE,
-                        MemAttrs::rw(),
+                        MemAttrs::rw().without_dma(),
                         None,
                     )
                     .map_err(|error| {
@@ -262,7 +262,7 @@ pub(super) fn build_hotplug(
                             size: SLOT_PCI_MMIO_SIZE,
                         }),
                         SLOT_PCI_MMIO_BASE,
-                        MemAttrs::rw(),
+                        MemAttrs::rw().without_dma(),
                         None,
                     )
                     .map_err(|error| {
