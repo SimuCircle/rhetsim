@@ -233,6 +233,36 @@ fn msix_function_mask_holds_pending_and_unmask_replays() {
 }
 
 #[test]
+fn msix_table_update_does_not_replay_while_function_masked() {
+    let (mut dev, msi) = msix_device();
+    // Enable + function mask; an unmasked addressed table entry is installed
+    // while the function mask is active.
+    dev.config_write(0x42, 2, 0xC000);
+    write_msix_entry(&mut dev, 0, 0xFEE0_0000, 0x30, 0);
+    dev.signal_vector(0);
+    assert!(
+        msi.sends.lock().unwrap().is_empty(),
+        "function-masked: table update must not replay"
+    );
+    let mut pba = [0u8; 8];
+    assert!(dev.mmio_read(MSIX_PBA_OFFSET, &mut pba));
+    assert_eq!(pba[0] & 1, 1, "vector 0 remains pending");
+
+    // Updating the table entry to a new descriptor while still masked must
+    // keep the pending bit and not deliver.
+    write_msix_entry(&mut dev, 0, 0xFEE0_1000, 0x44, 0);
+    assert!(msi.sends.lock().unwrap().is_empty());
+
+    // Clearing the function mask replays the pending vector with the latest
+    // table entry.
+    dev.config_write(0x42, 2, 0x8000);
+    assert_eq!(&*msi.sends.lock().unwrap(), &[(0, 0x44)]);
+    let mut pba = [0u8; 8];
+    assert!(dev.mmio_read(MSIX_PBA_OFFSET, &mut pba));
+    assert_eq!(pba[0] & 1, 0);
+}
+
+#[test]
 fn msix_table_writes_are_atomic_per_access() {
     let (mut dev, msi) = msix_device();
     write_msix_entry(&mut dev, 0, 0xFEE0_0000, 0x30, 1);
@@ -354,6 +384,7 @@ fn generic_pci_host_accepts_virtio_pci_at_realize() {
     let mut ctx = RealizeCtx {
         mem_bus: Some(mem_bus),
         hart_id: None,
+        initiator_id: 0,
         dma_ports: None,
         translation_domains: None,
         irq_domains: None,
@@ -627,6 +658,7 @@ fn production_virtio_pci_supports_slot_attachment_and_power_gate() {
     let mut ctx = RealizeCtx {
         mem_bus: Some(mem_bus),
         hart_id: None,
+        initiator_id: 0,
         dma_ports: None,
         translation_domains: None,
         irq_domains: None,
@@ -913,6 +945,7 @@ fn slot_detach_clears_asserted_intx_before_dropping_sender() {
     let mut ctx = RealizeCtx {
         mem_bus: Some(mem_bus),
         hart_id: None,
+        initiator_id: 0,
         dma_ports: None,
         translation_domains: None,
         irq_domains: None,
