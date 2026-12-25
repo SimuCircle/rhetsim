@@ -5,6 +5,7 @@ use crate::cpu::state::RiscvCpu;
 use crate::csr::{self, CsrFile};
 use crate::engine::jit::{FastTlbEntry, HelperContext, JitCpuState, FAST_TLB_SIZE};
 use crate::isa::arch::priv_name;
+use crate::isa::arch::FastTlb;
 use crate::isa::fp_math;
 use crate::isa::mmu;
 use crate::isa::pmp;
@@ -45,12 +46,7 @@ impl RiscvCpu {
 
     // ── JIT helpers ────────────────────────────────────────────
 
-    fn fill_fast_tlb(
-        tlb: &mut [FastTlbEntry; FAST_TLB_SIZE],
-        va: u64,
-        pa: u64,
-        dram: Option<(usize, u64, u64)>,
-    ) {
+    fn fill_fast_tlb(tlb: &FastTlb, va: u64, pa: u64, dram: Option<(usize, u64, u64)>) {
         if let Some((host_ptr, base, dram_size)) = dram {
             if pa >= base && pa < base.saturating_add(dram_size) {
                 let va_page = va >> 12;
@@ -59,10 +55,18 @@ impl RiscvCpu {
                     .wrapping_sub(base)
                     .wrapping_add(pa & !0xFFF)
                     .wrapping_sub(va & !0xFFF);
-                tlb[idx] = FastTlbEntry {
-                    tag: va_page,
-                    addend,
-                };
+                // SAFETY: the entry is interior-mutable storage shared with
+                // JIT code; write through the raw pointer without creating a
+                // Rust reference to the entry.
+                unsafe {
+                    std::ptr::write(
+                        tlb.entry_ptr(idx),
+                        FastTlbEntry {
+                            tag: va_page,
+                            addend,
+                        },
+                    );
+                }
             }
         }
     }
@@ -100,8 +104,15 @@ impl RiscvCpu {
         };
         if segments.len() == 1 {
             if let Some(pa) = segments.first_pa() {
-                let dram = cpu.dram_host_ptr;
-                Self::fill_fast_tlb(&mut cpu.read_fast_tlb, va, pa, dram);
+                // A fast-TLB entry covers a whole 4 KiB page. Only install it
+                // when PMP grants the access type for the entire page; pages
+                // with sub-page PMP rules must keep taking the checked slow
+                // path for every access.
+                let mode = cpu.effective_priv(mmu::AccessType::Load);
+                if pmp::check(&cpu.csr, mode, pa & !0xFFF, 0x1000, mmu::AccessType::Load) {
+                    let dram = cpu.dram_host_ptr;
+                    Self::fill_fast_tlb(&cpu.read_fast_tlb, va, pa, dram);
+                }
             }
         }
         value
@@ -133,8 +144,11 @@ impl RiscvCpu {
         }
         if segments.len() == 1 {
             if let Some(pa) = segments.first_pa() {
-                let dram = cpu.dram_host_ptr;
-                Self::fill_fast_tlb(&mut cpu.write_fast_tlb, va, pa, dram);
+                let mode = cpu.effective_priv(mmu::AccessType::Store);
+                if pmp::check(&cpu.csr, mode, pa & !0xFFF, 0x1000, mmu::AccessType::Store) {
+                    let dram = cpu.dram_host_ptr;
+                    Self::fill_fast_tlb(&cpu.write_fast_tlb, va, pa, dram);
+                }
             }
         }
         0
@@ -196,23 +210,30 @@ impl RiscvCpu {
             reservation_active: u64::from(self.arch.reservation.is_some()),
         };
 
-        // SAFETY: `self` outlives `jit.execute`; the engine has been moved
-        // into a local variable and no `&mut RiscvCpu` is live while the raw
-        // pointer is formed. Helpers only dereference it sequentially.
-        let self_ptr = self as *mut RiscvCpu as *mut u8;
-        let mut helper_ctx = HelperContext::new(self_ptr, Self::jit_load, Self::jit_store);
-        helper_ctx.read_tlb = self.read_fast_tlb.as_mut_ptr() as *mut std::ffi::c_void;
-        helper_ctx.write_tlb = self.write_fast_tlb.as_mut_ptr() as *mut std::ffi::c_void;
-        helper_ctx.cbo_zero_fn = Self::jit_cbo_zero;
-        self.jit_fault = None;
-
+        // Snapshot every `&mut self` field needed by the run before taking a
+        // raw pointer to the CPU. The engine and helper context are locals, so
+        // `self` is not accessed again until `execute_bounded` returns; all
+        // helper/fetch accesses use `self_ptr` sequentially.
         let priv_mode = self.priv_mode;
         let satp = self.csr.satp;
+        self.jit_fault = None;
+        let read_tlb = self.read_fast_tlb.as_ptr() as *mut std::ffi::c_void;
+        let write_tlb = self.write_fast_tlb.as_ptr() as *mut std::ffi::c_void;
+
+        // SAFETY: `self` outlives `jit.execute_bounded`; the engine was moved
+        // into a local variable and no Rust reference to `self` is used until
+        // the call returns. Helpers and `fetch_fn` dereference `self_ptr`
+        // one call at a time.
+        let self_ptr = self as *mut RiscvCpu as *mut u8;
+        let mut helper_ctx = HelperContext::new(self_ptr, Self::jit_load, Self::jit_store);
+        helper_ctx.read_tlb = read_tlb;
+        helper_ctx.write_tlb = write_tlb;
+        helper_ctx.cbo_zero_fn = Self::jit_cbo_zero;
 
         let fetch_fn = |pc: u64| -> Result<u64, (u64, u64)> {
-            // SAFETY: called synchronously by `jit.execute` while compiling a
-            // block; the engine is a local variable and no other CPU
-            // reference is live.
+            // SAFETY: called synchronously by `jit.execute_bounded` while
+            // compiling a block; the engine is a local variable and no other
+            // CPU reference is live.
             let cpu = unsafe { &mut *(self_ptr as *mut RiscvCpu) };
             let pa = match cpu.translate(pc, mmu::AccessType::Fetch, 2) {
                 Ok(pa) => pa,

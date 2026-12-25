@@ -1482,3 +1482,44 @@ fn jit_function_cap_rebuilds_module_and_preserves_execution() {
         "JIT function cap must rebuild the module"
     );
 }
+
+#[test]
+fn fast_tlb_respects_subpage_pmp_permissions() {
+    for jit in [false, true] {
+        let mut cpu = cpu_with_ram("fast-tlb-pmp", 0x1_0000, 0);
+        cpu.set_jit_enabled(jit);
+        cpu.set_jit_hot_threshold(1);
+        // S-mode PMP: entry 0 allows a 64-byte code region at 0; entry 1
+        // allows only the 4 bytes at 0x1000..0x1004 inside data page 0x1000.
+        // Everything else in S-mode defaults to deny.
+        cpu.csr_mut().pmpaddr[0] = 64 / 8 - 1; // NAPOT 64 bytes at 0
+        cpu.csr_mut().pmpcfg[0] = 0x1D; // NAPOT | R | X
+        cpu.csr_mut().pmpaddr[1] = 0x1000 >> 2;
+        cpu.csr_mut().pmpcfg[0] |= 0x11 << 8; // NA4 | R
+        cpu.load_binary(&0x1122_3344u32.to_le_bytes(), 0x1000)
+            .expect("load data");
+        let program = [
+            (1 << 12) | (1 << 7) | 0x37, // lui x1, 1 -> 0x1000
+            i_type(0x03, 2, 2, 1, 0),    // lw x2, 0(x1) allowed
+            i_type(0x03, 3, 2, 1, 4),    // lw x3, 4(x1) denied
+            0x0000_0073,                 // ecall
+        ];
+        for (index, insn) in program.iter().enumerate() {
+            cpu.load_binary(&insn.to_le_bytes(), (index * 4) as u64)
+                .expect("load program");
+        }
+        cpu.set_priv_mode(csr::PRV_S);
+        cpu.set_pc(0);
+        cpu.exec(100).expect("execute");
+
+        assert!(cpu.is_halted(), "jit={jit} pc={:#x}", cpu.pc());
+        assert_eq!(cpu.csr().mcause, 5, "load access fault jit={jit}");
+        assert_eq!(cpu.csr().mtval, 0x1004, "jit={jit}");
+        assert_eq!(cpu.reg(2), 0x1122_3344, "first load allowed jit={jit}");
+        assert_eq!(cpu.reg(3), 0, "sub-page denied load must not run jit={jit}");
+        if jit {
+            let stats = cpu.jit_stats().expect("jit stats");
+            assert!(stats.0 > 0, "JIT must compile the block: {stats:?}");
+        }
+    }
+}

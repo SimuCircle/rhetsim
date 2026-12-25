@@ -4,6 +4,46 @@ use crate::isa::csr::{self, CsrFile};
 use crate::isa::mmu::{self, FastTlbEntry, Tlb, FAST_TLB_SIZE};
 use crate::isa::profile::RiscvCpuType;
 use crate::isa::rvv_census;
+use std::cell::UnsafeCell;
+
+/// Fast-TLB table shared with JIT-generated code through raw pointers.
+///
+/// Entries use `UnsafeCell` because generated code reads/writes the table
+/// without going through Rust references. `RiscvCpu` mutates entries only
+/// under `&mut self` or synchronously while executing a block on that same
+/// hart; shared references never expose the entries.
+pub(crate) struct FastTlb {
+    entries: Box<[UnsafeCell<FastTlbEntry>; FAST_TLB_SIZE]>,
+}
+
+// SAFETY: the table is owned by one CPU and only mutated during exclusive
+// execution (`&mut self`) or by generated code on the executing thread.
+unsafe impl Send for FastTlb {}
+// SAFETY: shared access is only used to read counters/state outside the
+// table; no `&self` method exposes or mutates these entries concurrently.
+unsafe impl Sync for FastTlb {}
+
+impl FastTlb {
+    fn new() -> Self {
+        Self {
+            entries: Box::new(std::array::from_fn(|_| {
+                UnsafeCell::new(FastTlbEntry::invalid())
+            })),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &UnsafeCell<FastTlbEntry>> {
+        self.entries.iter()
+    }
+
+    pub(crate) fn as_ptr(&self) -> *mut FastTlbEntry {
+        self.entries.as_ptr() as *mut FastTlbEntry
+    }
+
+    pub(crate) fn entry_ptr(&self, index: usize) -> *mut FastTlbEntry {
+        self.entries[index].get()
+    }
+}
 
 /// Result of executing one instruction or taking a trap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,8 +97,8 @@ pub struct ArchState {
     /// next instruction retires.
     pub(crate) irq_check_pending: bool,
     pub(crate) tlb: Tlb,
-    pub(crate) read_fast_tlb: Box<[FastTlbEntry; FAST_TLB_SIZE]>,
-    pub(crate) write_fast_tlb: Box<[FastTlbEntry; FAST_TLB_SIZE]>,
+    pub(crate) read_fast_tlb: FastTlb,
+    pub(crate) write_fast_tlb: FastTlb,
 }
 
 impl ArchState {
@@ -82,8 +122,8 @@ impl ArchState {
             suppress_instret: false,
             irq_check_pending: false,
             tlb: mmu::Tlb::new(),
-            read_fast_tlb: Box::new([FastTlbEntry::invalid(); FAST_TLB_SIZE]),
-            write_fast_tlb: Box::new([FastTlbEntry::invalid(); FAST_TLB_SIZE]),
+            read_fast_tlb: FastTlb::new(),
+            write_fast_tlb: FastTlb::new(),
         }
     }
 
@@ -176,11 +216,17 @@ impl ArchState {
     }
 
     pub(crate) fn flush_fast_tlb(&mut self) {
-        for e in self.read_fast_tlb.iter_mut() {
-            e.tag = u64::MAX;
+        // Entries use `UnsafeCell` because generated JIT code can read and
+        // write the tables through raw pointers between helper calls. Clear
+        // through raw writes without forming Rust references to the entries.
+        for e in self.read_fast_tlb.iter() {
+            // SAFETY: this thread holds `&mut self` and no JIT block is
+            // executing; the write targets the interior-mutable entry.
+            unsafe { std::ptr::write(e.get(), FastTlbEntry::invalid()) };
         }
-        for e in self.write_fast_tlb.iter_mut() {
-            e.tag = u64::MAX;
+        for e in self.write_fast_tlb.iter() {
+            // SAFETY: same as above.
+            unsafe { std::ptr::write(e.get(), FastTlbEntry::invalid()) };
         }
     }
 
