@@ -431,6 +431,71 @@ pub trait BoundarySync: Send + Sync {
     fn next_event_ns(&self) -> Option<u64>;
 }
 
+/// Optional power mailbox/state capability of a boundary.
+pub trait BoundaryPowerOps: Send {
+    /// Drain guest power requests.
+    fn take_power_requests(&mut self) -> RhetResult<Vec<BoundaryPowerRequest>> {
+        Ok(Vec::new())
+    }
+    /// Latch a power completion into the requesting side's status register.
+    fn complete_power_request(&mut self, _completion: BoundaryPowerCompletion) -> RhetResult<()> {
+        Err(RhetError::NotSupported("boundary power completion"))
+    }
+    /// Publish the peer domain's power state for `side`'s POWER_STATE read.
+    fn set_power_state(
+        &mut self,
+        _side: BoundarySideId,
+        _state: DomainPowerState,
+    ) -> RhetResult<()> {
+        Err(RhetError::NotSupported("boundary power state"))
+    }
+}
+
+/// Optional observation-probe capability of a boundary.
+pub trait BoundaryProbeOps: Send {
+    /// Read a boundary-owned observation without consuming protocol state.
+    fn probe(&self, _side: BoundarySideId, _probe: &BoundaryProbe) -> RhetResult<u64> {
+        Err(RhetError::NotSupported("boundary probe"))
+    }
+}
+
+/// Optional QoS contract/timed-adapter capability of a boundary.
+pub trait BoundaryQosOps: Send {
+    /// Runtime timed QoS adapter of fabric-port boundaries.
+    fn timed_qos(&self) -> Option<std::sync::Arc<rhetsim_core::qos::TimedQosAdapter>> {
+        None
+    }
+    /// Declared QoS timing profile, when this boundary enforces one.
+    fn qos_profile(&self) -> Option<QosProfile> {
+        None
+    }
+    /// Plan deterministic request completions against this boundary's QoS
+    /// contract/test double.
+    fn qos_plan(&self, _requests: &[QosRequest]) -> RhetResult<Vec<QosCompletion>> {
+        Err(RhetError::NotSupported("boundary QoS"))
+    }
+    /// Declarative traffic class label for this boundary's QoS traffic.
+    fn qos_class(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// Optional security-world capability of a boundary.
+pub trait BoundarySecurityOps: Send {
+    /// Security world presented on a side.
+    fn security_world(&self, _side: BoundarySideId) -> RhetResult<MemSecurity> {
+        Err(RhetError::NotSupported("boundary security world"))
+    }
+}
+
+/// Optional function-level reset capability of a boundary.
+pub trait BoundaryFunctionResetOps: Send {
+    /// Function-level reset (PCIe FLR), not a domain or device reset.
+    fn reset_function(&mut self, _side: BoundarySideId) -> RhetResult<()> {
+        Err(RhetError::NotSupported("boundary function reset"))
+    }
+}
+
 /// A platform-owned cross-domain interaction surface.
 pub trait Boundary: Send {
     /// Boundary id.
@@ -450,61 +515,103 @@ pub trait Boundary: Send {
     /// Clear shared state and deassert outstanding IRQ lines.
     fn reset(&mut self) -> RhetResult<()>;
 
+    /// Optional power capability accessor.
+    fn power_ops(&mut self) -> Option<&mut dyn BoundaryPowerOps> {
+        None
+    }
+
+    /// Optional probe capability accessor.
+    fn probe_ops(&self) -> Option<&dyn BoundaryProbeOps> {
+        None
+    }
+
+    /// Optional QoS capability accessor.
+    fn qos_ops(&self) -> Option<&dyn BoundaryQosOps> {
+        None
+    }
+
+    /// Optional security capability accessor.
+    fn security_ops(&self) -> Option<&dyn BoundarySecurityOps> {
+        None
+    }
+
+    /// Optional function-reset capability accessor.
+    fn function_reset_ops(&mut self) -> Option<&mut dyn BoundaryFunctionResetOps> {
+        None
+    }
+
     /// Drain guest power requests; boundary kinds without a power mailbox
     /// return an empty list.
     fn take_power_requests(&mut self) -> RhetResult<Vec<BoundaryPowerRequest>> {
-        Ok(Vec::new())
+        match self.power_ops() {
+            Some(ops) => ops.take_power_requests(),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Latch a power completion into the requesting side's status register.
-    fn complete_power_request(&mut self, _completion: BoundaryPowerCompletion) -> RhetResult<()> {
-        Err(RhetError::NotSupported("boundary power completion"))
+    fn complete_power_request(&mut self, completion: BoundaryPowerCompletion) -> RhetResult<()> {
+        match self.power_ops() {
+            Some(ops) => ops.complete_power_request(completion),
+            None => Err(RhetError::NotSupported("boundary power completion")),
+        }
     }
 
     /// Publish the peer domain's power state for `side`'s POWER_STATE read.
-    fn set_power_state(
-        &mut self,
-        _side: BoundarySideId,
-        _state: DomainPowerState,
-    ) -> RhetResult<()> {
-        Err(RhetError::NotSupported("boundary power state"))
+    fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> RhetResult<()> {
+        match self.power_ops() {
+            Some(ops) => ops.set_power_state(side, state),
+            None => Err(RhetError::NotSupported("boundary power state")),
+        }
     }
 
     /// Read a boundary-owned observation without consuming protocol state.
-    fn probe(&self, _side: BoundarySideId, _probe: &BoundaryProbe) -> RhetResult<u64> {
-        Err(RhetError::NotSupported("boundary probe"))
+    fn probe(&self, side: BoundarySideId, probe: &BoundaryProbe) -> RhetResult<u64> {
+        match self.probe_ops() {
+            Some(ops) => ops.probe(side, probe),
+            None => Err(RhetError::NotSupported("boundary probe")),
+        }
     }
 
     /// Runtime timed QoS adapter of fabric-port boundaries (A3); other
     /// boundary kinds return `None`.
     fn timed_qos(&self) -> Option<std::sync::Arc<rhetsim_core::qos::TimedQosAdapter>> {
-        None
+        self.qos_ops().and_then(|ops| ops.timed_qos())
     }
 
     /// Function-level reset (PCIe FLR), not a domain or device reset.
-    fn reset_function(&mut self, _side: BoundarySideId) -> RhetResult<()> {
-        Err(RhetError::NotSupported("boundary function reset"))
+    fn reset_function(&mut self, side: BoundarySideId) -> RhetResult<()> {
+        match self.function_reset_ops() {
+            Some(ops) => ops.reset_function(side),
+            None => Err(RhetError::NotSupported("boundary function reset")),
+        }
     }
 
     /// Declared QoS timing profile, when this boundary enforces one.
     fn qos_profile(&self) -> Option<QosProfile> {
-        None
+        self.qos_ops().and_then(|ops| ops.qos_profile())
     }
 
     /// Plan deterministic request completions against this boundary's QoS
     /// contract/test double.
-    fn qos_plan(&self, _requests: &[QosRequest]) -> RhetResult<Vec<QosCompletion>> {
-        Err(RhetError::NotSupported("boundary QoS"))
+    fn qos_plan(&self, requests: &[QosRequest]) -> RhetResult<Vec<QosCompletion>> {
+        match self.qos_ops() {
+            Some(ops) => ops.qos_plan(requests),
+            None => Err(RhetError::NotSupported("boundary QoS")),
+        }
     }
 
     /// Declarative traffic class label for this boundary's QoS traffic.
     fn qos_class(&self) -> Option<&str> {
-        None
+        self.qos_ops().and_then(|ops| ops.qos_class())
     }
 
     /// Security world presented on a side.
-    fn security_world(&self, _side: BoundarySideId) -> RhetResult<MemSecurity> {
-        Err(RhetError::NotSupported("boundary security world"))
+    fn security_world(&self, side: BoundarySideId) -> RhetResult<MemSecurity> {
+        match self.security_ops() {
+            Some(ops) => ops.security_world(side),
+            None => Err(RhetError::NotSupported("boundary security world")),
+        }
     }
 
     /// Synchronize boundary state to virtual time `time_ns` (quantum/step

@@ -1,5 +1,6 @@
 use rhetsim_core::bus::irq_bus::IrqRouter;
 use rhetsim_core::error::RhetResult;
+use rhetsim_core::pci::{PciFunction, PciSlotHost};
 use rhetsim_core::registry::UnitRegistry;
 use rhetsim_core::unit::QuiesceStatus;
 use rhetsim_core::unit::RealizeCtx;
@@ -400,7 +401,7 @@ rhetsim_kit::unit::unit_capabilities! {
 }
 
 impl rhetsim_core::unit::SlotEndpoint for EndpointUnit {
-    fn attach(&mut self, _host: &mut dyn std::any::Any, binding: &SlotBinding) -> RhetResult<()> {
+    fn attach(&mut self, _host: &mut dyn PciSlotHost, binding: &SlotBinding) -> RhetResult<()> {
         self.log.lock().unwrap().push(format!(
             "attach:bdf={:?}:intx={:?}",
             binding.bdf, binding.intx
@@ -412,13 +413,13 @@ impl rhetsim_core::unit::SlotEndpoint for EndpointUnit {
         }
         Ok(())
     }
-    fn detach(&mut self, _host: &mut dyn std::any::Any, _binding: &SlotBinding) -> RhetResult<()> {
+    fn detach(&mut self, _host: &mut dyn PciSlotHost, _binding: &SlotBinding) -> RhetResult<()> {
         self.log.lock().unwrap().push("detach".to_string());
         Ok(())
     }
     fn set_power(
         &mut self,
-        _host: &mut dyn std::any::Any,
+        _host: &mut dyn PciSlotHost,
         _binding: &SlotBinding,
         on: bool,
     ) -> RhetResult<()> {
@@ -435,7 +436,7 @@ impl rhetsim_core::unit::SlotEndpoint for EndpointUnit {
     }
     fn set_attention(
         &mut self,
-        _host: &mut dyn std::any::Any,
+        _host: &mut dyn PciSlotHost,
         _binding: &SlotBinding,
         asserted: bool,
     ) -> RhetResult<()> {
@@ -478,7 +479,49 @@ fn endpoint_controller(
     (controller, log)
 }
 
-fn env_step_with_host(controller: &mut HotplugController, host: &mut u8) -> Vec<SlotCompletion> {
+struct DummyHost;
+
+impl PciSlotHost for DummyHost {
+    fn bind_slot_function(
+        &mut self,
+        _bdf: (u8, u8, u8),
+        _device: Box<dyn PciFunction>,
+    ) -> RhetResult<()> {
+        Ok(())
+    }
+
+    fn detach_slot_function(&mut self, _bdf: (u8, u8, u8)) -> RhetResult<()> {
+        Ok(())
+    }
+
+    fn set_slot_presence(&mut self, _bdf: (u8, u8, u8), _present: bool) -> RhetResult<()> {
+        Ok(())
+    }
+
+    fn set_slot_power(&mut self, _bdf: (u8, u8, u8), _on: bool) -> RhetResult<()> {
+        Ok(())
+    }
+
+    fn set_slot_attention(&mut self, _bdf: (u8, u8, u8), _asserted: bool) -> RhetResult<()> {
+        Ok(())
+    }
+
+    fn slot_power_on(&self, _bdf: (u8, u8, u8)) -> Option<bool> {
+        None
+    }
+
+    fn endpoint_msi_sender_for(
+        &self,
+        _fixed_irq: Option<u32>,
+    ) -> Option<Arc<dyn rhetsim_core::irq::MsiSender>> {
+        None
+    }
+}
+
+fn env_step_with_host(
+    controller: &mut HotplugController,
+    host: &mut DummyHost,
+) -> Vec<SlotCompletion> {
     let mut irq_router = IrqRouter::new();
     let registry = UnitRegistry::new();
     let mut env = SlotRealizeEnv {
@@ -499,7 +542,7 @@ fn slot_endpoint_hooks_follow_lifecycle_order() {
         fail_power: false,
     };
     let (mut controller, log) = endpoint_controller(behavior, false, false);
-    let mut host = 0u8;
+    let mut host = DummyHost;
     controller.submit(request(1, "slot0", SlotAction::Plug { template: None }));
     let completions = env_step_with_host(&mut controller, &mut host);
     assert_eq!(completions[0].outcome, SlotOutcome::Completed);
@@ -540,7 +583,7 @@ fn slot_endpoint_failures_roll_back_state() {
         fail_power: false,
     };
     let (mut controller, log) = endpoint_controller(behavior, true, false);
-    let mut host = 0u8;
+    let mut host = DummyHost;
     controller.submit(request(1, "slot0", SlotAction::Plug { template: None }));
     let completions = env_step_with_host(&mut controller, &mut host);
     assert_eq!(completions[0].outcome, SlotOutcome::Error);

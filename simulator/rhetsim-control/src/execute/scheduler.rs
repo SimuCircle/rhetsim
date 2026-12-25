@@ -34,7 +34,7 @@ pub(super) fn drain_platform_qos(platform: &Platform, timeline: Option<&Timeline
     let adapters: Vec<Arc<rhetsim_core::qos::TimedQosAdapter>> = platform
         .boundaries()
         .iter()
-        .filter_map(|boundary| boundary.timed_qos())
+        .filter_map(|boundary| boundary.qos_ops().and_then(|ops| ops.timed_qos()))
         .collect();
     crate::qos_timing::drain_qos_completions(&adapters, timeline);
 }

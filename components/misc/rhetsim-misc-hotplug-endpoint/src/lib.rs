@@ -6,6 +6,7 @@
 
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::mem::MemAccessSize;
+use rhetsim_kit::pci::PciSlotHost;
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{
     unit_capabilities, HostPoll, MemTargetCapability, QuiesceStatus, SlotEndpoint, Unit, UnitId,
@@ -77,7 +78,7 @@ impl Unit for HotplugEndpoint {
 impl SlotEndpoint for HotplugEndpoint {
     fn attach(
         &mut self,
-        _host: &mut dyn std::any::Any,
+        _host: &mut dyn PciSlotHost,
         _binding: &rhetsim_kit::unit::SlotBinding,
     ) -> rhetsim_kit::error::RhetResult<()> {
         Ok(())
@@ -85,7 +86,7 @@ impl SlotEndpoint for HotplugEndpoint {
 
     fn detach(
         &mut self,
-        _host: &mut dyn std::any::Any,
+        _host: &mut dyn PciSlotHost,
         _binding: &rhetsim_kit::unit::SlotBinding,
     ) -> rhetsim_kit::error::RhetResult<()> {
         Ok(())
@@ -93,7 +94,7 @@ impl SlotEndpoint for HotplugEndpoint {
 
     fn set_power(
         &mut self,
-        _host: &mut dyn std::any::Any,
+        _host: &mut dyn PciSlotHost,
         _binding: &rhetsim_kit::unit::SlotBinding,
         _on: bool,
     ) -> rhetsim_kit::error::RhetResult<()> {

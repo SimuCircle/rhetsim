@@ -159,9 +159,13 @@ impl DomainSlotContainer {
         };
         let boundary = &runtime.ready_boundary;
         gate.poll(|register| {
-            boundary
-                .probe(side, &BoundaryProbe::DataRegister { index: register })
-                .map_err(|error| error.to_string())
+            let probe = BoundaryProbe::DataRegister { index: register };
+            match boundary.probe_ops() {
+                Some(ops) => ops.probe(side, &probe).map_err(|error| error.to_string()),
+                None => {
+                    Err(rhetsim_core::error::RhetError::NotSupported("boundary probe").to_string())
+                }
+            }
         })
     }
 

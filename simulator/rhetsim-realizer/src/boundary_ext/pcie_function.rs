@@ -125,11 +125,23 @@ impl Boundary for PcieFunctionBoundary {
         Ok(())
     }
 
+    fn power_ops(&mut self) -> Option<&mut dyn BoundaryPowerOps> {
+        Some(self)
+    }
+
+    fn function_reset_ops(&mut self) -> Option<&mut dyn BoundaryFunctionResetOps> {
+        Some(self)
+    }
+}
+
+impl BoundaryPowerOps for PcieFunctionBoundary {
     fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> RhetResult<()> {
         self.power_states[side.index()] = state;
         Ok(())
     }
+}
 
+impl BoundaryFunctionResetOps for PcieFunctionBoundary {
     fn reset_function(&mut self, _side: BoundarySideId) -> RhetResult<()> {
         self.routing.reset_function()
     }

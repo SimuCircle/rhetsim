@@ -60,7 +60,10 @@ RULES = [
     {
         "id": "ARCH-005",
         "roots": ("simulator", "entry/rhetsim-cli", "entry/rhetsim-builtin"),
-        "pattern": re.compile(r"\.downcast::<|\.into_any\(|\.shared_handle\("),
+        "pattern": re.compile(
+            r"\.downcast::<|\.downcast_mut::<|\.into_any\(|\.shared_handle\(|"
+            r"&\s*(?:mut\s+)?dyn\s+(?:std::any::)?Any\b"
+        ),
         "message": "type escape/downcast in platform code",
     },
     {
@@ -939,7 +942,7 @@ def self_test() -> int:
             encoding="utf-8",
         )
         (tmp / "entry/rhetsim-cli/src/lib.rs").write_text(
-            "fn f(cpu: RiscvCpu) { let _ = cpu.downcast::<Clint>(); }\n",
+            "fn f(cpu: RiscvCpu, host: &mut dyn std::any::Any) { let _ = cpu.downcast::<Clint>(); let _ = host.downcast_mut::<Clint>(); let _ = host; }\n",
             encoding="utf-8",
         )
         (tmp / "foundation/rhetsim-kit/src/lib.rs").write_text(

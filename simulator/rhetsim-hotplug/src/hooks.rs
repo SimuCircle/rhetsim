@@ -4,6 +4,7 @@ use super::container::HotplugContainer;
 use super::model::SlotTemplateSpec;
 use rhetsim_core::bus::irq_bus::IrqRouter;
 use rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_core::pci::PciSlotHost;
 use rhetsim_core::registry::UnitRegistry;
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::slot::SlotSpec;
@@ -17,8 +18,8 @@ pub struct SlotRealizeEnv<'a> {
     pub irq_router: &'a mut IrqRouter,
     /// Unit registry visible to the child realize pass.
     pub registry: &'a UnitRegistry,
-    /// Type-erased container resource host (for PCIe, the root complex).
-    pub host: Option<&'a mut dyn std::any::Any>,
+    /// Typed PCI slot host (for PCIe, the root complex).
+    pub host: Option<&'a mut dyn PciSlotHost>,
     /// Slot id -> domain memory bus used for child DMA.
     pub slot_buses: BTreeMap<String, Arc<MemBus>>,
     /// Domain -> security world lookup for hotplugged units.

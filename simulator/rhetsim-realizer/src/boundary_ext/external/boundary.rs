@@ -487,18 +487,12 @@ impl Boundary for ExternalDomainBoundary {
         self.shared.inner.lock_or_recover().reset()
     }
 
-    fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> RhetResult<()> {
-        self.shared.inner.lock_or_recover().power_states[side.index()] = state;
-        Ok(())
+    fn power_ops(&mut self) -> Option<&mut dyn BoundaryPowerOps> {
+        Some(self)
     }
 
-    fn probe(&self, _side: BoundarySideId, probe: &BoundaryProbe) -> RhetResult<u64> {
-        match probe {
-            BoundaryProbe::ExternalRoundTrips => Ok(self.roundtrips()),
-            BoundaryProbe::DataRegister { .. } => Err(RhetError::NotSupported(
-                "external_domain boundary has no shared data register",
-            )),
-        }
+    fn probe_ops(&self) -> Option<&dyn BoundaryProbeOps> {
+        Some(self)
     }
 
     fn sync(&mut self, time_ns: u64) -> RhetResult<()> {
@@ -527,6 +521,24 @@ impl Boundary for ExternalDomainBoundary {
 
     fn evidence(&self) -> Option<serde_json::Value> {
         Some(self.shared.evidence())
+    }
+}
+
+impl BoundaryPowerOps for ExternalDomainBoundary {
+    fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> RhetResult<()> {
+        self.shared.inner.lock_or_recover().power_states[side.index()] = state;
+        Ok(())
+    }
+}
+
+impl BoundaryProbeOps for ExternalDomainBoundary {
+    fn probe(&self, _side: BoundarySideId, probe: &BoundaryProbe) -> RhetResult<u64> {
+        match probe {
+            BoundaryProbe::ExternalRoundTrips => Ok(self.roundtrips()),
+            BoundaryProbe::DataRegister { .. } => Err(RhetError::NotSupported(
+                "external_domain boundary has no shared data register",
+            )),
+        }
     }
 }
 

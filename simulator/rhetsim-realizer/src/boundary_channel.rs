@@ -18,8 +18,9 @@ use rhetsim_kit::boundary::{
 };
 use rhetsim_kit::{
     encode_power_status, Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind,
-    BoundaryPowerCompletion, BoundaryPowerPhase, BoundaryPowerRequest, BoundaryPowerResult,
-    BoundaryProbe, BoundarySide, BoundarySideId, BoundaryState, DomainPowerState, PowerAction,
+    BoundaryPowerCompletion, BoundaryPowerOps, BoundaryPowerPhase, BoundaryPowerRequest,
+    BoundaryPowerResult, BoundaryProbe, BoundaryProbeOps, BoundarySide, BoundarySideId,
+    BoundaryState, DomainPowerState, PowerAction,
 };
 use std::sync::{Arc, Mutex};
 
@@ -418,6 +419,16 @@ impl Boundary for ChannelBoundary {
         reset_shared(&self.shared)
     }
 
+    fn power_ops(&mut self) -> Option<&mut dyn BoundaryPowerOps> {
+        Some(self)
+    }
+
+    fn probe_ops(&self) -> Option<&dyn BoundaryProbeOps> {
+        Some(self)
+    }
+}
+
+impl BoundaryPowerOps for ChannelBoundary {
     fn take_power_requests(&mut self) -> RhetResult<Vec<BoundaryPowerRequest>> {
         let mut shared = lock_shared(&self.shared);
         let mut requests = Vec::new();
@@ -443,7 +454,9 @@ impl Boundary for ChannelBoundary {
         lock_shared(&self.shared).power_state[side.index()] = state;
         Ok(())
     }
+}
 
+impl BoundaryProbeOps for ChannelBoundary {
     fn probe(&self, _side: BoundarySideId, probe: &BoundaryProbe) -> RhetResult<u64> {
         match probe {
             BoundaryProbe::DataRegister { index } => {
@@ -574,6 +587,12 @@ impl Boundary for DeclarativeBoundary {
         Ok(())
     }
 
+    fn power_ops(&mut self) -> Option<&mut dyn BoundaryPowerOps> {
+        Some(self)
+    }
+}
+
+impl BoundaryPowerOps for DeclarativeBoundary {
     fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> RhetResult<()> {
         self.power_states[side.index()] = state;
         Ok(())

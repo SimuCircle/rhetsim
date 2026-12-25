@@ -857,3 +857,40 @@ impl PciHost {
         }
     }
 }
+
+impl rhetsim_core::pci::PciSlotHost for PciHost {
+    fn bind_slot_function(
+        &mut self,
+        bdf: (u8, u8, u8),
+        device: Box<dyn PciFunction>,
+    ) -> RhetResult<()> {
+        PciHost::bind_slot_function(self, bdf, device)
+    }
+
+    fn detach_slot_function(&mut self, bdf: (u8, u8, u8)) -> RhetResult<()> {
+        PciHost::detach_slot_function(self, bdf)
+    }
+
+    fn set_slot_presence(&mut self, bdf: (u8, u8, u8), present: bool) -> RhetResult<()> {
+        PciHost::set_slot_presence(self, bdf, present)
+    }
+
+    fn set_slot_power(&mut self, bdf: (u8, u8, u8), on: bool) -> RhetResult<()> {
+        PciHost::set_slot_power(self, bdf, on)
+    }
+
+    fn set_slot_attention(&mut self, bdf: (u8, u8, u8), asserted: bool) -> RhetResult<()> {
+        PciHost::set_slot_attention(self, bdf, asserted)
+    }
+
+    fn slot_power_on(&self, bdf: (u8, u8, u8)) -> Option<bool> {
+        PciHost::slot_state(self, bdf).map(|slot| slot.power_on)
+    }
+
+    fn endpoint_msi_sender_for(
+        &self,
+        fixed_irq: Option<u32>,
+    ) -> Option<std::sync::Arc<dyn MsiSender>> {
+        PciHost::endpoint_msi_sender_for(self, fixed_irq)
+    }
+}

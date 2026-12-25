@@ -330,10 +330,10 @@ pub struct SlotBinding {
 
 /// Bus-specific resource hook for a container-owned slot child.
 ///
-/// The `host` argument is a type-erased container resource host (for PCIe,
-/// the root complex's `PciHost`). The slot controller calls these hooks at
-/// transaction boundaries; implementations attach/detach stable resources
-/// and must leave the host unchanged on error.
+/// The `host` argument is the typed PCI slot host (for PCIe, the root
+/// complex's `PciHost`) exposed through [`crate::pci::PciSlotHost`]. The slot
+/// controller calls these hooks at transaction boundaries; implementations
+/// attach/detach stable resources and must leave the host unchanged on error.
 pub trait SlotEndpoint: Send {
     /// Receive the slot's fixed resources before `Unit::realize`.
     ///
@@ -343,20 +343,28 @@ pub trait SlotEndpoint: Send {
         Ok(())
     }
     /// Attach the child to the container resources.
-    fn attach(&mut self, host: &mut dyn std::any::Any, binding: &SlotBinding) -> RhetResult<()>;
+    fn attach(
+        &mut self,
+        host: &mut dyn crate::pci::PciSlotHost,
+        binding: &SlotBinding,
+    ) -> RhetResult<()>;
     /// Detach the child from the container resources before unrealize/drop.
-    fn detach(&mut self, host: &mut dyn std::any::Any, binding: &SlotBinding) -> RhetResult<()>;
+    fn detach(
+        &mut self,
+        host: &mut dyn crate::pci::PciSlotHost,
+        binding: &SlotBinding,
+    ) -> RhetResult<()>;
     /// Apply slot power to the attached resources.
     fn set_power(
         &mut self,
-        host: &mut dyn std::any::Any,
+        host: &mut dyn crate::pci::PciSlotHost,
         binding: &SlotBinding,
         on: bool,
     ) -> RhetResult<()>;
     /// Apply the slot attention indicator state.
     fn set_attention(
         &mut self,
-        _host: &mut dyn std::any::Any,
+        _host: &mut dyn crate::pci::PciSlotHost,
         _binding: &SlotBinding,
         _asserted: bool,
     ) -> RhetResult<()> {

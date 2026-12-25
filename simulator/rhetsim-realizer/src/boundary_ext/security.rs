@@ -79,6 +79,12 @@ impl Boundary for SecurityBoundary {
         Ok(())
     }
 
+    fn security_ops(&self) -> Option<&dyn BoundarySecurityOps> {
+        Some(self)
+    }
+}
+
+impl BoundarySecurityOps for SecurityBoundary {
     fn security_world(&self, side: BoundarySideId) -> RhetResult<MemSecurity> {
         Ok(self.worlds[side.index()])
     }

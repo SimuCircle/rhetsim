@@ -216,7 +216,7 @@ pub fn build_platform(
     // non-free-running scope, so the scheduler's auto SyncBus advances them
     // and their deadlines enter the event-driven run loop.
     for boundary in platform.boundaries() {
-        let Some(adapter) = boundary.timed_qos() else {
+        let Some(adapter) = boundary.qos_ops().and_then(|ops| ops.timed_qos()) else {
             continue;
         };
         let scope_id = boundary.sides().iter().find_map(|side| {

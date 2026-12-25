@@ -24,6 +24,7 @@ pub mod memory_model;
 pub mod metrics;
 pub mod network;
 pub mod observability;
+pub mod pci;
 pub mod pio;
 pub mod profile;
 pub mod qos;

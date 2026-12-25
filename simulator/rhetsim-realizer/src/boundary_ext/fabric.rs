@@ -126,6 +126,12 @@ impl Boundary for FabricPortBoundary {
         Ok(())
     }
 
+    fn qos_ops(&self) -> Option<&dyn BoundaryQosOps> {
+        Some(self)
+    }
+}
+
+impl BoundaryQosOps for FabricPortBoundary {
     fn qos_profile(&self) -> Option<QosProfile> {
         self.qos.as_ref().map(|qos| *qos.profile())
     }

@@ -387,7 +387,7 @@ pub(super) fn build_hotplug(
             registry: units.inner(),
             host: host_guard
                 .as_deref_mut()
-                .map(|guard| guard as &mut dyn std::any::Any),
+                .map(|guard| guard as &mut dyn rhetsim_core::pci::PciSlotHost),
             slot_buses,
             world_map,
         }

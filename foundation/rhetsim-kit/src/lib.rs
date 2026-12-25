@@ -38,7 +38,7 @@ pub use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit
 /// nested path.
 pub use rhetsim_core::{
     backend, boot, bus, checker, diag, error, function_reset, host, iommu, mem, memory_model,
-    metrics, pio, security, service, sync, time, unit, wake,
+    metrics, pci, pio, security, service, sync, time, unit, wake,
 };
 
 pub use behavior::{
@@ -46,9 +46,10 @@ pub use behavior::{
     MemoryBehavior, ServiceRequirement, SELF_UNIT_PLACEHOLDER,
 };
 pub use boundary::{
-    encode_power_status, Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind,
-    BoundaryPowerCompletion, BoundaryPowerPhase, BoundaryPowerRequest, BoundaryPowerResult,
-    BoundaryProbe, BoundarySide, BoundarySideId, BoundaryState, BoundarySync,
+    encode_power_status, Boundary, BoundaryCapabilities, BoundaryFunctionResetOps, BoundaryId,
+    BoundaryKind, BoundaryPowerCompletion, BoundaryPowerOps, BoundaryPowerPhase,
+    BoundaryPowerRequest, BoundaryPowerResult, BoundaryProbe, BoundaryProbeOps, BoundaryQosOps,
+    BoundarySecurityOps, BoundarySide, BoundarySideId, BoundaryState, BoundarySync,
     CHANNEL_REG_POWER_ACK, CHANNEL_REG_POWER_REQ, CHANNEL_REG_POWER_STATE,
     CHANNEL_REG_POWER_STATUS, CHANNEL_WINDOW_MIN, CHANNEL_WINDOW_SIZE,
 };

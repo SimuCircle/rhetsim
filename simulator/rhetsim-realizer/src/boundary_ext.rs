@@ -29,8 +29,9 @@ use rhetsim_external::{
     MAX_EVENT_RESULTS_BYTES, MAX_EXTERNAL_WRITE_BYTES,
 };
 use rhetsim_kit::{
-    Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundaryProbe, BoundarySide,
-    BoundarySideId, BoundaryState, BoundarySync, DomainPath, DomainPowerState,
+    Boundary, BoundaryCapabilities, BoundaryFunctionResetOps, BoundaryId, BoundaryKind,
+    BoundaryPowerOps, BoundaryProbe, BoundaryProbeOps, BoundaryQosOps, BoundarySecurityOps,
+    BoundarySide, BoundarySideId, BoundaryState, BoundarySync, DomainPath, DomainPowerState,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};

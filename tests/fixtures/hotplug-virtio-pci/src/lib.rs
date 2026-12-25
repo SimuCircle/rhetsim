@@ -16,11 +16,10 @@ use rhetsim_kit::unit::{
 use rhetsim_kit::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
 };
-use rhetsim_pci::{PciFunction, PciHost};
+use rhetsim_pci::{PciFunction, PciHost, PciSlotHost};
 use rhetsim_virtio::{NullKicker, VirtioBackend, VirtioPci};
 use rhetsim_virtio_blk::VirtioBlk;
 use rhetsim_virtio_net::{NetBackendKind, VirtioNet};
-use std::any::Any;
 use std::sync::{Arc, Mutex};
 
 /// Manifest kind of the slot-owned virtio-pci component.
@@ -194,53 +193,43 @@ unit_capabilities! {
 }
 
 impl SlotEndpoint for HotplugVirtioPci {
-    fn attach(&mut self, host: &mut dyn Any, binding: &SlotBinding) -> RhetResult<()> {
+    fn attach(&mut self, host: &mut dyn PciSlotHost, binding: &SlotBinding) -> RhetResult<()> {
         if self.attached {
             return Ok(());
         }
         let bdf = Self::bdf_from_binding(binding)?;
-        let pci = host
-            .downcast_mut::<PciHost>()
-            .ok_or(RhetError::NotSupported(
-                "slot host is not a PCI host bridge",
-            ))?;
         if let Some(line) = binding.intx.and_then(|line| u8::try_from(line).ok()) {
             if let Ok(mut device) = self.device.lock() {
                 device.set_interrupt_line(line);
             }
         }
-        pci.bind_slot_function(
+        host.bind_slot_function(
             bdf,
             Box::new(SharedVirtioPci {
                 bdf,
                 device: Arc::clone(&self.device),
             }),
         )?;
-        if let Some(sender) = pci.endpoint_msi_sender_for(binding.intx) {
+        if let Some(sender) = host.endpoint_msi_sender_for(binding.intx) {
             if let Ok(mut slot) = self.msi.lock() {
                 *slot = Some(sender);
             }
         }
-        pci.set_slot_presence(bdf, true)?;
-        if pci.slot_state(bdf).is_some_and(|slot| slot.power_on) {
-            pci.set_slot_power(bdf, false)?;
+        host.set_slot_presence(bdf, true)?;
+        if host.slot_power_on(bdf).is_some_and(|on| on) {
+            host.set_slot_power(bdf, false)?;
         }
         self.attached = true;
         Ok(())
     }
 
-    fn detach(&mut self, host: &mut dyn Any, binding: &SlotBinding) -> RhetResult<()> {
+    fn detach(&mut self, host: &mut dyn PciSlotHost, binding: &SlotBinding) -> RhetResult<()> {
         if !self.attached {
             return Ok(());
         }
         let bdf = Self::bdf_from_binding(binding)?;
-        let pci = host
-            .downcast_mut::<PciHost>()
-            .ok_or(RhetError::NotSupported(
-                "slot host is not a PCI host bridge",
-            ))?;
-        let detach = pci.detach_slot_function(bdf);
-        let presence = pci.set_slot_presence(bdf, false);
+        let detach = host.detach_slot_function(bdf);
+        let presence = host.set_slot_presence(bdf, false);
         if let Ok(mut slot) = self.msi.lock() {
             *slot = None;
         }
@@ -250,29 +239,24 @@ impl SlotEndpoint for HotplugVirtioPci {
         Ok(())
     }
 
-    fn set_power(&mut self, host: &mut dyn Any, binding: &SlotBinding, on: bool) -> RhetResult<()> {
+    fn set_power(
+        &mut self,
+        host: &mut dyn PciSlotHost,
+        binding: &SlotBinding,
+        on: bool,
+    ) -> RhetResult<()> {
         let bdf = Self::bdf_from_binding(binding)?;
-        let pci = host
-            .downcast_mut::<PciHost>()
-            .ok_or(RhetError::NotSupported(
-                "slot host is not a PCI host bridge",
-            ))?;
-        pci.set_slot_power(bdf, on)
+        host.set_slot_power(bdf, on)
     }
 
     fn set_attention(
         &mut self,
-        host: &mut dyn Any,
+        host: &mut dyn PciSlotHost,
         binding: &SlotBinding,
         asserted: bool,
     ) -> RhetResult<()> {
         let bdf = Self::bdf_from_binding(binding)?;
-        let pci = host
-            .downcast_mut::<PciHost>()
-            .ok_or(RhetError::NotSupported(
-                "slot host is not a PCI host bridge",
-            ))?;
-        pci.set_slot_attention(bdf, asserted)
+        host.set_slot_attention(bdf, asserted)
     }
 }
 

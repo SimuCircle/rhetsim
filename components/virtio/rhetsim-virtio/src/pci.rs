@@ -14,7 +14,7 @@ use rhetsim_kit::unit::{
     unit_capabilities, QuiesceStatus, RealizeCtx, SlotBinding, SlotEndpoint, Unit, UnitId,
     UnitPowerState,
 };
-use rhetsim_pci::{msix::MsixTable, PciConfig, PciFunction, PciHost};
+use rhetsim_pci::{msix::MsixTable, PciConfig, PciFunction, PciHost, PciSlotHost};
 use rhetsim_virtio_api::iommu::AccessPlatformBackend;
 pub use rhetsim_virtio_api::{
     BackendStats, VirtioBackend, VirtioBackendFactory, VirtioDesc, VirtioPciFunction,
@@ -1114,7 +1114,7 @@ impl SlotEndpoint for VirtioPciUnit {
         Ok(())
     }
 
-    fn attach(&mut self, host: &mut dyn std::any::Any, binding: &SlotBinding) -> RhetResult<()> {
+    fn attach(&mut self, host: &mut dyn PciSlotHost, binding: &SlotBinding) -> RhetResult<()> {
         if *self.slot_attached.lock_or_recover() {
             return Ok(());
         }
@@ -1124,11 +1124,6 @@ impl SlotEndpoint for VirtioPciUnit {
                 self.id
             ))
         })?;
-        let pci = host
-            .downcast_mut::<PciHost>()
-            .ok_or(RhetError::NotSupported(
-                "slot host is not a PCI host bridge",
-            ))?;
         let device = self.slot_device.lock_or_recover().clone().ok_or_else(|| {
             RhetError::InvalidState(format!(
                 "virtio-pci slot unit '{}' was not realized",
@@ -1138,7 +1133,7 @@ impl SlotEndpoint for VirtioPciUnit {
         if let Some(line) = binding.intx.and_then(|line| u8::try_from(line).ok()) {
             device.lock_or_recover().set_interrupt_line(line);
         }
-        pci.bind_slot_function(
+        host.bind_slot_function(
             bdf,
             Box::new(SharedVirtioPci {
                 bdf,
@@ -1146,15 +1141,15 @@ impl SlotEndpoint for VirtioPciUnit {
             }),
         )?;
         *self.slot_attached.lock_or_recover() = true;
-        *self.slot_msi.lock_or_recover() = pci.endpoint_msi_sender_for(binding.intx);
-        pci.set_slot_presence(bdf, true)?;
-        if pci.slot_state(bdf).is_some_and(|slot| slot.power_on) {
-            pci.set_slot_power(bdf, false)?;
+        *self.slot_msi.lock_or_recover() = host.endpoint_msi_sender_for(binding.intx);
+        host.set_slot_presence(bdf, true)?;
+        if host.slot_power_on(bdf).is_some_and(|on| on) {
+            host.set_slot_power(bdf, false)?;
         }
         Ok(())
     }
 
-    fn detach(&mut self, host: &mut dyn std::any::Any, binding: &SlotBinding) -> RhetResult<()> {
+    fn detach(&mut self, host: &mut dyn PciSlotHost, binding: &SlotBinding) -> RhetResult<()> {
         if !*self.slot_attached.lock_or_recover() {
             return Ok(());
         }
@@ -1164,19 +1159,14 @@ impl SlotEndpoint for VirtioPciUnit {
                 self.id
             ))
         })?;
-        let pci = host
-            .downcast_mut::<PciHost>()
-            .ok_or(RhetError::NotSupported(
-                "slot host is not a PCI host bridge",
-            ))?;
         // Deassert any asserted INTx while the slot MSI sender is still
         // installed; dropping `slot_msi` first would turn the deferred clear
         // into a silent no-op and leave the line permanently high.
         if let Some(device) = self.slot_device.lock_or_recover().clone() {
             device.lock_or_recover().clear_intx();
         }
-        let detach = pci.detach_slot_function(bdf);
-        let presence = pci.set_slot_presence(bdf, false);
+        let detach = host.detach_slot_function(bdf);
+        let presence = host.set_slot_presence(bdf, false);
         if detach.is_ok() && presence.is_ok() {
             *self.slot_msi.lock_or_recover() = None;
             *self.slot_attached.lock_or_recover() = false;
@@ -1189,7 +1179,7 @@ impl SlotEndpoint for VirtioPciUnit {
 
     fn set_power(
         &mut self,
-        host: &mut dyn std::any::Any,
+        host: &mut dyn PciSlotHost,
         binding: &SlotBinding,
         on: bool,
     ) -> RhetResult<()> {
@@ -1199,17 +1189,12 @@ impl SlotEndpoint for VirtioPciUnit {
                 self.id
             ))
         })?;
-        let pci = host
-            .downcast_mut::<PciHost>()
-            .ok_or(RhetError::NotSupported(
-                "slot host is not a PCI host bridge",
-            ))?;
-        pci.set_slot_power(bdf, on)
+        host.set_slot_power(bdf, on)
     }
 
     fn set_attention(
         &mut self,
-        host: &mut dyn std::any::Any,
+        host: &mut dyn PciSlotHost,
         binding: &SlotBinding,
         asserted: bool,
     ) -> RhetResult<()> {
@@ -1219,12 +1204,7 @@ impl SlotEndpoint for VirtioPciUnit {
                 self.id
             ))
         })?;
-        let pci = host
-            .downcast_mut::<PciHost>()
-            .ok_or(RhetError::NotSupported(
-                "slot host is not a PCI host bridge",
-            ))?;
-        pci.set_slot_attention(bdf, asserted)
+        host.set_slot_attention(bdf, asserted)
     }
 }
 

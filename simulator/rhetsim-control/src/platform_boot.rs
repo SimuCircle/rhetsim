@@ -224,7 +224,11 @@ impl PlatformBootBackend<'_> {
             BootSide::B => BoundarySideId::B,
         };
         let probe = BoundaryProbe::DataRegister { index: register };
-        Ok(boundary.probe(side, &probe)? == value)
+        let observed = match boundary.probe_ops() {
+            Some(ops) => ops.probe(side, &probe)?,
+            None => return Err(RhetError::NotSupported("boundary probe")),
+        };
+        Ok(observed == value)
     }
 }
 

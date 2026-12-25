@@ -697,7 +697,7 @@ pub(crate) fn build_domain_scopes(
     let mut groups: BTreeMap<DomainPath, FreeRunningPlatformGroup> = BTreeMap::new();
     let mut qos_by_domain: BTreeMap<DomainPath, Vec<Arc<TimedQosAdapter>>> = BTreeMap::new();
     for boundary in platform.boundaries() {
-        let Some(adapter) = boundary.timed_qos() else {
+        let Some(adapter) = boundary.qos_ops().and_then(|ops| ops.timed_qos()) else {
             continue;
         };
         let owner = boundary

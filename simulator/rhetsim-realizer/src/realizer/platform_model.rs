@@ -881,7 +881,9 @@ impl Platform {
             for side in [BoundarySideId::A, BoundarySideId::B] {
                 let peer = &peers[side.peer().index()];
                 if let Some(state) = self.power.state(peer) {
-                    let _ = boundary.set_power_state(side, state);
+                    if let Some(ops) = boundary.power_ops() {
+                        let _ = ops.set_power_state(side, state);
+                    }
                 }
             }
         }
