@@ -1,0 +1,181 @@
+{
+  "version": 1,
+  "description": "Hosted-CI skip allowlist ownership and mandatory local/controlled-host gates. Labels not listed here must fail check-skip-report.py.",
+  "labels": [
+    {
+      "label": "isa_compliance",
+      "owner": "cpu-compliance CI job",
+      "gate": "mandatory in the cpu-compliance CI job (no skips allowed); hosted check job skips without RISC-V ISA/Spike assets"
+    },
+    {
+      "label": "spike_difftest",
+      "owner": "cpu-compliance CI job",
+      "gate": "mandatory in the cpu-compliance CI job (no skips allowed); hosted check job skips without RISC-V ISA/Spike assets"
+    },
+    {
+      "label": "linux_boot",
+      "owner": "runtime boot tests",
+      "gate": "local/controlled host with platform boot artifacts and RHETSIM_REQUIRE_ALL=1"
+    },
+    {
+      "label": "opensbi_boot",
+      "owner": "runtime boot tests",
+      "gate": "local/controlled host with platform boot artifacts and RHETSIM_REQUIRE_ALL=1"
+    },
+    {
+      "label": "dpu_child",
+      "owner": "runtime boot tests",
+      "gate": "local/controlled host with platform boot artifacts and RHETSIM_REQUIRE_ALL=1"
+    },
+    {
+      "label": "arm64_linux_boot",
+      "owner": "ARM64 Linux boot CLI tests",
+      "gate": "controlled ARM64 host with kernel/initramfs assets; RHETSIM_REQUIRE_ARM64=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "arm64_linux_smp_boot",
+      "owner": "ARM64 Linux boot CLI tests",
+      "gate": "controlled ARM64 host with kernel/initramfs assets; RHETSIM_REQUIRE_ARM64=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "pit_irq0",
+      "owner": "x86 PIT timer test",
+      "gate": "local/controlled x86 KVM host with in-kernel PIT; RHETSIM_REQUIRE_KVM=1 and RHETSIM_REQUIRE_ALL=1"
+    },
+    {
+      "label": "x86 KVM CLI test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM CLI exit sink test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM manifest test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM manifest MMIO test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM manifest bzImage test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM manifest RISC-V SoC test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM expanded manifest test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM manifest virtio-net test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM manifest virtio-blk test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM manifest virtio-iommu test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM IRQ route test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM PIT test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM long-mode test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM irqchip test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM UART test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM smoke test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM slice test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM repeated slice test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM SMP stop test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM max-exit test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM poweroff test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM reset test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM MMIO test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "x86 KVM bzImage test",
+      "owner": "x86 KVM tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "monitor CLI test",
+      "owner": "monitor CLI tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "dev monitor CLI test",
+      "owner": "monitor CLI tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    },
+    {
+      "label": "monitor guest poweroff CLI test",
+      "owner": "monitor CLI tests",
+      "gate": "local/controlled x86 KVM host: RHETSIM_REQUIRE_KVM=1 (and RHETSIM_REQUIRE_ALL=1)"
+    }
+  ]
+}

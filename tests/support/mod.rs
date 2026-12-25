@@ -160,6 +160,12 @@ fn skip_allowlist() -> Option<Vec<String>> {
 /// suites. When `RHETSIM_SKIP_ALLOW` is set, any label outside the explicit
 /// comma-separated whitelist fails the test instead of passing silently.
 pub fn skip(label: &str, reason: &str) {
+    if env_flag_enabled("RHETSIM_REQUIRE_ALL") {
+        panic!("{label}: {reason} (RHETSIM_REQUIRE_ALL is set; skips are forbidden)");
+    }
+    if std::env::var_os("RHETSIM_SKIP_REPORT").is_some() && skip_allowlist().is_none() {
+        panic!("{label}: {reason} (RHETSIM_SKIP_REPORT requires RHETSIM_SKIP_ALLOW)");
+    }
     if let Some(allowed) = skip_allowlist() {
         if !allowed.iter().any(|entry| entry == label) {
             panic!(

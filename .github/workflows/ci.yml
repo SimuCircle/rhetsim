@@ -17,7 +17,10 @@ jobs:
     env:
       # Hosted runners have no /dev/kvm, no ISA/Spike assets and no sibling
       # platform boot artifacts. Only these explicit skip labels are allowed;
-      # cpu-compliance runs the normative suites for real below.
+      # tests/skip_policy.json records each label's owner and mandatory
+      # local/controlled-host gate (RHETSIM_REQUIRE_KVM=1,
+      # RHETSIM_REQUIRE_ARM64=1, RHETSIM_REQUIRE_ALL=1). cpu-compliance runs
+      # the normative RISC-V suites for real below.
       CHECK_SKIP_ALLOW: >-
         isa_compliance,spike_difftest,linux_boot,opensbi_boot,dpu_child,
         arm64_linux_boot,arm64_linux_smp_boot,pit_irq0,
@@ -74,7 +77,10 @@ jobs:
           python3 scripts/check-doc-crates.py
 
       - name: Skip report gate
-        run: python3 scripts/check-skip-report.py --self-test
+        run: |
+          python3 scripts/check-skip-report.py --self-test
+          python3 scripts/check-skip-report.py --policy tests/skip_policy.json \
+            --allow "$CHECK_SKIP_ALLOW" /dev/null
 
       - name: Component template
         run: |
@@ -95,7 +101,8 @@ jobs:
 
       - name: Check skip report
         if: always()
-        run: python3 scripts/check-skip-report.py --allow "$CHECK_SKIP_ALLOW" skip-report.tsv
+        run: python3 scripts/check-skip-report.py --policy tests/skip_policy.json \
+          --allow "$CHECK_SKIP_ALLOW" skip-report.tsv
 
       - name: Test failure summary
         if: failure()

@@ -139,6 +139,34 @@ TOML
             exit 1
         fi
     done
+    # Unknown top-level directories are errors for both workspace crates and
+    # path dependencies, not silently unmanaged layers.
+    mkdir -p "$tmp/extra/dep/src" "$tmp/extra/e/src"
+    for spec in "extra/dep:dep" "extra/e:e"; do
+        dir="${spec%%:*}"; name="${spec##*:}"
+        cat > "$tmp/$dir/Cargo.toml" <<TOML
+[package]
+name = "$name"
+version = "0.1.0"
+edition = "2021"
+TOML
+        : > "$tmp/$dir/src/lib.rs"
+    done
+    printf '%s\n' 'dep = { path = "../../extra/dep" }' >> "$tmp/simulator/s/Cargo.toml"
+    sed -i 's/^]$/    "extra\/e",\n]/' "$tmp/Cargo.toml"
+    if "$0" --manifest-path "$tmp/Cargo.toml" >"$tmp/out" 2>"$tmp/err"; then
+        echo "layer-deps self-test: unknown top-level directory was accepted" >&2
+        exit 1
+    fi
+    for needle in \
+        "simulator crate 's' depends on crate 'dep' in unknown top-level directory 'extra'" \
+        "workspace crate 'e' is in unknown top-level directory 'extra'"; do
+        if ! grep -Fq "$needle" "$tmp/err"; then
+            echo "layer-deps self-test: missing unknown-layer diagnostic: $needle" >&2
+            cat "$tmp/err" >&2
+            exit 1
+        fi
+    done
     echo "layer-deps self-test: ok"
     exit 0
 fi
@@ -161,27 +189,30 @@ metadata = json.loads(
 packages = {package["name"]: package for package in metadata["packages"]}
 
 
-def path_layer(path):
+KNOWN_LAYERS = ("foundation", "simulator", "components", "entry", "tests", "tools")
+
+
+def path_layer_info(path):
     if not path:
-        return None
+        return None, None
     try:
         rel = os.path.relpath(os.path.abspath(path), manifest_dir)
     except ValueError:
-        return None
+        return None, None
     if rel.startswith(".."):
-        return None
+        return None, None
     top = rel.split(os.sep)[0]
-    if top in ("foundation", "simulator", "components", "entry", "tests", "tools"):
-        return top
-    return None
+    if top in KNOWN_LAYERS:
+        return top, None
+    return "unknown", top
 
 
 def package_layer(package):
-    return path_layer(package["manifest_path"])
+    return path_layer_info(package["manifest_path"])
 
 
 def dependency_layer(dependency):
-    return path_layer(dependency.get("path"))
+    return path_layer_info(dependency.get("path"))
 
 
 def is_normal(dependency):
@@ -193,15 +224,36 @@ def is_normal_or_build(dependency):
 
 
 errors = []
+reported_unknown = set()
 checked = 0
 for name, package in sorted(packages.items()):
-    layer = package_layer(package)
+    layer, unknown_top = package_layer(package)
+    if layer == "unknown":
+        message = f"workspace crate '{name}' is in unknown top-level directory '{unknown_top}'"
+        if message not in reported_unknown:
+            errors.append(message)
+            reported_unknown.add(message)
+        layer = None
     dependencies = package.get("dependencies", [])
+
+    def note_dependency_unknown(dependency, dep_layer, dep_unknown, source_layer):
+        if dep_layer != "unknown":
+            return False
+        message = (
+            f"{source_layer} crate '{name}' depends on crate '{dependency['name']}' "
+            f"in unknown top-level directory '{dep_unknown}'"
+        )
+        if message not in reported_unknown:
+            errors.append(message)
+            reported_unknown.add(message)
+        return True
 
     if layer == "foundation":
         checked += 1
         for dependency in dependencies:
-            dep_layer = dependency_layer(dependency)
+            dep_layer, dep_unknown = dependency_layer(dependency)
+            if note_dependency_unknown(dependency, dep_layer, dep_unknown, "foundation"):
+                continue
             if dep_layer in ("simulator", "components", "entry", "tests", "tools"):
                 errors.append(
                     f"foundation crate '{name}' depends on {dep_layer} crate '{dependency['name']}'"
@@ -212,7 +264,9 @@ for name, package in sorted(packages.items()):
         for dependency in dependencies:
             if not is_normal_or_build(dependency):
                 continue
-            dep_layer = dependency_layer(dependency)
+            dep_layer, dep_unknown = dependency_layer(dependency)
+            if note_dependency_unknown(dependency, dep_layer, dep_unknown, "simulator"):
+                continue
             if dep_layer in ("components", "entry", "tests", "tools"):
                 errors.append(
                     f"simulator crate '{name}' depends on {dep_layer} crate '{dependency['name']}'"
@@ -229,7 +283,9 @@ for name, package in sorted(packages.items()):
         for dependency in dependencies:
             if dependency.get("kind") == "dev":
                 continue
-            dep_layer = dependency_layer(dependency)
+            dep_layer, dep_unknown = dependency_layer(dependency)
+            if note_dependency_unknown(dependency, dep_layer, dep_unknown, "component"):
+                continue
             if dep_layer in ("simulator", "entry", "tests", "tools"):
                 errors.append(
                     f"component crate '{name}' depends on {dep_layer} crate '{dependency['name']}'"
@@ -238,7 +294,9 @@ for name, package in sorted(packages.items()):
     if name == "rhetsim-cli":
         checked += 1
         for dependency in dependencies:
-            dep_layer = dependency_layer(dependency)
+            dep_layer, dep_unknown = dependency_layer(dependency)
+            if note_dependency_unknown(dependency, dep_layer, dep_unknown, "CLI"):
+                continue
             if dep_layer in ("components", "tests"):
                 errors.append(
                     f"CLI must not depend directly on {dep_layer} crate '{dependency['name']}'"
@@ -258,7 +316,9 @@ for name, package in sorted(packages.items()):
         for dependency in dependencies:
             if dependency.get("kind") == "dev":
                 continue
-            dep_layer = dependency_layer(dependency)
+            dep_layer, dep_unknown = dependency_layer(dependency)
+            if note_dependency_unknown(dependency, dep_layer, dep_unknown, "builtin"):
+                continue
             if dep_layer not in (None, "foundation", "components"):
                 errors.append(
                     f"builtin crate 'rhetsim-builtin' depends on {dep_layer} crate '{dependency['name']}'"
@@ -269,7 +329,9 @@ for name, package in sorted(packages.items()):
         for dependency in dependencies:
             if dependency.get("kind") == "dev":
                 continue
-            dep_layer = dependency_layer(dependency)
+            dep_layer, dep_unknown = dependency_layer(dependency)
+            if note_dependency_unknown(dependency, dep_layer, dep_unknown, "tool"):
+                continue
             if dep_layer in ("tests", "tools"):
                 errors.append(
                     f"tool crate '{name}' depends on {dep_layer} crate '{dependency['name']}'"

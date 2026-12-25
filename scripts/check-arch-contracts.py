@@ -139,13 +139,147 @@ def strip_comments(text: str) -> str:
     return "".join(out)
 
 
+def mask_literals(text: str) -> str:
+    """Blank out Rust string/char literal contents while preserving offsets/newlines."""
+    out = list(text)
+    n = len(text)
+
+    def blank(start: int, end: int) -> None:
+        for index in range(start, end):
+            if out[index] != "\n":
+                out[index] = " "
+
+    def ident_before(index: int) -> bool:
+        if index == 0:
+            return False
+        prev = text[index - 1]
+        return prev.isalnum() or prev == "_"
+
+    i = 0
+    while i < n:
+        ch = text[i]
+        raw_quote = None
+        if ch == "r" and not ident_before(i):
+            if i + 1 < n and (text[i + 1] == '"' or text[i + 1] == "#"):
+                raw_quote = i + 1
+        elif ch == "b" and i + 2 < n and text[i + 1] == "r" and not ident_before(i):
+            if text[i + 2] == '"' or text[i + 2] == "#":
+                raw_quote = i + 2
+        if raw_quote is not None:
+            j = raw_quote
+            hashes = 0
+            while j < n and text[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and text[j] == '"':
+                end_marker = '"' + "#" * hashes
+                end = text.find(end_marker, j + 1)
+                if end < 0:
+                    blank(i, n)
+                    break
+                blank(i, end + len(end_marker))
+                i = end + len(end_marker)
+                continue
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            blank(i, min(j, n))
+            i = j
+            continue
+        if ch == "'":
+            if i + 1 < n and text[i + 1] == "\\":
+                j = i + 2
+                if j + 1 < n and text[j] == "u" and text[j + 1] == "{":
+                    j += 2
+                    while j < n and text[j] != "}":
+                        j += 1
+                    if j < n:
+                        j += 1
+                elif j < n and text[j] == "x":
+                    j += 3
+                else:
+                    j += 1
+                if j < n and text[j] == "'":
+                    j += 1
+                blank(i, min(j, n))
+                i = j
+                continue
+            if i + 2 < n and text[i + 2] == "'":
+                blank(i, i + 3)
+                i += 3
+                continue
+        i += 1
+    return "".join(out)
+
+
 def strip_tests(text: str) -> str:
+    """Remove complete `#[cfg(test)] mod ... { ... }` blocks, preserving line numbers."""
     text = strip_comments(text)
+    masked = mask_literals(text)
     marker = "#[cfg(test)]"
-    if marker in text:
-        idx = text.find(marker)
-        text = text[:idx]
-    return text
+    spans = []
+    n = len(masked)
+    pos = 0
+    while True:
+        idx = masked.find(marker, pos)
+        if idx < 0:
+            break
+        i = idx + len(marker)
+        while True:
+            while i < n and masked[i].isspace():
+                i += 1
+            if masked.startswith("#[", i):
+                depth = 0
+                j = i + 1
+                while j < n:
+                    if masked[j] == "[":
+                        depth += 1
+                    elif masked[j] == "]":
+                        depth -= 1
+                        if depth == 0:
+                            j += 1
+                            break
+                    j += 1
+                i = j
+                continue
+            break
+        match = re.match(
+            r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:unsafe\s+)?(?:async\s+)?"
+            r"mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{",
+            masked[i:],
+        )
+        if not match:
+            pos = idx + len(marker)
+            continue
+        open_brace = i + match.end() - 1
+        depth = 1
+        j = open_brace + 1
+        while j < n and depth:
+            if masked[j] == "{":
+                depth += 1
+            elif masked[j] == "}":
+                depth -= 1
+            j += 1
+        if depth:
+            pos = idx + len(marker)
+            continue
+        spans.append((idx, j))
+        pos = j
+    if not spans:
+        return text
+    out = list(text)
+    for start, end in spans:
+        for k in range(start, end):
+            if out[k] != "\n":
+                out[k] = " "
+    return "".join(out)
 
 
 def iter_sources(src: Path, root: str):
@@ -154,8 +288,6 @@ def iter_sources(src: Path, root: str):
         return
     for path in sorted(base.rglob("*.rs")):
         rel = path.relative_to(src).as_posix()
-        if "/tests/" in rel or rel.endswith("tests.rs"):
-            continue
         yield path, rel
 
 
@@ -274,6 +406,50 @@ def unit_impl_violations(src: Path):
     return violations
 
 
+QUICK_PRESETS_REL = "simulator/rhetsim-manifest/src/data/quick_presets.toml"
+# Declarative quick presets are data, but they are still part of ARCH-001's
+# scope: only these vetted component kinds may appear there. Adding a preset
+# kind is an architecture-visible change and must update this allowlist.
+QUICK_PRESET_KINDS = frozenset(
+    {
+        "rhetsim-cpu-riscv",
+        "rhetsim-mem-dram",
+        "rhetsim-intc-plic",
+        "rhetsim-io-virtio-blk",
+        "rhetsim-cpu-x86",
+        "rhetsim-x86-kvm-service",
+        "rhetsim-io-virtio-blk-pci",
+        "rhetsim-io-virtio-iommu-pci",
+        "rhetsim-io-virtio-console-pci",
+        "rhetsim-io-virtio-rng-pci",
+        "rhetsim-io-virtio-net-pci",
+        "rhetsim-dpu-sapphire",
+    }
+)
+
+
+def quick_preset_violations(src: Path):
+    path = src / QUICK_PRESETS_REL
+    if not path.is_file():
+        return []
+    rule = next(rule for rule in RULES if rule["id"] == "ARCH-001")
+    failures = []
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        for match in rule["pattern"].finditer(line):
+            kind = match.group(0)[1:-1]
+            if kind not in QUICK_PRESET_KINDS:
+                failures.append(
+                    {
+                        "rule": "ARCH-001",
+                        "path": QUICK_PRESETS_REL,
+                        "line": lineno,
+                        "fragment": line.strip(),
+                        "message": "component kind literal not in quick preset allowlist",
+                    }
+                )
+    return failures
+
+
 def text_violations(src: Path):
     violations = []
     for rule in RULES:
@@ -293,11 +469,13 @@ def text_violations(src: Path):
                                 "message": rule["message"],
                             }
                         )
+    violations.extend(quick_preset_violations(src))
     for rule_id, rel, message in (
         path_violations(src)
         + unit_trait_violations(src)
         + unit_impl_violations(src)
         + source_budget_violations(src)
+        + size_ratchet_violations()
     ):
         violations.append(
             {"rule": rule_id, "path": rel, "line": 1, "fragment": message, "message": message}
@@ -305,15 +483,52 @@ def text_violations(src: Path):
     return violations
 
 
-# Current post-extraction production line baselines for the entry composition
-# root. These are ratchets: new lifecycle/driver/policy logic belongs in
-# control or realizer, not in the CLI.
-ENTRY_CLI_SOURCE_LINE_BUDGET = 13126
-ENTRY_CLI_BOOT_LINE_BUDGET = 3773
-# Ratchets for platform extension seams: machine topology/preset data lives in
+# Production line budgets for the entry composition root and extension seams.
+# Baseline recorded 2026-12-25 (rhetsim @ 73e81557). Budgets are a decreasing
+# ratchet: they may be lowered when code shrinks but must never be raised above
+# the recorded baseline. New lifecycle/driver/policy logic belongs in control
+# or realizer, not in the CLI; machine topology/preset data lives in
 # rhetsim-manifest, and profile composition stays thin glue.
-CONTROL_PRESETS_LINE_BUDGET = 866
-BUILTIN_PROFILE_LINE_BUDGET = 4
+SIZE_BASELINE_DATE = "2026-12-25"
+# Measured production lines at baseline (for reference when lowering budgets).
+SIZE_BASELINE_MEASURED = {
+    "entry_cli_source": 13067,
+    "entry_cli_boot": 3768,
+    "control_presets": 855,
+    "builtin_profile": 4,
+}
+SIZE_RATCHET_BASELINES = {
+    "entry_cli_source": 13126,
+    "entry_cli_boot": 3773,
+    "control_presets": 866,
+    "builtin_profile": 4,
+}
+SIZE_RATCHET_BUDGETS = {
+    "entry_cli_source": 13126,
+    "entry_cli_boot": 3773,
+    "control_presets": 866,
+    "builtin_profile": 4,
+}
+ENTRY_CLI_SOURCE_LINE_BUDGET = SIZE_RATCHET_BUDGETS["entry_cli_source"]
+ENTRY_CLI_BOOT_LINE_BUDGET = SIZE_RATCHET_BUDGETS["entry_cli_boot"]
+CONTROL_PRESETS_LINE_BUDGET = SIZE_RATCHET_BUDGETS["control_presets"]
+BUILTIN_PROFILE_LINE_BUDGET = SIZE_RATCHET_BUDGETS["builtin_profile"]
+
+
+def size_ratchet_violations():
+    failures = []
+    for key, budget in SIZE_RATCHET_BUDGETS.items():
+        baseline = SIZE_RATCHET_BASELINES[key]
+        if budget > baseline:
+            failures.append(
+                (
+                    "SIZE-003",
+                    "scripts/check-arch-contracts.py",
+                    f"SIZE budget '{key}' raised to {budget} above {SIZE_BASELINE_DATE} "
+                    f"baseline {baseline}; budgets are a decreasing ratchet",
+                )
+            )
+    return failures
 
 
 def source_budget_violations(src: Path):
@@ -526,6 +741,107 @@ def self_test() -> int:
             print("arch-contracts self-test: clean fixture failed:", file=sys.stderr)
             for line in clean:
                 print(f"  {line}", file=sys.stderr)
+            return 1
+
+        # strip_tests removes only complete cfg(test) mod blocks and keeps
+        # production code after them visible, including tests.rs-named files.
+        after_test = tmp / "simulator/rhetsim-test/src/after_tests.rs"
+        after_test.write_text(
+            '#[cfg(test)]\n'
+            'mod tests {\n'
+            '    const TEST_ONLY: &str = "rhetsim-cpu-riscv";\n'
+            '}\n'
+            '\n'
+            'pub const LEAK: &str = "rhetsim-cpu-riscv";\n',
+            encoding="utf-8",
+        )
+        tests_named = tmp / "simulator/rhetsim-test/src/tests.rs"
+        tests_named.write_text(
+            'pub const LEAK: &str = "rhetsim-virtio-net";\n', encoding="utf-8"
+        )
+        parsed_after = check_tree(tmp)
+        if not any(
+            "simulator/rhetsim-test/src/after_tests.rs:6: ARCH-001" in line
+            for line in parsed_after
+        ):
+            print(
+                "arch-contracts self-test: violation after cfg(test) module not reported",
+                file=sys.stderr,
+            )
+            for line in parsed_after:
+                print(f"  {line}", file=sys.stderr)
+            return 1
+        if any("after_tests.rs:3" in line for line in parsed_after):
+            print(
+                "arch-contracts self-test: cfg(test) block was not stripped",
+                file=sys.stderr,
+            )
+            return 1
+        if not any(
+            "simulator/rhetsim-test/src/tests.rs:1: ARCH-001" in line
+            for line in parsed_after
+        ):
+            print(
+                "arch-contracts self-test: tests.rs production file was skipped",
+                file=sys.stderr,
+            )
+            return 1
+        after_test.unlink()
+        tests_named.unlink()
+
+        # Declarative quick presets are scanned: vetted kinds pass, new kinds fail.
+        quick = tmp / "simulator/rhetsim-manifest/src/data/quick_presets.toml"
+        quick.parent.mkdir(parents=True, exist_ok=True)
+        quick.write_text(
+            '[roles]\n'
+            'riscv_cpu = "rhetsim-cpu-riscv"\n'
+            '[[x86_device]]\n'
+            'kind = "rhetsim-io-virtio-blk-pci"\n',
+            encoding="utf-8",
+        )
+        if check_tree(tmp):
+            print(
+                "arch-contracts self-test: allowlisted quick preset kind was rejected",
+                file=sys.stderr,
+            )
+            for line in check_tree(tmp):
+                print(f"  {line}", file=sys.stderr)
+            return 1
+        quick.write_text(
+            '[roles]\n'
+            'riscv_cpu = "rhetsim-cpu-riscv"\n'
+            '[[x86_device]]\n'
+            'kind = "rhetsim-io-new-device"\n',
+            encoding="utf-8",
+        )
+        quick_found = check_tree(tmp)
+        if not any(
+            "simulator/rhetsim-manifest/src/data/quick_presets.toml:4: ARCH-001" in line
+            for line in quick_found
+        ):
+            print(
+                "arch-contracts self-test: unvetted quick preset kind not reported",
+                file=sys.stderr,
+            )
+            for line in quick_found:
+                print(f"  {line}", file=sys.stderr)
+            return 1
+        quick.unlink()
+
+        # Raising a SIZE budget above the recorded baseline is refused.
+        saved_budget = SIZE_RATCHET_BUDGETS["entry_cli_source"]
+        SIZE_RATCHET_BUDGETS["entry_cli_source"] = (
+            SIZE_RATCHET_BASELINES["entry_cli_source"] + 1
+        )
+        try:
+            ratchet = size_ratchet_violations()
+        finally:
+            SIZE_RATCHET_BUDGETS["entry_cli_source"] = saved_budget
+        if not any(rule == "SIZE-003" for rule, _, _ in ratchet):
+            print(
+                "arch-contracts self-test: SIZE ratchet increase was accepted",
+                file=sys.stderr,
+            )
             return 1
 
         (tmp / "simulator/rhetsim-test/src/lib.rs").write_text(
