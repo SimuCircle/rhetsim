@@ -2,6 +2,7 @@
 name = "rhetsim-tests"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.88"
 publish = false
 autotests = false
 
@@ -11,6 +12,7 @@ kvm = []
 
 [dev-dependencies]
 flate2 = { workspace = true }
+libc = { workspace = true }
 cranelift-codegen = "0.138"
 cranelift-frontend = "0.138"
 rhetsim-tcg = { workspace = true }
@@ -1272,3 +1274,35 @@ path = "unit/rhetsim-cli/options/tests.rs"
 [[test]]
 name = "components-guest_harden"
 path = "components/guest-harden.rs"
+
+[[test]]
+name = "unit-rhetsim-external-client-tests"
+path = "unit/rhetsim-external/client/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-external-conformance-tests"
+path = "unit/rhetsim-external/conformance/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-external-data_plane-tests"
+path = "unit/rhetsim-external/data_plane/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-external-frame-tests"
+path = "unit/rhetsim-external/frame/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-external-message-tests"
+path = "unit/rhetsim-external/message/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-external-mock_process-tests"
+path = "unit/rhetsim-external/mock_process/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-external-transport-tests"
+path = "unit/rhetsim-external/transport/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-stdin_raw-tests"
+path = "unit/rhetsim-control/stdin_raw/tests.rs"

@@ -32,6 +32,18 @@ struct WaivedEntry {
     reason: String,
 }
 
+/// x86 machine/devices classes compiled only on x86_64 with KVM support.
+const X86_DEVICE_KINDS: &[&str] = &[
+    "rhetsim-x86-com1",
+    "rhetsim-x86-cmos",
+    "rhetsim-x86-pm-timer",
+    "rhetsim-x86-smi",
+    "rhetsim-x86-s5",
+    "rhetsim-x86-reset",
+    "rhetsim-x86-fw-cfg",
+    "rhetsim-x86-kvm-service",
+];
+
 fn count_component_registrations(root: &Path) -> usize {
     let mut count = 0usize;
     let mut pending: Vec<PathBuf> = vec![root.to_path_buf()];
@@ -73,10 +85,16 @@ fn builtin_conformance_inventory_is_complete_and_current() {
         .map(str::to_string)
         .collect();
     let source_registrations = count_component_registrations(&repo_root.join("components"));
+    let target_gated = if cfg!(target_arch = "x86_64") {
+        0
+    } else {
+        X86_DEVICE_KINDS.len()
+    };
     assert_eq!(
-        source_registrations,
+        source_registrations - target_gated,
         actual.len(),
-        "components/ contains {source_registrations} register_component! sites but builtin_catalog() has {} kinds; check rhetsim-builtin link anchors",
+        "components/ contains {} active register_component! sites but builtin_catalog() has {} kinds; check rhetsim-builtin link anchors",
+        source_registrations - target_gated,
         actual.len()
     );
 
@@ -122,11 +140,22 @@ fn builtin_conformance_inventory_is_complete_and_current() {
         "built-in classes missing from tests/conformance_coverage.toml: {missing:?}\n\
          Add a [[covered]] suite or an explicit [[waived]] reason for each kind."
     );
-    let stale: Vec<&String> = declared.difference(&actual).collect();
+    let stale: Vec<&String> = declared
+        .difference(&actual)
+        .filter(|kind| cfg!(target_arch = "x86_64") || !X86_DEVICE_KINDS.contains(&kind.as_str()))
+        .collect();
     assert!(
         stale.is_empty(),
         "stale entries in tests/conformance_coverage.toml (kind no longer in builtin catalog): {stale:?}"
     );
+    if !cfg!(target_arch = "x86_64") {
+        for kind in X86_DEVICE_KINDS {
+            assert!(
+                declared.contains(*kind),
+                "missing target-gated x86 inventory entry {kind}"
+            );
+        }
+    }
 
     let cargo_toml: toml::Value =
         toml::from_str(include_str!("../Cargo.toml")).expect("parse tests/Cargo.toml");

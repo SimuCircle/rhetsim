@@ -62,6 +62,12 @@ aggregating deterministic JSON/Markdown reports and exit codes
   `RHETSIM_SKIP <label>: <reason>` and appends `<label>\t<reason>` to the file
   named by `RHETSIM_SKIP_REPORT`. When `RHETSIM_SKIP_ALLOW` is set, only the
   comma-separated labels in that whitelist may skip; any other label panics
-  (an explicitly empty value forbids every skip). Validate reports with
-  `scripts/check-skip-report.py --allow ... <report>` (supports
-  `--self-test`).
+  (an explicitly empty value forbids every skip). A configured
+  `RHETSIM_SKIP_REPORT` also requires `RHETSIM_SKIP_ALLOW` to fail closed, and
+  `RHETSIM_REQUIRE_ALL=1` turns every skip into a test failure for mandatory
+  local/controlled-host gates (in addition to `RHETSIM_REQUIRE_KVM=1` and
+  `RHETSIM_REQUIRE_ARM64=1`). Validate reports with
+  `scripts/check-skip-report.py --self-test` and
+  `scripts/check-skip-report.py --policy tests/skip_policy.json --allow ... <report>`.
+  `tests/skip_policy.json` records every hosted-CI allowed skip label's owner
+  and mandatory local/controlled-host gate.

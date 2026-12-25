@@ -865,3 +865,192 @@ fn jit_svc_refetch_failure_reports_instruction_abort() {
     assert_eq!(cpu.sysregs.far_el1, 0);
     assert_ne!((cpu.sysregs.esr_el1 >> 26) & 0x3F, 0x00, "not Undefined");
 }
+
+/// Deterministic xorshift64 generator for the ARM interpreter/JIT difftest.
+struct DiffRng(u64);
+
+impl DiffRng {
+    fn new(seed: u64) -> Self {
+        Self(seed.max(1))
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn pick(&mut self, n: u32) -> u32 {
+        (self.next() % u64::from(n)) as u32
+    }
+
+    fn reg(&mut self) -> u32 {
+        1 + self.pick(15)
+    }
+
+    fn bit(&mut self) -> bool {
+        self.next() & 1 != 0
+    }
+}
+
+fn add_sub_reg(rd: u32, rn: u32, rm: u32, shift: u32, amount: u32, sub: bool, flags: bool) -> u32 {
+    0x8B00_0000
+        | (u32::from(sub) << 30)
+        | (u32::from(flags) << 29)
+        | ((shift & 3) << 22)
+        | ((rm & 0x1F) << 16)
+        | ((amount & 0x3F) << 10)
+        | ((rn & 0x1F) << 5)
+        | (rd & 0x1F)
+}
+
+fn diff_logical_reg(rd: u32, rn: u32, rm: u32, shift: u32, amount: u32, opc: u32) -> u32 {
+    0x8A00_0000
+        | ((opc & 3) << 29)
+        | ((shift & 3) << 22)
+        | ((rm & 0x1F) << 16)
+        | ((amount & 0x3F) << 10)
+        | ((rn & 0x1F) << 5)
+        | (rd & 0x1F)
+}
+
+fn dp3(rd: u32, rn: u32, rm: u32, ra: u32, sub: bool) -> u32 {
+    0x9B00_0000
+        | ((rm & 0x1F) << 16)
+        | (u32::from(sub) << 15)
+        | ((ra & 0x1F) << 10)
+        | ((rn & 0x1F) << 5)
+        | (rd & 0x1F)
+}
+
+fn dp2(rd: u32, rn: u32, rm: u32, opcode: u32) -> u32 {
+    0x9AC0_0000 | ((opcode & 0x3F) << 10) | ((rm & 0x1F) << 16) | ((rn & 0x1F) << 5) | (rd & 0x1F)
+}
+
+fn ldr_str_uoff(rt: u32, rn: u32, offset: u32, load: bool) -> u32 {
+    0xF900_0000
+        | (u32::from(load) << 22)
+        | (((offset / 8) & 0xFFF) << 10)
+        | ((rn & 0x1F) << 5)
+        | (rt & 0x1F)
+}
+
+fn bitmask_imm_pattern(bits: u32, ones: u32) -> (u32, u32) {
+    // Encoding for a repeated-bitmask immediate: size 64, N=1, all-ones run.
+    let imms = if ones >= 64 { 63 } else { ones - 1 };
+    let immr = 64 - bits;
+    (immr & 0x3F, imms & 0x3F)
+}
+
+fn diff_logical_imm(rn: u32, rd: u32, opc: u32, immr: u32, imms: u32) -> u32 {
+    0x9200_0000
+        | ((opc & 3) << 29)
+        | ((immr & 0x3F) << 16)
+        | ((imms & 0x3F) << 10)
+        | ((rn & 0x1F) << 5)
+        | (rd & 0x1F)
+}
+
+fn difftest_program(seed: u64) -> Vec<u32> {
+    let mut rng = DiffRng::new(seed);
+    let mut insns = Vec::new();
+    // Seed every data register with a full 64-bit value.
+    for reg in 1..=15u32 {
+        let value = rng.next();
+        insns.push(movz(reg, (value & 0xFFFF) as u32, 0));
+        for lane in 1..=3u32 {
+            insns.push(movk(
+                reg,
+                ((value >> (lane * 16)) & 0xFFFF) as u32,
+                lane * 16,
+            ));
+        }
+    }
+    // x20 = scratch base 0x2000.
+    insns.push(movz(20, 0x2000, 0));
+    let (immr_and, imms_and) = bitmask_imm_pattern(64, 8);
+    for _ in 0..160 {
+        let rd = rng.reg();
+        let rn = rng.reg();
+        let rm = rng.reg();
+        let insn = match rng.pick(12) {
+            0 => add_sub_reg(rd, rn, rm, 0, rng.pick(64), rng.bit(), rng.bit()),
+            1 => add_sub_reg(rd, rn, rm, 1, rng.pick(64), rng.bit(), rng.bit()),
+            2 => add_sub_reg(rd, rn, rm, 2, rng.pick(64), rng.bit(), rng.bit()),
+            3 => diff_logical_reg(rd, rn, rm, rng.pick(3), rng.pick(64), rng.pick(3)),
+            4 => 0x9100_0000 | (rng.pick(4096) << 10) | (rn << 5) | rd, // ADD Xd, Xn, #imm
+            5 => 0xD100_0000 | (rng.pick(4096) << 10) | (rn << 5) | rd, // SUB Xd, Xn, #imm
+            6 => dp3(rd, rn, rm, rng.reg(), rng.bit()),
+            7 => {
+                let opcode = match rng.pick(3) {
+                    0 => 0b001000,
+                    1 => 0b001001,
+                    _ => 0b001010,
+                };
+                dp2(rd, rn, rm, opcode)
+            }
+            8 => ldr_str_uoff(rd, 20, rng.pick(32) * 8, true),
+            9 => ldr_str_uoff(rd, 20, rng.pick(32) * 8, false),
+            10 => diff_logical_imm(rn, rd, rng.pick(3), immr_and, imms_and),
+            _ => {
+                let opcode = match rng.pick(5) {
+                    0 => 0b000010, // UDIV
+                    1 => 0b000011, // SDIV
+                    2 => 0b001000, // LSLV
+                    3 => 0b001001, // LSRV
+                    _ => 0b001010, // ASRV
+                };
+                dp2(rd, rn, rm, opcode)
+            }
+        };
+        insns.push(insn);
+    }
+    insns.push(wfi());
+    insns
+}
+
+#[test]
+fn randomized_integer_difftest_interpreter_vs_jit() {
+    const SEEDS: [u64; 16] = [
+        1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987, 1597,
+    ];
+    for seed in SEEDS {
+        let insns = difftest_program(seed);
+        let mut interp = cpu_with(&insns, false);
+        interp.exec(10_000).expect("interpreter run");
+        let mut jit = cpu_with(&insns, true);
+        jit.exec(10_000).expect("jit run");
+        assert!(
+            interp.is_waiting_for_interrupt(),
+            "seed {seed} interp pc={:#x}",
+            interp.pc()
+        );
+        assert!(
+            jit.is_waiting_for_interrupt(),
+            "seed {seed} jit pc={:#x}",
+            jit.pc()
+        );
+        assert!(jit.jit_stats().is_some_and(|(compiled, _, _)| compiled > 0));
+        for reg in 0..31 {
+            assert_eq!(
+                jit.reg(reg),
+                interp.reg(reg),
+                "seed {seed} x{reg}: jit={:#x} interp={:#x}",
+                jit.reg(reg),
+                interp.reg(reg)
+            );
+        }
+        assert_eq!(jit.sp(), interp.sp(), "seed {seed} sp");
+        assert_eq!(jit.pc(), interp.pc(), "seed {seed} pc");
+        assert_eq!(jit.nzcv(), interp.nzcv(), "seed {seed} nzcv");
+        for offset in (0..256).step_by(8) {
+            let addr = 0x2000 + offset;
+            let interp_word = interp.mem_read(addr, 8).expect("interp scratch");
+            let jit_word = jit.mem_read(addr, 8).expect("jit scratch");
+            assert_eq!(jit_word, interp_word, "seed {seed} mem[{addr:#x}]");
+        }
+    }
+}

@@ -1213,6 +1213,7 @@ dependencies = [
  "cranelift-frontend",
  "flate2",
  "kvm-bindings",
+ "libc",
  "object",
  "rhetsim-acpi",
  "rhetsim-ai2d-k230-model-api",

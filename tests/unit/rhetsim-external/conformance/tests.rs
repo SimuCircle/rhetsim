@@ -63,8 +63,8 @@ fn hello(adapter: &str) -> ExternalHelloRequest {
 
 fn mock_script() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
         .join("fixtures")
+        .join("external")
         .join("mock_adapter.py")
 }
 

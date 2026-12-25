@@ -63,6 +63,41 @@ fn x86_class_is_registered() {
         .contains(&rhetsim_kit::class::ComponentRole::Executable));
 }
 
+const X86_DEVICE_CLASSES: &[&str] = &[
+    "rhetsim-x86-com1",
+    "rhetsim-x86-cmos",
+    "rhetsim-x86-pm-timer",
+    "rhetsim-x86-smi",
+    "rhetsim-x86-s5",
+    "rhetsim-x86-reset",
+    "rhetsim-x86-fw-cfg",
+    "rhetsim-x86-kvm-service",
+];
+
+#[test]
+fn x86_device_classes_follow_host_arch() {
+    let catalog = builtin_catalog().expect("built-in catalog");
+    let present = X86_DEVICE_CLASSES
+        .iter()
+        .filter(|kind| catalog.get(kind).is_some())
+        .count();
+    if cfg!(target_arch = "x86_64") {
+        assert_eq!(
+            present,
+            X86_DEVICE_CLASSES.len(),
+            "x86 device classes must be registered on x86_64"
+        );
+    } else {
+        assert_eq!(
+            present, 0,
+            "x86 device classes are target-gated to x86_64 hosts"
+        );
+        let x86 = catalog.get("rhetsim-cpu-x86").expect("x86 CPU class");
+        assert!(x86.caps.contains(rhetsim_kit::unit::UnitCaps::EXECUTABLE));
+        assert!(x86.caps.contains(rhetsim_kit::unit::UnitCaps::IRQ_SINK));
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn x86_machine_device_classes_are_registered() {

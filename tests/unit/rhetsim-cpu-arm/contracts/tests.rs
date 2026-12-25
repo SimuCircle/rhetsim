@@ -253,3 +253,49 @@ fn backend_name_reflects_jit_state() {
     cpu.set_jit_enabled(true);
     assert_eq!(cpu.backend_name(), "aarch64-jit");
 }
+
+struct NoMttcgPlatform {
+    clock: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl rhetsim_core::backend::mttcg::MttcgPlatform for NoMttcgPlatform {
+    fn num_harts(&self) -> usize {
+        1
+    }
+
+    fn shared_clock(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+        std::sync::Arc::clone(&self.clock)
+    }
+
+    fn mtime(&self) -> u64 {
+        self.clock.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn tick(&self, steps: u64) {
+        self.clock
+            .fetch_add(steps, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn set_wake_hook(&self, _hook: Option<rhetsim_core::wake::WakeHook>) {}
+
+    fn set_smp_claim(&self, _enabled: bool) {}
+
+    fn take_uart_output(&self) -> Vec<u8> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn arm_cpu_does_not_expose_mttcg_hart_capability() {
+    let platform: std::sync::Arc<dyn rhetsim_core::backend::mttcg::MttcgPlatform> =
+        std::sync::Arc::new(NoMttcgPlatform {
+            clock: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        });
+    let cpu = arm_cpu_with_ram("no-mttcg", 4096, BASE);
+    let unit: Box<dyn rhetsim_kit::unit::Unit> = Box::new(cpu);
+    let converted = unit.into_capability::<rhetsim_core::unit::MttcgHartCapability>((0, platform));
+    assert!(
+        converted.is_none(),
+        "ARM CPU must not expose the unfinished MTTCG hart capability"
+    );
+}

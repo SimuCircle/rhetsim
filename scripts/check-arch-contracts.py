@@ -450,6 +450,55 @@ def quick_preset_violations(src: Path):
     return failures
 
 
+def workspace_members(src: Path):
+    manifest = src / "Cargo.toml"
+    if not manifest.is_file():
+        return []
+    text = manifest.read_text(encoding="utf-8")
+    match = re.search(r"(?ms)^members\s*=\s*\[(.*?)\]", text)
+    if not match:
+        return []
+    return re.findall(r'"([^"]+)"', match.group(1))
+
+
+def test_layout_violations(src: Path):
+    """Strict D4 policy: production crates keep no tests/ dirs or inline cfg(test)."""
+    violations = []
+    cfg_test = re.compile(r"#\s*\[\s*cfg\s*\([^]]*\btest\b")
+    for member in workspace_members(src):
+        if member.startswith(("tests/", "tests", "templates/")):
+            continue
+        crate_dir = src / member
+        if not crate_dir.is_dir():
+            continue
+        local_tests = crate_dir / "tests"
+        if local_tests.is_dir():
+            violations.append(
+                (
+                    "LAYOUT-001",
+                    local_tests.relative_to(src).as_posix(),
+                    "crate-local tests/ directory; move tests into root tests/ (rhetsim-tests)",
+                )
+            )
+        for path in sorted(crate_dir.rglob("*.rs")):
+            rel = path.relative_to(src).as_posix()
+            crate_rel = path.relative_to(crate_dir).as_posix()
+            if crate_rel.startswith("tests/") or "/target/" in rel:
+                continue
+            text = path.read_text(encoding="utf-8")
+            flow = mask_literals(strip_comments(text))
+            for match in cfg_test.finditer(flow):
+                lineno = flow.count("\n", 0, match.start()) + 1
+                violations.append(
+                    (
+                        "LAYOUT-002",
+                        rel,
+                        f"inline cfg(test) at line {lineno}; move tests into root tests/ (rhetsim-tests)",
+                    )
+                )
+    return violations
+
+
 def text_violations(src: Path):
     violations = []
     for rule in RULES:
@@ -474,6 +523,7 @@ def text_violations(src: Path):
         path_violations(src)
         + unit_trait_violations(src)
         + unit_impl_violations(src)
+        + test_layout_violations(src)
         + source_budget_violations(src)
         + size_ratchet_violations()
     ):
@@ -742,6 +792,35 @@ def self_test() -> int:
             for line in clean:
                 print(f"  {line}", file=sys.stderr)
             return 1
+
+        # Strict D4 layout: production crates reject tests/ dirs and inline cfg(test).
+        layout_lib = tmp / "simulator/rhetsim-test/src/lib.rs"
+        layout_lib.write_text(
+            "#[cfg(test)]\nmod tests {}\n", encoding="utf-8"
+        )
+        local_tests = tmp / "simulator/rhetsim-test/tests"
+        local_tests.mkdir(parents=True, exist_ok=True)
+        (local_tests / "smoke.rs").write_text("#[test]\nfn smoke() {}\n", encoding="utf-8")
+        layout_found = check_tree(tmp)
+        if not any("LAYOUT-001" in line for line in layout_found):
+            print(
+                "arch-contracts self-test: crate-local tests/ directory not reported",
+                file=sys.stderr,
+            )
+            for line in layout_found:
+                print(f"  {line}", file=sys.stderr)
+            return 1
+        if not any("LAYOUT-002" in line for line in layout_found):
+            print(
+                "arch-contracts self-test: inline cfg(test) not reported",
+                file=sys.stderr,
+            )
+            for line in layout_found:
+                print(f"  {line}", file=sys.stderr)
+            return 1
+        layout_lib.write_text("pub fn clean() {}\n", encoding="utf-8")
+        (local_tests / "smoke.rs").unlink()
+        local_tests.rmdir()
 
         # strip_tests removes only complete cfg(test) mod blocks and keeps
         # production code after them visible, including tests.rs-named files.

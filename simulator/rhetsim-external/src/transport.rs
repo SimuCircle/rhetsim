@@ -21,6 +21,16 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// Compute a monotonic deadline without panicking on absurd timeouts.
+///
+/// Timeouts are clamped to one year; the checked fallback keeps the helper
+/// panic-free even if the host monotonic clock is near its representable end.
+pub fn saturating_deadline(timeout: Duration) -> Instant {
+    let now = Instant::now();
+    let capped = timeout.min(Duration::from_secs(365 * 24 * 3600));
+    now.checked_add(capped).unwrap_or(now)
+}
+
 /// Maximum stderr bytes retained per spawned external adapter.
 const MAX_STDERR_LOG: usize = 8 << 10;
 
@@ -310,7 +320,7 @@ fn connect_unix_retry(
     timeout: Duration,
     child: &mut Child,
 ) -> RhetResult<UnixStream> {
-    let deadline = Instant::now() + timeout;
+    let deadline = saturating_deadline(timeout);
     loop {
         match UnixStream::connect(path) {
             Ok(stream) => return Ok(stream),
@@ -337,7 +347,7 @@ fn connect_unix_retry(
 
 fn terminate_child(child: &mut Child, grace: Duration) {
     let pid = child.id();
-    let deadline = Instant::now() + grace;
+    let deadline = saturating_deadline(grace);
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -404,7 +414,7 @@ impl Transport for UnixTransport {
             .as_ref()
             .map(AsRawFd::as_raw_fd)
             .ok_or_else(|| RhetError::InvalidState("external unix transport is closed".into()))?;
-        let deadline = Instant::now() + self.timeout;
+        let deadline = saturating_deadline(self.timeout);
         let result = reject_pending_input(fd, "request write", true)
             .and_then(|_| write_all_fd(fd, request_frame, deadline))
             .and_then(|_| read_frame_bytes_fd(fd, deadline))
@@ -484,7 +494,7 @@ impl Transport for StdioTransport {
             .as_ref()
             .map(AsRawFd::as_raw_fd)
             .ok_or_else(|| RhetError::InvalidState("external stdio transport is closed".into()))?;
-        let deadline = Instant::now() + self.timeout;
+        let deadline = saturating_deadline(self.timeout);
         let result = reject_pending_input(out_fd, "request write", false)
             .and_then(|_| write_all_fd(in_fd, request_frame, deadline))
             .and_then(|_| read_frame_bytes_fd(out_fd, deadline))
@@ -1780,50 +1790,4 @@ impl Transport for TestDoubleTransport {
 fn encode_response_frame<T: Serialize>(request_id: u32, response: &T) -> RhetResult<Vec<u8>> {
     let payload = encode_json_bounded(response, MAX_FRAME_PAYLOAD)?;
     encode_frame(FrameType::Response, request_id, &payload)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn endpoint_parsing_is_strict() {
-        assert_eq!(parse_endpoint("stdio").expect("stdio"), Endpoint::Stdio);
-        assert_eq!(parse_endpoint("inproc").expect("inproc"), Endpoint::Inproc);
-        assert_eq!(
-            parse_endpoint("unix:/tmp/ext.sock").expect("unix"),
-            Endpoint::Unix(PathBuf::from("/tmp/ext.sock"))
-        );
-        assert!(parse_endpoint("unix:").is_err());
-        assert!(parse_endpoint("tcp:localhost:1").is_err());
-        assert!(parse_endpoint("").is_err());
-    }
-
-    #[test]
-    fn test_double_rejects_incompatible_hello_with_protocol_error() {
-        use crate::message::{encode_json, ExternalHelloRequest, WindowSide};
-        let hello = ExternalHelloRequest {
-            op: "hello".into(),
-            time_ns: 0,
-            protocol_version: 2,
-            boundary_id: "ext0".into(),
-            adapter: "test_double".into(),
-            capabilities: vec!["sync".into()],
-            windows: Vec::new(),
-            irqs: Vec::new(),
-            epoch: 0,
-            event_results: Vec::new(),
-        };
-        let payload = encode_json(&hello).expect("encode");
-        let request = encode_frame(FrameType::Request, 1, &payload).expect("frame");
-        let mut transport = TestDoubleTransport::new();
-        let response = transport.exchange(&request).expect("exchange");
-        let frame = decode_frame(&response).expect("decode");
-        assert_eq!(frame.header.frame_type, FrameType::Response);
-        assert_eq!(frame.header.request_id, 1);
-        let parsed = crate::message::parse_hello_response(&frame.payload).expect("parse");
-        assert_eq!(parsed.status, ResponseStatus::ProtocolError);
-        assert!(!transport.handshaken);
-        let _ = WindowSide::A;
-    }
 }
