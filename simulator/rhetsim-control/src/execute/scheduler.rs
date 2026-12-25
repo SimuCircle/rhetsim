@@ -6,6 +6,7 @@
 //! not drift apart.
 
 use super::{BuiltPlatform, PlatformHooks, RunOptions, RuntimeContext, ScopeId};
+use rhetsim_core::error::{OrchestrationError, OrchestrationResult};
 use rhetsim_core::host::ExitRequest;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_kit::ExecutionScopeState;
@@ -83,7 +84,7 @@ impl SchedulerCore {
 
     /// Start scopes through hooks when installed, otherwise start/resume every
     /// scope directly.
-    pub(super) fn start(&mut self, built: &mut BuiltPlatform) -> Result<(), String> {
+    pub(super) fn start(&mut self, built: &mut BuiltPlatform) -> OrchestrationResult<()> {
         if let Some(hooks) = self.hooks.as_mut() {
             let mut ctx = RuntimeContext {
                 built,
@@ -96,34 +97,38 @@ impl SchedulerCore {
     }
 
     /// Resume paused or created scopes without invoking hooks.
-    pub(super) fn resume_scopes(&mut self) -> Result<(), String> {
+    pub(super) fn resume_scopes(&mut self) -> OrchestrationResult<()> {
         for id in self.scope_ids.clone() {
             match self.scheduler.scope_state(id) {
-                Some(ExecutionScopeState::Paused) => self
-                    .scheduler
-                    .resume_scope(id)
-                    .map_err(|error| format!("resume scope {id}: {error}"))?,
-                Some(ExecutionScopeState::Created) => self
-                    .scheduler
-                    .start_scope(id)
-                    .map_err(|error| format!("start scope {id}: {error}"))?,
+                Some(ExecutionScopeState::Paused) => {
+                    self.scheduler.resume_scope(id).map_err(|error| {
+                        OrchestrationError::runtime(format!("resume scope {id}: {error}"))
+                    })?
+                }
+                Some(ExecutionScopeState::Created) => {
+                    self.scheduler.start_scope(id).map_err(|error| {
+                        OrchestrationError::runtime(format!("start scope {id}: {error}"))
+                    })?
+                }
                 _ => {}
             }
         }
         Ok(())
     }
 
-    fn start_or_resume_scopes(&mut self) -> Result<(), String> {
+    fn start_or_resume_scopes(&mut self) -> OrchestrationResult<()> {
         for id in self.scope_ids.clone() {
             match self.scheduler.scope_state(id) {
-                Some(ExecutionScopeState::Created) => self
-                    .scheduler
-                    .start_scope(id)
-                    .map_err(|error| format!("start scope {id}: {error}"))?,
-                Some(ExecutionScopeState::Paused) => self
-                    .scheduler
-                    .resume_scope(id)
-                    .map_err(|error| format!("resume scope {id}: {error}"))?,
+                Some(ExecutionScopeState::Created) => {
+                    self.scheduler.start_scope(id).map_err(|error| {
+                        OrchestrationError::runtime(format!("start scope {id}: {error}"))
+                    })?
+                }
+                Some(ExecutionScopeState::Paused) => {
+                    self.scheduler.resume_scope(id).map_err(|error| {
+                        OrchestrationError::runtime(format!("resume scope {id}: {error}"))
+                    })?
+                }
                 _ => {}
             }
         }
@@ -131,12 +136,12 @@ impl SchedulerCore {
     }
 
     /// Pause every running scope.
-    pub(super) fn pause_running(&mut self) -> Result<(), String> {
+    pub(super) fn pause_running(&mut self) -> OrchestrationResult<()> {
         for id in self.scope_ids.clone() {
             if self.scheduler.scope_state(id) == Some(ExecutionScopeState::Running) {
-                self.scheduler
-                    .pause_scope(id)
-                    .map_err(|error| format!("pause scope {id}: {error}"))?;
+                self.scheduler.pause_scope(id).map_err(|error| {
+                    OrchestrationError::runtime(format!("pause scope {id}: {error}"))
+                })?;
             }
         }
         Ok(())
@@ -154,10 +159,10 @@ impl SchedulerCore {
         &self,
         platform: &mut Platform,
         now_ns: u64,
-    ) -> Result<(), String> {
+    ) -> OrchestrationResult<()> {
         platform
             .sync_boundaries(now_ns)
-            .map_err(|error| error.to_string())
+            .map_err(|error| OrchestrationError::runtime(error.to_string()))
     }
 
     /// Clamp a quantum budget to the next boundary event, when one is armed.
@@ -172,7 +177,7 @@ impl SchedulerCore {
     }
 
     /// Run `hooks.after_quantum` when hooks are installed.
-    pub(super) fn after_quantum(&mut self, built: &mut BuiltPlatform) -> Result<(), String> {
+    pub(super) fn after_quantum(&mut self, built: &mut BuiltPlatform) -> OrchestrationResult<()> {
         if let Some(hooks) = self.hooks.as_mut() {
             let mut ctx = RuntimeContext {
                 built,
@@ -184,7 +189,7 @@ impl SchedulerCore {
     }
 
     /// Run `hooks.finish` when hooks are installed.
-    pub(super) fn finish(&mut self, built: &mut BuiltPlatform) -> Result<(), String> {
+    pub(super) fn finish(&mut self, built: &mut BuiltPlatform) -> OrchestrationResult<()> {
         if let Some(hooks) = self.hooks.as_mut() {
             let mut ctx = RuntimeContext {
                 built,
@@ -213,7 +218,7 @@ impl SchedulerCore {
     pub(super) fn request_guest_poweroff(
         &mut self,
         built: &mut BuiltPlatform,
-    ) -> Result<bool, String> {
+    ) -> OrchestrationResult<bool> {
         if let Some(hooks) = self.hooks.as_mut() {
             let mut ctx = RuntimeContext {
                 built,

@@ -13,6 +13,7 @@ use crate::evidence::{
 };
 use crate::metrics::MetricsBundle;
 use crate::run_dir::RunDir;
+use rhetsim_core::error::{OrchestrationError, OrchestrationResult};
 use rhetsim_core::host::{ExitKind, ExitRequest};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::{ClockDomain, EventId, Timeline, TimelineHandle};
@@ -446,11 +447,14 @@ impl Session {
         self.active_request.map(|id| id.0).unwrap_or(0)
     }
 
-    pub(crate) fn hotplug_submit(&mut self, request: SlotRequest) -> Result<SlotSubmit, String> {
+    pub(crate) fn hotplug_submit(
+        &mut self,
+        request: SlotRequest,
+    ) -> OrchestrationResult<SlotSubmit> {
         let runtime = self
             .runtime
             .as_mut()
-            .ok_or_else(|| "no runtime attached".to_string())?;
+            .ok_or_else(|| OrchestrationError::invalid_state("no runtime attached"))?;
         runtime.hotplug_submit(request)
     }
 

@@ -6,6 +6,7 @@ use crate::checker::CheckerBundle;
 use crate::metrics::{collect_metrics, MetricsBundle};
 use crate::session::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime};
 use rhetsim_core::checker::Checker;
+use rhetsim_core::error::{OrchestrationError, OrchestrationResult};
 use rhetsim_core::host::{ExitKind, ExitRequest};
 use rhetsim_hotplug::{
     HotplugController, HotplugSnapshot, SlotCompletion, SlotRequest, SlotSubmit,
@@ -48,7 +49,7 @@ impl SchedulerRuntime {
 }
 
 impl SessionRuntime for SchedulerRuntime {
-    fn start(&mut self) -> Result<(), String> {
+    fn start(&mut self) -> OrchestrationResult<()> {
         if !self.started {
             self.core.start(&mut self.built)?;
             self.started = true;
@@ -58,14 +59,14 @@ impl SessionRuntime for SchedulerRuntime {
         Ok(())
     }
 
-    fn stop(&mut self) -> Result<(), String> {
+    fn stop(&mut self) -> OrchestrationResult<()> {
         if self.started {
             self.core.pause_running()?;
         }
         Ok(())
     }
 
-    fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
+    fn step(&mut self, budget_ns: u64) -> OrchestrationResult<u64> {
         let before = self.core.now_ns();
         self.core
             .sync_boundaries(&mut self.built.platform, before)?;
@@ -77,13 +78,13 @@ impl SessionRuntime for SchedulerRuntime {
                 self.core
                     .scheduler
                     .run_quantum_with_slice(budget, slice_steps)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| OrchestrationError::runtime(error.to_string()))?;
             }
         } else {
             self.core
                 .scheduler
                 .run_default(effective_budget)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| OrchestrationError::runtime(error.to_string()))?;
         }
         let now = self.core.now_ns();
         self.core.sync_boundaries(&mut self.built.platform, now)?;
@@ -117,7 +118,7 @@ impl SessionRuntime for SchedulerRuntime {
         false
     }
 
-    fn finish(&mut self) -> Result<(), String> {
+    fn finish(&mut self) -> OrchestrationResult<()> {
         if self.finished {
             return Ok(());
         }
@@ -134,7 +135,7 @@ impl SessionRuntime for SchedulerRuntime {
             .or_else(|| self.built.take_exit_request())
     }
 
-    fn request_guest_poweroff(&mut self) -> Result<bool, String> {
+    fn request_guest_poweroff(&mut self) -> OrchestrationResult<bool> {
         if self.deferred_exit.is_some() {
             return Ok(true);
         }
@@ -174,12 +175,10 @@ impl SessionRuntime for SchedulerRuntime {
         (!records.is_empty()).then_some(serde_json::Value::Array(records))
     }
 
-    fn hotplug_submit(&mut self, request: SlotRequest) -> Result<SlotSubmit, String> {
-        let controller = self
-            .built
-            .hotplug
-            .as_mut()
-            .ok_or_else(|| "no hotplug slots are declared by this manifest".to_string())?;
+    fn hotplug_submit(&mut self, request: SlotRequest) -> OrchestrationResult<SlotSubmit> {
+        let controller = self.built.hotplug.as_mut().ok_or_else(|| {
+            OrchestrationError::invalid_state("no hotplug slots are declared by this manifest")
+        })?;
         Ok(controller.submit(request))
     }
 

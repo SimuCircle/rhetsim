@@ -4,6 +4,7 @@ use super::container::HotplugContainer;
 use super::model::SlotTemplateSpec;
 use rhetsim_core::bus::irq_bus::IrqRouter;
 use rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_core::error::OrchestrationError;
 use rhetsim_core::pci::PciSlotHost;
 use rhetsim_core::registry::UnitRegistry;
 use rhetsim_core::security::SecurityWorld;
@@ -35,12 +36,15 @@ pub(super) fn slot_binding(spec: &SlotSpec) -> SlotBinding {
     }
 }
 
-pub(super) fn prepare_child(child: &mut dyn Unit, spec: &SlotSpec) -> Result<(), String> {
+pub(super) fn prepare_child(
+    child: &mut dyn Unit,
+    spec: &SlotSpec,
+) -> Result<(), OrchestrationError> {
     let binding = slot_binding(spec);
     if let Some(endpoint) = child.capability_mut::<rhetsim_core::unit::SlotEndpointCapability>() {
-        endpoint
-            .prepare_slot(&binding)
-            .map_err(|error| format!("slot '{}' prepare: {error}", spec.id))?;
+        endpoint.prepare_slot(&binding).map_err(|error| {
+            OrchestrationError::Hotplug(format!("slot '{}' prepare: {error}", spec.id))
+        })?;
     }
     Ok(())
 }
@@ -49,14 +53,14 @@ pub(super) fn attach_child(
     child: &mut dyn Unit,
     spec: &SlotSpec,
     env: &mut SlotRealizeEnv<'_>,
-) -> Result<(), String> {
+) -> Result<(), OrchestrationError> {
     let binding = slot_binding(spec);
     if let Some(host) = env.host.as_deref_mut() {
         if let Some(endpoint) = child.capability_mut::<rhetsim_core::unit::SlotEndpointCapability>()
         {
-            endpoint
-                .attach(host, &binding)
-                .map_err(|error| format!("slot '{}' attach: {error}", spec.id))?;
+            endpoint.attach(host, &binding).map_err(|error| {
+                OrchestrationError::Hotplug(format!("slot '{}' attach: {error}", spec.id))
+            })?;
         }
     }
     Ok(())
@@ -66,14 +70,14 @@ pub(super) fn detach_child(
     child: &mut dyn Unit,
     spec: &SlotSpec,
     env: &mut SlotRealizeEnv<'_>,
-) -> Result<(), String> {
+) -> Result<(), OrchestrationError> {
     let binding = slot_binding(spec);
     if let Some(host) = env.host.as_deref_mut() {
         if let Some(endpoint) = child.capability_mut::<rhetsim_core::unit::SlotEndpointCapability>()
         {
-            endpoint
-                .detach(host, &binding)
-                .map_err(|error| format!("slot '{}' detach: {error}", spec.id))?;
+            endpoint.detach(host, &binding).map_err(|error| {
+                OrchestrationError::Hotplug(format!("slot '{}' detach: {error}", spec.id))
+            })?;
         }
     }
     Ok(())
@@ -84,15 +88,19 @@ pub(super) fn power_child(
     spec: &SlotSpec,
     on: bool,
     env: &mut SlotRealizeEnv<'_>,
-) -> Result<(), String> {
+) -> Result<(), OrchestrationError> {
     let state = if on {
         UnitPowerState::On
     } else {
         UnitPowerState::Off
     };
-    child
-        .set_power(state)
-        .map_err(|error| format!("slot '{}' power {}: {error}", spec.id, state.name()))?;
+    child.set_power(state).map_err(|error| {
+        OrchestrationError::Hotplug(format!(
+            "slot '{}' power {}: {error}",
+            spec.id,
+            state.name()
+        ))
+    })?;
     let binding = slot_binding(spec);
     let endpoint_result = if let Some(host) = env.host.as_deref_mut() {
         match child.capability_mut::<rhetsim_core::unit::SlotEndpointCapability>() {
@@ -116,11 +124,11 @@ pub(super) fn power_child(
                 let _ = endpoint.set_power(host, &binding, !on);
             }
         }
-        return Err(format!(
+        return Err(OrchestrationError::Hotplug(format!(
             "slot '{}' power {}: {error}",
             spec.id,
             state.name()
-        ));
+        )));
     }
     Ok(())
 }
@@ -130,14 +138,16 @@ pub(super) fn attention_child(
     spec: &SlotSpec,
     asserted: bool,
     env: &mut SlotRealizeEnv<'_>,
-) -> Result<(), String> {
+) -> Result<(), OrchestrationError> {
     let binding = slot_binding(spec);
     if let Some(host) = env.host.as_deref_mut() {
         if let Some(endpoint) = child.capability_mut::<rhetsim_core::unit::SlotEndpointCapability>()
         {
             endpoint
                 .set_attention(host, &binding, asserted)
-                .map_err(|error| format!("slot '{}' attention: {error}", spec.id))?;
+                .map_err(|error| {
+                    OrchestrationError::Hotplug(format!("slot '{}' attention: {error}", spec.id))
+                })?;
         }
     }
     Ok(())
@@ -145,5 +155,7 @@ pub(super) fn attention_child(
 
 /// Build one child container for a slot/template.
 pub type SlotChildFactory = Box<
-    dyn Fn(&SlotSpec, &SlotTemplateSpec) -> Result<Box<dyn HotplugContainer>, String> + Send + Sync,
+    dyn Fn(&SlotSpec, &SlotTemplateSpec) -> Result<Box<dyn HotplugContainer>, OrchestrationError>
+        + Send
+        + Sync,
 >;

@@ -366,7 +366,10 @@ fn default_manifest_has_no_socket_config() {
 fn quick_parse_requires_arch_or_machine() {
     let error = parse(&["rhetsim".to_string(), "-m".to_string(), "64M".to_string()])
         .expect_err("missing arch");
-    assert!(error.contains("missing architecture"), "{error}");
+    assert!(
+        error.to_string().contains("missing architecture"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -414,7 +417,10 @@ fn arch_selects_default_machine_and_checks_compatibility() {
         "virt".to_string(),
     ])
     .expect_err("arch mismatch");
-    assert!(error.contains("does not match machine"), "{error}");
+    assert!(
+        error.to_string().contains("does not match machine"),
+        "{error}"
+    );
 
     let error = parse(&[
         "rhetsim".to_string(),
@@ -422,7 +428,10 @@ fn arch_selects_default_machine_and_checks_compatibility() {
         "mips64".to_string(),
     ])
     .expect_err("unknown arch");
-    assert!(error.contains("unknown architecture"), "{error}");
+    assert!(
+        error.to_string().contains("unknown architecture"),
+        "{error}"
+    );
 }
 
 #[test]

@@ -5,6 +5,7 @@ use super::hooks::{
 };
 use super::model::SlotTemplateSpec;
 use super::ready::ReadyPoll;
+use rhetsim_core::error::OrchestrationError;
 use rhetsim_core::slot::SlotSpec;
 use rhetsim_core::unit::{QuiesceStatus, RealizeCtx, Unit};
 use std::collections::BTreeMap;
@@ -16,27 +17,35 @@ use std::collections::BTreeMap;
 /// domain) and translate lifecycle operations onto it.
 pub trait HotplugContainer: Send {
     /// Receive slot resources before realize.
-    fn prepare(&mut self, spec: &SlotSpec) -> Result<(), String> {
+    fn prepare(&mut self, spec: &SlotSpec) -> Result<(), OrchestrationError> {
         let _ = spec;
         Ok(())
     }
 
     /// Build/realize the child.
-    fn realize(&mut self, spec: &SlotSpec, env: &mut SlotRealizeEnv<'_>) -> Result<(), String>;
+    fn realize(
+        &mut self,
+        spec: &SlotSpec,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> Result<(), OrchestrationError>;
 
     /// Poll an H2 ready gate; H1 units are ready immediately after realize.
     fn poll_ready(
         &mut self,
         spec: &SlotSpec,
         env: &mut SlotRealizeEnv<'_>,
-    ) -> Result<ReadyPoll, String> {
+    ) -> Result<ReadyPoll, OrchestrationError> {
         let _ = env;
         let _ = spec;
         Ok(ReadyPoll::Ready)
     }
 
     /// Attach the realized child to container resources (fixed BDF etc.).
-    fn attach(&mut self, spec: &SlotSpec, env: &mut SlotRealizeEnv<'_>) -> Result<(), String>;
+    fn attach(
+        &mut self,
+        spec: &SlotSpec,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> Result<(), OrchestrationError>;
 
     /// Apply slot power.
     fn power(
@@ -44,7 +53,7 @@ pub trait HotplugContainer: Send {
         spec: &SlotSpec,
         on: bool,
         env: &mut SlotRealizeEnv<'_>,
-    ) -> Result<(), String>;
+    ) -> Result<(), OrchestrationError>;
 
     /// Apply attention indicator.
     fn attention(
@@ -52,7 +61,7 @@ pub trait HotplugContainer: Send {
         spec: &SlotSpec,
         asserted: bool,
         env: &mut SlotRealizeEnv<'_>,
-    ) -> Result<(), String>;
+    ) -> Result<(), OrchestrationError>;
 
     /// Ask the child to quiesce before unplug.
     fn quiesce(&mut self, spec: &SlotSpec) -> QuiesceStatus;
@@ -62,20 +71,24 @@ pub trait HotplugContainer: Send {
         &mut self,
         spec: &SlotSpec,
         env: &mut SlotRealizeEnv<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<(), OrchestrationError> {
         let _ = env;
         let _ = spec;
         Ok(())
     }
 
     /// Detach the child from container resources.
-    fn detach(&mut self, spec: &SlotSpec, env: &mut SlotRealizeEnv<'_>) -> Result<(), String>;
+    fn detach(
+        &mut self,
+        spec: &SlotSpec,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> Result<(), OrchestrationError>;
 
     /// Unrealize child state after detach.
-    fn unrealize(&mut self, spec: &SlotSpec) -> Result<(), String>;
+    fn unrealize(&mut self, spec: &SlotSpec) -> Result<(), OrchestrationError>;
 
     /// Final shutdown before drop.
-    fn shutdown(&mut self, spec: &SlotSpec) -> Result<(), String>;
+    fn shutdown(&mut self, spec: &SlotSpec) -> Result<(), OrchestrationError>;
 
     /// Child kind shown in slot snapshots.
     fn child_kind(&self) -> String;
@@ -107,11 +120,15 @@ impl UnitContainer {
 }
 
 impl HotplugContainer for UnitContainer {
-    fn prepare(&mut self, spec: &SlotSpec) -> Result<(), String> {
+    fn prepare(&mut self, spec: &SlotSpec) -> Result<(), OrchestrationError> {
         prepare_child(&mut *self.unit, spec)
     }
 
-    fn realize(&mut self, spec: &SlotSpec, env: &mut SlotRealizeEnv<'_>) -> Result<(), String> {
+    fn realize(
+        &mut self,
+        spec: &SlotSpec,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> Result<(), OrchestrationError> {
         let mut ctx = RealizeCtx {
             mem_bus: env.slot_buses.get(&spec.id).cloned(),
             hart_id: None,
@@ -131,10 +148,14 @@ impl HotplugContainer for UnitContainer {
         };
         self.unit
             .realize(&mut ctx)
-            .map_err(|error| error.to_string())
+            .map_err(|error| OrchestrationError::Hotplug(error.to_string()))
     }
 
-    fn attach(&mut self, spec: &SlotSpec, env: &mut SlotRealizeEnv<'_>) -> Result<(), String> {
+    fn attach(
+        &mut self,
+        spec: &SlotSpec,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> Result<(), OrchestrationError> {
         attach_child(&mut *self.unit, spec, env)
     }
 
@@ -143,7 +164,7 @@ impl HotplugContainer for UnitContainer {
         spec: &SlotSpec,
         on: bool,
         env: &mut SlotRealizeEnv<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<(), OrchestrationError> {
         power_child(&mut *self.unit, spec, on, env)
     }
 
@@ -152,7 +173,7 @@ impl HotplugContainer for UnitContainer {
         spec: &SlotSpec,
         asserted: bool,
         env: &mut SlotRealizeEnv<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<(), OrchestrationError> {
         attention_child(&mut *self.unit, spec, asserted, env)
     }
 
@@ -160,16 +181,24 @@ impl HotplugContainer for UnitContainer {
         self.unit.quiesce()
     }
 
-    fn detach(&mut self, spec: &SlotSpec, env: &mut SlotRealizeEnv<'_>) -> Result<(), String> {
+    fn detach(
+        &mut self,
+        spec: &SlotSpec,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> Result<(), OrchestrationError> {
         detach_child(&mut *self.unit, spec, env)
     }
 
-    fn unrealize(&mut self, _spec: &SlotSpec) -> Result<(), String> {
-        self.unit.unrealize().map_err(|error| error.to_string())
+    fn unrealize(&mut self, _spec: &SlotSpec) -> Result<(), OrchestrationError> {
+        self.unit
+            .unrealize()
+            .map_err(|error| OrchestrationError::Hotplug(error.to_string()))
     }
 
-    fn shutdown(&mut self, _spec: &SlotSpec) -> Result<(), String> {
-        self.unit.shutdown().map_err(|error| error.to_string())
+    fn shutdown(&mut self, _spec: &SlotSpec) -> Result<(), OrchestrationError> {
+        self.unit
+            .shutdown()
+            .map_err(|error| OrchestrationError::Hotplug(error.to_string()))
     }
 
     fn child_kind(&self) -> String {

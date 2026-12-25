@@ -143,7 +143,7 @@ impl PlatformBootOps for NoopBootOps {
         _domain: &DomainPath,
         _built: &mut BuiltPlatform,
         _scheduler: &mut Scheduler,
-    ) -> Result<(), String> {
+    ) -> Result<(), rhetsim_control::OrchestrationError> {
         Ok(())
     }
 
@@ -152,7 +152,7 @@ impl PlatformBootOps for NoopBootOps {
         _domain: &DomainPath,
         _built: &mut BuiltPlatform,
         _scheduler: &mut Scheduler,
-    ) -> Result<(), String> {
+    ) -> Result<(), rhetsim_control::OrchestrationError> {
         Ok(())
     }
 }
@@ -299,7 +299,10 @@ impl PlatformHooks for OneShotHooks {
         self.exit.take()
     }
 
-    fn request_guest_poweroff(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<bool, String> {
+    fn request_guest_poweroff(
+        &mut self,
+        _ctx: &mut RuntimeContext<'_>,
+    ) -> Result<bool, rhetsim_control::OrchestrationError> {
         Ok(false)
     }
 }

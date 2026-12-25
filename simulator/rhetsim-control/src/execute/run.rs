@@ -3,6 +3,7 @@
 use super::scheduler::{drain_platform_qos, SchedulerCore};
 use super::{apply_free_running_budget, BuiltPlatform, ExecuteError, ExecuteReport, RunOptions};
 use rhetsim_core::checker::{CheckerMode, MemChecker};
+use rhetsim_core::error::OrchestrationError;
 use rhetsim_core::host::{ExitKind, ExitRequest};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
@@ -22,7 +23,7 @@ pub fn execute<F>(
     on_checker: &mut dyn FnMut(Option<&Arc<MemChecker>>),
 ) -> Result<ExecuteReport, ExecuteError>
 where
-    F: FnMut(CheckerMode, Option<TimelineHandle>) -> Result<BuiltPlatform, String>,
+    F: FnMut(CheckerMode, Option<TimelineHandle>) -> Result<BuiltPlatform, OrchestrationError>,
 {
     let mut reboots = 0u64;
     let mut sim_now = 0u64;
@@ -142,7 +143,9 @@ where
                 };
                 if let Err(error) = result {
                     on_checker(built.checker.as_ref());
-                    return Err(ExecuteError::Run(error.to_string()));
+                    return Err(ExecuteError::Run(OrchestrationError::runtime(
+                        error.to_string(),
+                    )));
                 }
                 if let Err(error) = core.sync_boundaries(&mut built.platform, core.now_ns()) {
                     on_checker(built.checker.as_ref());
@@ -200,7 +203,9 @@ where
                     }
                     Err(error) => {
                         on_checker(built.checker.as_ref());
-                        return Err(ExecuteError::Run(error.to_string()));
+                        return Err(ExecuteError::Run(OrchestrationError::runtime(
+                            error.to_string(),
+                        )));
                     }
                 }
                 remaining = remaining.saturating_sub(budget);
@@ -256,10 +261,10 @@ where
             code,
         }) = exit_request
         {
-            return Err(ExecuteError::Run(match code {
+            return Err(ExecuteError::Run(OrchestrationError::runtime(match code {
                 Some(code) => format!("guest reported failure (code {code})"),
                 None => "guest reported failure".to_string(),
-            }));
+            })));
         }
         let reset = core.reset_requested(&built)
             || matches!(

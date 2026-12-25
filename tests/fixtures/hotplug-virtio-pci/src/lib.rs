@@ -16,7 +16,7 @@ use rhetsim_kit::unit::{
 use rhetsim_kit::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
 };
-use rhetsim_pci::{PciFunction, PciHost, PciSlotHost};
+use rhetsim_pci::{PciFunction, PciSlotHost};
 use rhetsim_virtio::{NullKicker, VirtioBackend, VirtioPci};
 use rhetsim_virtio_blk::VirtioBlk;
 use rhetsim_virtio_net::{NetBackendKind, VirtioNet};
@@ -380,7 +380,7 @@ mod tests {
         };
         device.realize(&mut ctx).expect("realize");
 
-        let mut host = PciHost::with_ecam_base(0x3000_0000);
+        let mut host = rhetsim_pci::PciHost::with_ecam_base(0x3000_0000);
         let bdf = (1, 0, 0);
         host.declare_slot(bdf, Some((0x4000_0000, 0x4000)), true)
             .expect("declare");

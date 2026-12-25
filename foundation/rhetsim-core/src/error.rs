@@ -101,8 +101,76 @@ pub enum RhetError {
     Io(#[from] std::io::Error),
 }
 
-/// Backward-compatible alias for [`RhetError`].
-pub type OmniError = RhetError;
+/// Result type for staged orchestration/CLI/hotplug boundaries.
+pub type OrchestrationResult<T> = Result<T, OrchestrationError>;
 
-/// Backward-compatible alias for [`RhetResult`].
-pub type OmniResult<T> = RhetResult<T>;
+/// Structured error for orchestration, CLI, hotplug and boot boundaries.
+///
+/// Component validators, plugin C ABI and external wire contracts keep their
+/// string-based contracts; those layers convert at their public boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum OrchestrationError {
+    /// Invalid input, configuration or user argument.
+    #[error("{0}")]
+    InvalidInput(String),
+    /// Invalid lifecycle state or operation ordering.
+    #[error("{0}")]
+    InvalidState(String),
+    /// Platform realization or build failed.
+    #[error("{0}")]
+    Build(String),
+    /// Runtime or hook operation failed.
+    #[error("{0}")]
+    Runtime(String),
+    /// Hotplug slot/container operation failed.
+    #[error("{0}")]
+    Hotplug(String),
+    /// Staged legacy message converted at an orchestration boundary.
+    #[error("{0}")]
+    Other(String),
+}
+
+impl OrchestrationError {
+    /// Build an invalid-input error.
+    pub fn invalid_input(message: impl Into<String>) -> Self {
+        Self::InvalidInput(message.into())
+    }
+
+    /// Build an invalid-state error.
+    pub fn invalid_state(message: impl Into<String>) -> Self {
+        Self::InvalidState(message.into())
+    }
+
+    /// Build a platform-build error.
+    pub fn build(message: impl Into<String>) -> Self {
+        Self::Build(message.into())
+    }
+
+    /// Build a runtime/hook error.
+    pub fn runtime(message: impl Into<String>) -> Self {
+        Self::Runtime(message.into())
+    }
+
+    /// Build a hotplug operation error.
+    pub fn hotplug(message: impl Into<String>) -> Self {
+        Self::Hotplug(message.into())
+    }
+}
+
+impl From<String> for OrchestrationError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for OrchestrationError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.to_string())
+    }
+}
+
+impl From<OrchestrationError> for String {
+    fn from(error: OrchestrationError) -> Self {
+        error.to_string()
+    }
+}

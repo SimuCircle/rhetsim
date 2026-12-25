@@ -30,7 +30,7 @@ impl BootDomainOps {
         built: &mut BuiltPlatform,
         scheduler: &mut Scheduler,
         _reload_assets: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), OrchestrationError> {
         if domain.is_root() {
             // Root domains start fresh from realization; a boot-sequence
             // reset only clears scopes/boundaries through the platform.
@@ -46,11 +46,11 @@ impl BootDomainOps {
             // on power-off and reloads the boot context on cold boot.
             return Ok(());
         }
-        Err(format!(
+        Err(OrchestrationError::invalid_state(format!(
             "active child '{}' scope {} has no power lifecycle",
             domain.as_str(),
             scope
-        ))
+        )))
     }
 }
 
@@ -60,7 +60,7 @@ impl PlatformBootOps for BootDomainOps {
         domain: &DomainPath,
         built: &mut BuiltPlatform,
         scheduler: &mut Scheduler,
-    ) -> Result<(), String> {
+    ) -> Result<(), OrchestrationError> {
         self.reset_domain(domain, built, scheduler, true)
     }
 
@@ -69,7 +69,7 @@ impl PlatformBootOps for BootDomainOps {
         domain: &DomainPath,
         built: &mut BuiltPlatform,
         scheduler: &mut Scheduler,
-    ) -> Result<(), String> {
+    ) -> Result<(), OrchestrationError> {
         self.reset_domain(domain, built, scheduler, false)
     }
 }
@@ -746,9 +746,10 @@ impl BootPlatformHooks {
         shared.last_request = request;
     }
 }
+type HookResult<T> = Result<T, OrchestrationError>;
 
 impl PlatformHooks for BootPlatformHooks {
-    fn start(&mut self, ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
+    fn start(&mut self, ctx: &mut RuntimeContext<'_>) -> Result<(), OrchestrationError> {
         let has_sequence = self.run_boot_sequence(ctx)?;
         self.start_root_scope(ctx, has_sequence)?;
         self.record_boot_start();
@@ -759,9 +760,9 @@ impl PlatformHooks for BootPlatformHooks {
         Ok(())
     }
 
-    fn after_quantum(&mut self, ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
+    fn after_quantum(&mut self, ctx: &mut RuntimeContext<'_>) -> Result<(), OrchestrationError> {
         if let Some(error) = self.take_device_error() {
-            return Err(error);
+            return Err(error.into());
         }
         if self.capture_exit_request() {
             self.root_stop.store(true, Ordering::Release);
@@ -788,9 +789,9 @@ impl PlatformHooks for BootPlatformHooks {
         Ok(())
     }
 
-    fn finish(&mut self, ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
+    fn finish(&mut self, ctx: &mut RuntimeContext<'_>) -> Result<(), OrchestrationError> {
         if let Some(error) = self.take_device_error() {
-            return Err(error);
+            return Err(error.into());
         }
         let snapshot = self.finish_snapshot(ctx.scheduler);
         self.apply_finish(snapshot);
@@ -824,7 +825,7 @@ impl PlatformHooks for BootPlatformHooks {
         request
     }
 
-    fn request_guest_poweroff(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<bool, String> {
+    fn request_guest_poweroff(&mut self, _ctx: &mut RuntimeContext<'_>) -> HookResult<bool> {
         // Deterministic boot platforms do not expose an ACPI power button;
         // accept the host poweroff request as a latched platform exit so the
         // session runs the normal finish/dump/evidence shutdown path instead

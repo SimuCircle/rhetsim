@@ -4,6 +4,7 @@ use super::controller::{HotplugController, PendingAction, SlotRuntime};
 use super::hooks::SlotRealizeEnv;
 use super::model::{SlotAttention, SlotCompletion, SlotLifecycle, SlotOutcome, SlotPresence};
 use super::ready::ReadyPoll;
+use rhetsim_core::error::OrchestrationError;
 use rhetsim_core::slot::SlotPowerState;
 use rhetsim_core::unit::QuiesceStatus;
 
@@ -355,7 +356,7 @@ impl HotplugController {
         };
         let result = match slot.child.as_mut() {
             Some(child) => child.power(&spec, on, env),
-            None => Err("child is not realized".to_string()),
+            None => Err(OrchestrationError::invalid_state("child is not realized")),
         };
         match result {
             Ok(()) => {
@@ -399,7 +400,7 @@ impl HotplugController {
         let spec = slot.spec.clone();
         let result = match slot.child.as_mut() {
             Some(child) => child.attention(&spec, asserted, env),
-            None => Err("child is not realized".to_string()),
+            None => Err(OrchestrationError::invalid_state("child is not realized")),
         };
         match result {
             Ok(()) => {

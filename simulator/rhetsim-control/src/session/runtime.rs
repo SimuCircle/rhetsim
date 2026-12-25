@@ -43,11 +43,11 @@ pub struct RuntimeSummary {
 /// use a mock. The entry crate creates and attaches it.
 pub trait SessionRuntime {
     /// Start/resume execution scopes.
-    fn start(&mut self) -> Result<(), String>;
+    fn start(&mut self) -> OrchestrationResult<()>;
     /// Stop/pause execution scopes.
-    fn stop(&mut self) -> Result<(), String>;
+    fn stop(&mut self) -> OrchestrationResult<()>;
     /// Execute one budget and return the elapsed simulated time.
-    fn step(&mut self, budget_ns: u64) -> Result<u64, String>;
+    fn step(&mut self, budget_ns: u64) -> OrchestrationResult<u64>;
     /// Current simulated time.
     fn now_ns(&self) -> u64;
     /// Whether a guest reset was requested.
@@ -69,8 +69,10 @@ pub trait SessionRuntime {
         None
     }
     /// Submit one mutating hotplug request.
-    fn hotplug_submit(&mut self, _request: SlotRequest) -> Result<SlotSubmit, String> {
-        Err("hotplug is not available in this session".to_string())
+    fn hotplug_submit(&mut self, _request: SlotRequest) -> OrchestrationResult<SlotSubmit> {
+        Err(OrchestrationError::invalid_state(
+            "hotplug is not available in this session",
+        ))
     }
     /// Advance pending hotplug operations by one platform step.
     fn hotplug_step(&mut self) -> Vec<SlotCompletion> {
@@ -81,7 +83,7 @@ pub trait SessionRuntime {
         None
     }
     /// Finalize platform hooks before the runtime is released.
-    fn finish(&mut self) -> Result<(), String> {
+    fn finish(&mut self) -> OrchestrationResult<()> {
         Ok(())
     }
     /// Pending guest exit request (poweroff/failure/reset), if any.
@@ -90,7 +92,7 @@ pub trait SessionRuntime {
     }
     /// Request a graceful guest poweroff; returns whether a request was
     /// delivered to the guest (false means the caller must force stop).
-    fn request_guest_poweroff(&mut self) -> Result<bool, String> {
+    fn request_guest_poweroff(&mut self) -> OrchestrationResult<bool> {
         Ok(false)
     }
     /// Real-time live unit counts by component kind, when available.

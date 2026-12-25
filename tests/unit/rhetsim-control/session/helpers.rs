@@ -84,19 +84,19 @@ pub(crate) struct MockRuntime {
 }
 
 impl SessionRuntime for MockRuntime {
-    fn start(&mut self) -> Result<(), String> {
+    fn start(&mut self) -> Result<(), rhetsim_control::OrchestrationError> {
         self.started = true;
         Ok(())
     }
 
-    fn stop(&mut self) -> Result<(), String> {
+    fn stop(&mut self) -> Result<(), rhetsim_control::OrchestrationError> {
         self.started = false;
         Ok(())
     }
 
-    fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
+    fn step(&mut self, budget_ns: u64) -> Result<u64, rhetsim_control::OrchestrationError> {
         if !self.started {
-            return Err("runtime is not started".to_string());
+            return Err("runtime is not started".to_string().into());
         }
         self.steps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.now += budget_ns;
@@ -194,15 +194,15 @@ pub(crate) struct SnapshotRuntime {
 }
 
 impl SessionRuntime for SnapshotRuntime {
-    fn start(&mut self) -> Result<(), String> {
+    fn start(&mut self) -> Result<(), rhetsim_control::OrchestrationError> {
         Ok(())
     }
 
-    fn stop(&mut self) -> Result<(), String> {
+    fn stop(&mut self) -> Result<(), rhetsim_control::OrchestrationError> {
         Ok(())
     }
 
-    fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
+    fn step(&mut self, budget_ns: u64) -> Result<u64, rhetsim_control::OrchestrationError> {
         self.now += budget_ns;
         Ok(budget_ns)
     }
@@ -335,22 +335,22 @@ impl ScriptedRuntime {
 }
 
 impl SessionRuntime for ScriptedRuntime {
-    fn start(&mut self) -> Result<(), String> {
+    fn start(&mut self) -> Result<(), rhetsim_control::OrchestrationError> {
         if let Some(error) = &self.start_error {
-            return Err(error.clone());
+            return Err(error.clone().into());
         }
         Ok(())
     }
 
-    fn stop(&mut self) -> Result<(), String> {
+    fn stop(&mut self) -> Result<(), rhetsim_control::OrchestrationError> {
         if let Some(error) = &self.stop_error {
-            return Err(error.clone());
+            return Err(error.clone().into());
         }
         self.state.lock().unwrap().stopped += 1;
         Ok(())
     }
 
-    fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
+    fn step(&mut self, budget_ns: u64) -> Result<u64, rhetsim_control::OrchestrationError> {
         {
             let mut state = self.state.lock().unwrap();
             state.steps += 1;
@@ -378,9 +378,9 @@ impl SessionRuntime for ScriptedRuntime {
         false
     }
 
-    fn finish(&mut self) -> Result<(), String> {
+    fn finish(&mut self) -> Result<(), rhetsim_control::OrchestrationError> {
         if let Some(error) = &self.finish_error {
-            return Err(error.clone());
+            return Err(error.clone().into());
         }
         self.state.lock().unwrap().finished = true;
         Ok(())
@@ -390,7 +390,7 @@ impl SessionRuntime for ScriptedRuntime {
         self.pending_exit
     }
 
-    fn request_guest_poweroff(&mut self) -> Result<bool, String> {
+    fn request_guest_poweroff(&mut self) -> Result<bool, rhetsim_control::OrchestrationError> {
         self.state.lock().unwrap().poweroff_requests += 1;
         if !self.poweroff_supported {
             return Ok(false);

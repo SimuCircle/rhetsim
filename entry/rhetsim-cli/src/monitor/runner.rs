@@ -339,7 +339,7 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
             .and_then(|outcome| outcome.result.as_ref().err().map(ToString::to_string));
         if let Some(error) = lifecycle_error {
             if failure.is_none() {
-                failure = Some(error);
+                failure = Some(error.to_string());
             }
             if session.exit_code() == 0 {
                 session.set_exit_code(1);
@@ -458,7 +458,7 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
         Err(error) => {
             error!(target: "monitor", "{error}");
             if failure.is_none() {
-                failure = Some(error);
+                failure = Some(error.to_string());
             }
         }
     }

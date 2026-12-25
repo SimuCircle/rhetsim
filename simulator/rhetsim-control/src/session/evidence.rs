@@ -45,7 +45,7 @@ impl Session {
         }
     }
 
-    fn write_timeline_bundle(&self, run_dir: &RunDir) -> Result<TimelineEvidence, String> {
+    fn write_timeline_bundle(&self, run_dir: &RunDir) -> OrchestrationResult<TimelineEvidence> {
         let (text, summary, digest) = {
             let timeline = self.timeline.lock_or_recover();
             (
@@ -56,7 +56,7 @@ impl Session {
         };
         run_dir
             .write_timeline(&text)
-            .map_err(|error| format!("write timeline: {error}"))?;
+            .map_err(|error| OrchestrationError::runtime(format!("write timeline: {error}")))?;
         Ok(TimelineEvidence {
             events: summary.events,
             canonical: summary.canonical,
@@ -68,7 +68,7 @@ impl Session {
 
     /// Finalize a complete evidence bundle once. Returns `None` without a run
     /// directory.
-    pub fn finalize_evidence(&mut self) -> Result<Option<PathBuf>, String> {
+    pub fn finalize_evidence(&mut self) -> OrchestrationResult<Option<PathBuf>> {
         if self.evidence_complete {
             return Ok(self.evidence_path());
         }
@@ -77,14 +77,14 @@ impl Session {
 
     /// Write a partial/aborted evidence bundle (`complete=false`). A later
     /// complete finalize overwrites it.
-    pub fn finalize_partial_evidence(&mut self) -> Result<Option<PathBuf>, String> {
+    pub fn finalize_partial_evidence(&mut self) -> OrchestrationResult<Option<PathBuf>> {
         if self.evidence_complete {
             return Ok(self.evidence_path());
         }
         self.write_evidence(false)
     }
 
-    fn write_evidence(&mut self, complete: bool) -> Result<Option<PathBuf>, String> {
+    fn write_evidence(&mut self, complete: bool) -> OrchestrationResult<Option<PathBuf>> {
         let Some(run_dir) = self.run_dir.clone() else {
             return Ok(None);
         };
@@ -101,21 +101,22 @@ impl Session {
             if let Err(error) = run_dir.write_metrics(&metrics.to_json_pretty()) {
                 let message = format!("write metrics: {error}");
                 self.evidence_error = Some(message.clone());
-                return Err(message);
+                return Err(OrchestrationError::runtime(message));
             }
         }
         if let Some(checker) = &self.checker {
             if let Err(error) = run_dir.write_checker(&checker.to_json_pretty()) {
                 let message = format!("write checker: {error}");
                 self.evidence_error = Some(message.clone());
-                return Err(message);
+                return Err(OrchestrationError::runtime(message));
             }
         }
         let timeline = match self.write_timeline_bundle(&run_dir) {
             Ok(timeline) => timeline,
-            Err(message) => {
+            Err(error) => {
+                let message = error.to_string();
                 self.evidence_error = Some(message.clone());
-                return Err(message);
+                return Err(OrchestrationError::runtime(message));
             }
         };
         let commands = self
@@ -167,7 +168,7 @@ impl Session {
             Err(error) => {
                 let message = format!("write evidence: {error}");
                 self.evidence_error = Some(message.clone());
-                Err(message)
+                Err(OrchestrationError::runtime(message))
             }
         }
     }

@@ -8,6 +8,7 @@
 use crate::metrics::UnitModelInfo;
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
+use rhetsim_core::error::OrchestrationResult;
 use rhetsim_core::host::{ExitRequest, ShutdownSink};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::TimelineHandle;
@@ -291,17 +292,17 @@ pub struct RuntimeContext<'a> {
 /// leave it unset and keep the generic scheduler behavior.
 pub trait PlatformHooks {
     /// Start the run: apply initial power states and run any boot sequence.
-    fn start(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
+    fn start(&mut self, _ctx: &mut RuntimeContext<'_>) -> OrchestrationResult<()> {
         Ok(())
     }
 
     /// Service platform work at a scheduler step boundary.
-    fn after_quantum(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
+    fn after_quantum(&mut self, _ctx: &mut RuntimeContext<'_>) -> OrchestrationResult<()> {
         Ok(())
     }
 
     /// Finalize the run (summaries, reports, dumps) after the last quantum.
-    fn finish(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
+    fn finish(&mut self, _ctx: &mut RuntimeContext<'_>) -> OrchestrationResult<()> {
         Ok(())
     }
 
@@ -324,7 +325,10 @@ pub trait PlatformHooks {
     /// and the caller should wait for the guest to exit, or `Ok(false)` when
     /// the platform has no host-initiated powerdown path and must be force
     /// stopped after the shutdown timeout.
-    fn request_guest_poweroff(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<bool, String> {
+    fn request_guest_poweroff(
+        &mut self,
+        _ctx: &mut RuntimeContext<'_>,
+    ) -> OrchestrationResult<bool> {
         Ok(false)
     }
 }
@@ -430,15 +434,15 @@ pub struct SchedulerRuntime {
 #[derive(Debug)]
 pub enum ExecuteError {
     /// Platform realization failed.
-    Build(String),
+    Build(rhetsim_core::error::OrchestrationError),
     /// Starting an execution scope failed.
-    StartScope(String),
+    StartScope(rhetsim_core::error::OrchestrationError),
     /// The scheduler run failed.
-    Run(String),
+    Run(rhetsim_core::error::OrchestrationError),
     /// Boot input/arguments were invalid.
-    InvalidInput(String),
+    InvalidInput(rhetsim_core::error::OrchestrationError),
     /// The firmware boot path failed.
-    Boot(String),
+    Boot(rhetsim_core::error::OrchestrationError),
 }
 
 impl std::fmt::Display for ExecuteError {

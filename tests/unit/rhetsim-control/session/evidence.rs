@@ -436,5 +436,5 @@ fn auto_finalize_failure_sets_exit_code_and_error_event() {
                 .is_some_and(|detail| detail.contains("evidence finalize failed"))
     }));
     let error = session.take_evidence_error().expect("evidence error");
-    assert!(error.contains("write evidence"), "{error}");
+    assert!(error.to_string().contains("write evidence"), "{error}");
 }

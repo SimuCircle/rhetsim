@@ -35,7 +35,7 @@ impl Session {
 
     /// One Session tick: apply queued commands at the step boundary, then run
     /// one runtime budget if the session is still running.
-    pub fn tick(&mut self, budget_ns: u64) -> Result<Vec<CommandOutcome>, String> {
+    pub fn tick(&mut self, budget_ns: u64) -> OrchestrationResult<Vec<CommandOutcome>> {
         if budget_ns > 0 {
             self.last_budget_ns = budget_ns;
         }
@@ -59,11 +59,11 @@ impl Session {
     }
 
     /// Stop a running session (idempotent).
-    pub fn stop(&mut self) -> Result<(), String> {
+    pub fn stop(&mut self) -> OrchestrationResult<()> {
         if self.state == SessionState::Running {
             if let Some(runtime) = &mut self.runtime {
                 if let Err(error) = runtime.stop() {
-                    self.record_session_error("stop", &error);
+                    self.record_session_error("stop", &error.to_string());
                     return Err(error);
                 }
             }
@@ -80,7 +80,7 @@ impl Session {
     }
 
     /// Resume a created/stopped session.
-    pub fn run(&mut self) -> Result<(), String> {
+    pub fn run(&mut self) -> OrchestrationResult<()> {
         if matches!(self.state, SessionState::Created | SessionState::Stopped) {
             let kind = if self.state == SessionState::Created {
                 "session.started"
@@ -89,7 +89,7 @@ impl Session {
             };
             if let Some(runtime) = &mut self.runtime {
                 if let Err(error) = runtime.start() {
-                    self.record_session_error("start", &error);
+                    self.record_session_error("start", &error.to_string());
                     return Err(error);
                 }
             }
@@ -120,12 +120,12 @@ impl Session {
 
     /// Shut the session down gracefully, capturing final metrics/checker
     /// snapshots. Idempotent once destroyed.
-    pub fn shutdown(&mut self) -> Result<(), String> {
+    pub fn shutdown(&mut self) -> OrchestrationResult<()> {
         self.shutdown_impl(true)
     }
 
     /// Shut the session down without waiting for guest poweroff.
-    pub fn shutdown_force(&mut self) -> Result<(), String> {
+    pub fn shutdown_force(&mut self) -> OrchestrationResult<()> {
         self.shutdown_impl(false)
     }
 
@@ -135,7 +135,7 @@ impl Session {
         self.push_event("session.shutdown", Audience::User, None, Some(detail));
     }
 
-    fn shutdown_impl(&mut self, graceful: bool) -> Result<(), String> {
+    fn shutdown_impl(&mut self, graceful: bool) -> OrchestrationResult<()> {
         if self.state == SessionState::Destroyed {
             return Ok(());
         }
@@ -168,7 +168,7 @@ impl Session {
                                 self.drain_hotplug_completions();
                             }
                             Some(Err(error)) => {
-                                errors.push(error);
+                                errors.push(error.to_string());
                                 break;
                             }
                             None => break,
@@ -186,7 +186,7 @@ impl Session {
                     self.record_shutdown_event("request=poweroff result=unsupported mode=force");
                 }
                 Some(Err(error)) => {
-                    errors.push(error);
+                    errors.push(error.to_string());
                     self.record_shutdown_event("mode=force reason=poweroff-request-error");
                 }
                 None => {}
@@ -221,7 +221,7 @@ impl Session {
         if errors.is_empty() {
             Ok(())
         } else {
-            Err(errors.join("; "))
+            Err(OrchestrationError::runtime(errors.join("; ")))
         }
     }
 }

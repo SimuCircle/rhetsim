@@ -5,7 +5,7 @@
 //! resulting transition to the platform scopes, scheduler scopes and the
 //! entry-supplied cold-boot hooks.
 
-use rhetsim_control::{BuiltPlatform, PlatformBootOps};
+use rhetsim_control::{BuiltPlatform, OrchestrationError, PlatformBootOps};
 use rhetsim_core::error::RhetError;
 use rhetsim_kit::{
     BoundaryPowerCompletion, BoundaryPowerRequest, BoundaryPowerResult, BoundarySideId, DomainPath,
@@ -112,9 +112,9 @@ fn process_request(
                     if reset.is_ok() {
                         for scope in &scopes {
                             if let Err(error) = scheduler.cold_boot_scope(*scope) {
-                                reset = Err(format!(
+                                reset = Err(OrchestrationError::runtime(format!(
                                     "power reset cold-boot failed for scope {scope}: {error}"
-                                ));
+                                )));
                                 break;
                             }
                         }

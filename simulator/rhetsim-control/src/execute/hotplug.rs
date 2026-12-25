@@ -2,6 +2,7 @@
 
 use super::hotplug_domain::DomainSlotContainer;
 use rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_core::error::OrchestrationError;
 use rhetsim_core::irq::{IrqLine, IrqSink};
 use rhetsim_core::mem::MemAttrs;
 use rhetsim_core::security::SecurityWorld;
@@ -121,7 +122,7 @@ pub(super) fn build_hotplug(
     manifest_dir: &Path,
     clock: Clock,
     timeline: Option<TimelineHandle>,
-) -> Result<HotplugParts, String> {
+) -> Result<HotplugParts, OrchestrationError> {
     let expanded = platform.expanded.clone();
     if expanded.slots.is_empty() {
         return Ok((None, None));
@@ -177,10 +178,10 @@ pub(super) fn build_hotplug(
         for slot in &slots {
             let domain_name = slot.effective_domain();
             let Some(domain_path) = slot_domain_path(platform, domain_name) else {
-                return Err(format!(
+                return Err(OrchestrationError::hotplug(format!(
                     "slot '{}' references unknown domain '{domain_name}'",
                     slot.id
-                ));
+                )));
             };
             let domain = platform
                 .domains
@@ -188,12 +189,12 @@ pub(super) fn build_hotplug(
                 .find(|domain| domain.path.as_str() == domain_path)
                 .ok_or_else(|| format!("slot '{}' domain disappeared", slot.id))?;
             if domain.buses.mem_buses.len() != 1 {
-                return Err(format!(
+                return Err(OrchestrationError::hotplug(format!(
                     "slot '{}' domain '{}' must declare exactly one memory bus (found {})",
                     slot.id,
                     domain_path,
                     domain.buses.mem_buses.len()
-                ));
+                )));
             }
             let bus = domain
                 .buses
@@ -217,10 +218,10 @@ pub(super) fn build_hotplug(
                 },
             );
             let Some(bdf) = slot.bdf else {
-                return Err(format!(
+                return Err(OrchestrationError::hotplug(format!(
                     "slot '{}' declares domain '{}' but no fixed BDF",
                     slot.id, domain_name
-                ));
+                )));
             };
             pci.declare_slot(
                 (bdf.bus, bdf.device, bdf.function),
@@ -332,10 +333,10 @@ pub(super) fn build_hotplug(
             .filter(|level| class.fidelities.contains(level))
             .unwrap_or_else(|| class.default_fidelity());
         let ComponentFactory::Unit(factory) = class.factory_for(level) else {
-            return Err(format!(
+            return Err(OrchestrationError::hotplug(format!(
                 "slot template '{}' kind '{}' is not a unit component",
                 template.id, template.kind
-            ));
+            )));
         };
         let id = UnitId::new(slot.id.clone());
         let context = factory_contexts

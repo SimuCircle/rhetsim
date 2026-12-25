@@ -231,7 +231,7 @@ fn submit(session: &mut Session, slot: String, action: SlotAction) -> Result<Val
             slot,
             action,
         })
-        .map_err(CommandError::Handler)?;
+        .map_err(|error| CommandError::Handler(error.to_string()))?;
     serde_json::to_value(submit).map_err(|error| CommandError::Handler(error.to_string()))
 }
 

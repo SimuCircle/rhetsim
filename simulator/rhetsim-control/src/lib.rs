@@ -67,6 +67,7 @@ pub use replay::{
 pub use request::{
     InspectAction, MachineRef, ManifestSource, Overrides, Request, ResolvedSource, X86Overrides,
 };
+pub use rhetsim_core::error::{OrchestrationError, OrchestrationResult};
 pub use rhetsim_hotplug::{
     HotplugSnapshot, SlotAction, SlotAttention, SlotBdf, SlotCompletion, SlotLifecycle,
     SlotOutcome, SlotPowerState, SlotPresence, SlotRequest, SlotSnapshot, SlotSpec, SlotSubmit,

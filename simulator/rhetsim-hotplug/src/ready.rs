@@ -1,5 +1,6 @@
 //! Generation-latched domain ready gate.
 
+use rhetsim_core::error::OrchestrationError;
 use serde::{Deserialize, Serialize};
 
 /// One ready-gate poll result.
@@ -72,8 +73,8 @@ impl ReadyGate {
     /// Poll the ready register level once.
     pub fn poll(
         &mut self,
-        probe: impl FnOnce(u8) -> Result<u64, String>,
-    ) -> Result<ReadyPoll, String> {
+        probe: impl FnOnce(u8) -> Result<u64, OrchestrationError>,
+    ) -> Result<ReadyPoll, OrchestrationError> {
         if self.latched {
             return Ok(ReadyPoll::Ready);
         }

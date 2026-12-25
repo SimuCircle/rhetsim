@@ -163,7 +163,7 @@ fn failed_start_keeps_session_not_running_and_records_error() {
     let mut session = Session::with_builtins();
     session.attach_runtime(Box::new(runtime));
     let error = session.run().expect_err("start must fail");
-    assert_eq!(error, "start failed");
+    assert_eq!(error.to_string(), "start failed");
     assert_eq!(session.state(), SessionState::Created);
     assert!(session
         .events()
@@ -183,7 +183,7 @@ fn stop_error_is_propagated_without_swallowing_state() {
     session.attach_runtime(Box::new(runtime));
     session.run().unwrap();
     let error = session.stop().expect_err("stop must fail");
-    assert_eq!(error, "stop failed");
+    assert_eq!(error.to_string(), "stop failed");
     assert_eq!(session.state(), SessionState::Running);
 }
 
@@ -312,7 +312,7 @@ fn shutdown_finish_error_is_reported_and_still_destroys() {
     session.attach_runtime(Box::new(runtime));
     session.run().unwrap();
     let error = session.shutdown().expect_err("finish error must surface");
-    assert!(error.contains("finish failed"), "{error}");
+    assert!(error.to_string().contains("finish failed"), "{error}");
     assert_eq!(session.state(), SessionState::Destroyed);
 }
 
@@ -321,15 +321,15 @@ struct HotplugRuntime {
 }
 
 impl SessionRuntime for HotplugRuntime {
-    fn start(&mut self) -> Result<(), String> {
+    fn start(&mut self) -> Result<(), rhetsim_control::OrchestrationError> {
         Ok(())
     }
 
-    fn stop(&mut self) -> Result<(), String> {
+    fn stop(&mut self) -> Result<(), rhetsim_control::OrchestrationError> {
         Ok(())
     }
 
-    fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
+    fn step(&mut self, budget_ns: u64) -> Result<u64, rhetsim_control::OrchestrationError> {
         Ok(budget_ns)
     }
 

@@ -21,8 +21,8 @@ use crate::{
     TIMEBASE_HZ,
 };
 use rhetsim_control::{
-    initialize_scope_power, BuiltPlatform, PlatformBootBackend, PlatformBootOps, PlatformHooks,
-    RuntimeContext,
+    initialize_scope_power, BuiltPlatform, OrchestrationError, PlatformBootBackend,
+    PlatformBootOps, PlatformHooks, RuntimeContext,
 };
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingCoordinator};
@@ -281,7 +281,7 @@ impl RunPreparation {
         &self,
         checker_mode: rhetsim_core::checker::CheckerMode,
         timeline: Option<rhetsim_core::time::TimelineHandle>,
-    ) -> Result<BuiltPlatform, String> {
+    ) -> Result<BuiltPlatform, OrchestrationError> {
         let component_catalog = catalog()?;
         let document = if self.boot.is_some() {
             let expanded = self

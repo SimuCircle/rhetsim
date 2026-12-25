@@ -7,6 +7,7 @@ use super::model::{
     SlotPresence, SlotRequest, SlotSnapshot, SlotSubmit, SlotTemplateSpec,
 };
 use super::ready::ReadyPoll;
+use rhetsim_core::error::OrchestrationError;
 use rhetsim_core::slot::{SlotPowerState, SlotSpec};
 use std::collections::BTreeMap;
 
@@ -91,29 +92,31 @@ impl HotplugController {
         templates: Vec<SlotTemplateSpec>,
         factory: SlotChildFactory,
         timeout_steps: u64,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, OrchestrationError> {
         let mut template_map = BTreeMap::new();
         for template in templates {
             if template_map.insert(template.id.clone(), template).is_some() {
-                return Err("duplicate slot template".to_string());
+                return Err(OrchestrationError::invalid_input("duplicate slot template"));
             }
         }
         let mut slot_map = BTreeMap::new();
         for spec in slots {
             if spec.id.trim().is_empty() {
-                return Err("slot id must not be empty".to_string());
+                return Err(OrchestrationError::invalid_input(
+                    "slot id must not be empty",
+                ));
             }
             if !template_map.contains_key(&spec.template) {
-                return Err(format!(
+                return Err(OrchestrationError::invalid_input(format!(
                     "slot '{}' references unknown template '{}'",
                     spec.id, spec.template
-                ));
+                )));
             }
             if !spec.initial_presence && spec.initial_power == SlotPowerState::On {
-                return Err(format!(
+                return Err(OrchestrationError::invalid_input(format!(
                     "slot '{}' cannot be absent and powered on",
                     spec.id
-                ));
+                )));
             }
             let presence = if spec.initial_presence {
                 SlotPresence::Present
@@ -140,7 +143,10 @@ impl HotplugController {
                 pending: None,
             };
             if slot_map.insert(spec.id.clone(), runtime).is_some() {
-                return Err(format!("duplicate slot id '{}'", spec.id));
+                return Err(OrchestrationError::invalid_input(format!(
+                    "duplicate slot id '{}'",
+                    spec.id
+                )));
             }
         }
         Ok(Self {
@@ -153,7 +159,7 @@ impl HotplugController {
     }
 
     /// Realize children for slots declared initially present.
-    pub fn initialize(&mut self, env: &mut SlotRealizeEnv<'_>) -> Result<(), String> {
+    pub fn initialize(&mut self, env: &mut SlotRealizeEnv<'_>) -> Result<(), OrchestrationError> {
         let specs: Vec<SlotSpec> = self
             .slots
             .values()
@@ -162,26 +168,26 @@ impl HotplugController {
             .collect();
         for spec in specs {
             let template = self.templates.get(&spec.template).cloned().ok_or_else(|| {
-                format!(
+                OrchestrationError::invalid_input(format!(
                     "slot '{}' references unknown template '{}'",
                     spec.id, spec.template
-                )
+                ))
             })?;
-            let mut child = (self.factory)(&spec, &template)
-                .map_err(|error| format!("slot '{}' realize: {error}", spec.id))?;
+            let mut child = (self.factory)(&spec, &template).map_err(|error| {
+                OrchestrationError::Hotplug(format!("slot '{}' realize: {error}", spec.id))
+            })?;
             child.prepare(&spec)?;
-            child
-                .realize(&spec, env)
-                .map_err(|error| format!("slot '{}' realize: {error}", spec.id))?;
-            let ready = child
-                .poll_ready(&spec, env)
-                .map_err(|error| format!("slot '{}' ready: {error}", spec.id))?;
+            child.realize(&spec, env).map_err(|error| {
+                OrchestrationError::Hotplug(format!("slot '{}' realize: {error}", spec.id))
+            })?;
+            let ready = child.poll_ready(&spec, env).map_err(|error| {
+                OrchestrationError::Hotplug(format!("slot '{}' ready: {error}", spec.id))
+            })?;
             match ready {
                 ReadyPoll::Pending => {
-                    let slot = self
-                        .slots
-                        .get_mut(&spec.id)
-                        .ok_or_else(|| format!("slot '{}' disappeared", spec.id))?;
+                    let slot = self.slots.get_mut(&spec.id).ok_or_else(|| {
+                        OrchestrationError::Hotplug(format!("slot '{}' disappeared", spec.id))
+                    })?;
                     slot.presence = SlotPresence::Absent;
                     slot.power = SlotPowerState::Off;
                     slot.lifecycle = SlotLifecycle::WaitingReady;
@@ -195,30 +201,35 @@ impl HotplugController {
                 ReadyPoll::Timeout => {
                     let mut child = child;
                     cleanup_child(&mut *child, &spec, Some(env));
-                    return Err(format!(
+                    return Err(OrchestrationError::Hotplug(format!(
                         "slot '{}' ready timeout after {} step(s)",
                         spec.id,
                         self.templates
                             .get(&spec.template)
                             .map(|_| self.timeout_steps)
                             .unwrap_or(self.timeout_steps)
-                    ));
+                    )));
                 }
                 ReadyPoll::Ready => {
                     if let Err(error) = child.attach(&spec, env) {
                         cleanup_child(&mut *child, &spec, Some(env));
-                        return Err(format!("slot '{}' attach: {error}", spec.id));
+                        return Err(OrchestrationError::Hotplug(format!(
+                            "slot '{}' attach: {error}",
+                            spec.id
+                        )));
                     }
                     if spec.initial_power == SlotPowerState::On {
                         if let Err(error) = child.power(&spec, true, env) {
                             cleanup_child(&mut *child, &spec, Some(env));
-                            return Err(format!("slot '{}' power on: {error}", spec.id));
+                            return Err(OrchestrationError::Hotplug(format!(
+                                "slot '{}' power on: {error}",
+                                spec.id
+                            )));
                         }
                     }
-                    let slot = self
-                        .slots
-                        .get_mut(&spec.id)
-                        .ok_or_else(|| format!("slot '{}' disappeared", spec.id))?;
+                    let slot = self.slots.get_mut(&spec.id).ok_or_else(|| {
+                        OrchestrationError::Hotplug(format!("slot '{}' disappeared", spec.id))
+                    })?;
                     slot.child = Some(child);
                     slot.settle_lifecycle();
                 }

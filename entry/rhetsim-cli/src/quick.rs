@@ -6,6 +6,7 @@
 //! user supplies one with `-dtb`.
 
 use crate::cli::args::ParsedArgs;
+use rhetsim_core::error::OrchestrationError;
 use rhetsim_fdt::{ChosenPatch, Fdt};
 use rhetsim_manifest::manifest::{BusDesc, Manifest};
 use rhetsim_manifest::ManifestDocument;
@@ -106,15 +107,15 @@ impl QuickConfig {
     }
 }
 
-pub fn parse(args: &[String]) -> Result<QuickConfig, String> {
+pub fn parse(args: &[String]) -> Result<QuickConfig, OrchestrationError> {
     parse_parsed(&ParsedArgs::parse(args)?)
 }
 
 /// Build the quick-mode configuration from an already parsed command line.
 /// Scalars keep the last occurrence, matching the historical quick parser.
-fn parse_parsed(parsed: &ParsedArgs) -> Result<QuickConfig, String> {
+fn parse_parsed(parsed: &ParsedArgs) -> Result<QuickConfig, OrchestrationError> {
     if let Some(other) = parsed.positionals().first() {
-        return Err(format!("unexpected argument '{other}' in quick mode"));
+        return Err(format!("unexpected argument '{other}' in quick mode").into());
     }
     let mut config = QuickConfig::default();
     let arch_arg = parsed.str_last("--arch");
@@ -130,7 +131,7 @@ fn parse_parsed(parsed: &ParsedArgs) -> Result<QuickConfig, String> {
                     if machine_arch != arch {
                         return Err(format!(
                             "architecture '{arch}' does not match machine '{machine}' ({machine_arch})"
-                        ));
+                        ).into());
                     }
                 }
             }
@@ -140,7 +141,7 @@ fn parse_parsed(parsed: &ParsedArgs) -> Result<QuickConfig, String> {
             let Some(arch) = config.arch.as_deref() else {
                 return Err(
                     "missing architecture: specify --arch <riscv64|x86_64> or -machine <name>"
-                        .to_string(),
+                        .into(),
                 );
             };
             config.machine = rhetsim_control::builtin_presets::default_machine_for_arch(arch)
@@ -200,15 +201,13 @@ fn parse_parsed(parsed: &ParsedArgs) -> Result<QuickConfig, String> {
     Ok(config)
 }
 
-pub fn parse_smp(value: &str) -> Result<(usize, Option<usize>), String> {
+pub fn parse_smp(value: &str) -> Result<(usize, Option<usize>), OrchestrationError> {
     let mut parts = value.split(',');
     let first = parts.next().unwrap_or_default();
     let (cpus, mut sockets) = match first.split_once('=') {
         Some(("cpus", count)) => (count, None),
         Some((key, _)) => {
-            return Err(format!(
-                "unsupported -smp key '{key}' (expected cpus or sockets)"
-            ))
+            return Err(format!("unsupported -smp key '{key}' (expected cpus or sockets)").into())
         }
         None => (first, None),
     };
@@ -225,37 +224,37 @@ pub fn parse_smp(value: &str) -> Result<(usize, Option<usize>), String> {
                     .parse()
                     .map_err(|_| format!("invalid -smp sockets value '{raw}'"))?;
                 if count == 0 {
-                    return Err("-smp sockets must be at least 1".to_string());
+                    return Err("-smp sockets must be at least 1".into());
                 }
                 if sockets.replace(count).is_some() {
-                    return Err("-smp sockets specified more than once".to_string());
+                    return Err("-smp sockets specified more than once".into());
                 }
             }
             other => {
-                return Err(format!(
+                return Err(OrchestrationError::invalid_input(format!(
                     "unsupported -smp option '{other}' (only sockets is supported)"
-                ))
+                )))
             }
         }
     }
     if !(1..=64).contains(&smp) {
-        return Err(format!("-smp must be between 1 and 64, got {smp}"));
+        return Err(format!("-smp must be between 1 and 64, got {smp}").into());
     }
     if let Some(sockets) = sockets {
         if sockets > smp {
-            return Err(format!("-smp sockets={sockets} exceeds the {smp} CPUs"));
+            return Err(format!("-smp sockets={sockets} exceeds the {smp} CPUs").into());
         }
         if !smp.is_multiple_of(sockets) {
-            return Err(format!("-smp {smp} is not divisible by sockets={sockets}"));
+            return Err(format!("-smp {smp} is not divisible by sockets={sockets}").into());
         }
     }
     Ok((smp, sockets))
 }
 
-pub fn parse_size(value: &str) -> Result<u64, String> {
+pub fn parse_size(value: &str) -> Result<u64, OrchestrationError> {
     let mut text = value.trim().to_ascii_lowercase();
     if text.is_empty() {
-        return Err("-m requires a size".to_string());
+        return Err("-m requires a size".into());
     }
     if text.ends_with('b') {
         text.pop();
@@ -281,20 +280,20 @@ pub fn parse_size(value: &str) -> Result<u64, String> {
     number
         .checked_mul(multiplier)
         .filter(|size| *size > 0)
-        .ok_or_else(|| format!("invalid memory size '{value}'"))
+        .ok_or_else(|| format!("invalid memory size '{value}'").into())
 }
 
 pub fn validate_external_dtb(
     manifest: &Manifest,
     fdt: &Fdt,
     config: &QuickConfig,
-) -> Result<(), String> {
+) -> Result<(), OrchestrationError> {
     let cpus = count_cpu_nodes(fdt);
     let expected_cpus = manifest_cpu_count(manifest)?;
     if cpus != expected_cpus {
-        return Err(format!(
+        return Err(OrchestrationError::invalid_input(format!(
             "external DTB describes {cpus} CPUs but the machine has {expected_cpus}"
-        ));
+        )));
     }
 
     let expected = manifest_dram_size(manifest)?;
@@ -307,11 +306,11 @@ pub fn validate_external_dtb(
         actual > expected
     };
     if memory_mismatch {
-        return Err(format!(
+        return Err(OrchestrationError::invalid_input(format!(
             "external DTB memory is {} MiB but the machine has {} MiB",
             actual / (1024 * 1024),
             expected / (1024 * 1024)
-        ));
+        )));
     }
 
     if config.initrd.is_some() {
@@ -323,14 +322,14 @@ pub fn validate_external_dtb(
         {
             return Err(
                 "external DTB lacks /chosen linux,initrd-start/end; rebuild it or omit -initrd"
-                    .to_string(),
+                    .into(),
             );
         }
     }
     Ok(())
 }
 
-fn manifest_cpu_count(manifest: &Manifest) -> Result<usize, String> {
+fn manifest_cpu_count(manifest: &Manifest) -> Result<usize, OrchestrationError> {
     let catalog = crate::catalog().map_err(|error| format!("catalog: {error}"))?;
     Ok(manifest
         .units
@@ -349,7 +348,7 @@ fn manifest_cpu_count(manifest: &Manifest) -> Result<usize, String> {
         .count())
 }
 
-fn manifest_dram_size(manifest: &Manifest) -> Result<u64, String> {
+fn manifest_dram_size(manifest: &Manifest) -> Result<u64, OrchestrationError> {
     // The catalog is the only metadata source for roles.
     let catalog = crate::catalog().map_err(|error| format!("catalog: {error}"))?;
     let drams: std::collections::HashSet<&str> = manifest
@@ -380,12 +379,12 @@ fn manifest_dram_size(manifest: &Manifest) -> Result<u64, String> {
         }
     }
     if total == 0 {
-        return Err("manifest has no sized DRAM target".to_string());
+        return Err("manifest has no sized DRAM target".into());
     }
     Ok(total)
 }
 
-fn fdt_memory_size(fdt: &Fdt) -> Result<u64, String> {
+fn fdt_memory_size(fdt: &Fdt) -> Result<u64, OrchestrationError> {
     let address_cells = fdt
         .root
         .cells("#address-cells")
@@ -398,7 +397,7 @@ fn fdt_memory_size(fdt: &Fdt) -> Result<u64, String> {
         .unwrap_or(2) as usize;
     let stride = address_cells + size_cells;
     if stride == 0 {
-        return Err("DTB declares zero address/size cells".to_string());
+        return Err("DTB declares zero address/size cells".into());
     }
 
     let mut total = 0u64;
@@ -422,16 +421,16 @@ fn fdt_memory_size(fdt: &Fdt) -> Result<u64, String> {
         }
     }
     if !found {
-        return Err("external DTB has no /memory node".to_string());
+        return Err("external DTB has no /memory node".into());
     }
     Ok(total)
 }
 
-fn cells_to_u64(cells: &[u32]) -> Result<u64, String> {
+fn cells_to_u64(cells: &[u32]) -> Result<u64, OrchestrationError> {
     match cells.len() {
         1 => Ok(cells[0] as u64),
         2 => Ok(((cells[0] as u64) << 32) | cells[1] as u64),
-        other => Err(format!("unsupported cell count {other}")),
+        other => Err(format!("unsupported cell count {other}").into()),
     }
 }
 
@@ -515,7 +514,7 @@ fn x86_overrides(
     })
 }
 
-fn parse_opt_addr(parsed: &ParsedArgs, flag: &str) -> Result<Option<u64>, String> {
+fn parse_opt_addr(parsed: &ParsedArgs, flag: &str) -> Result<Option<u64>, OrchestrationError> {
     let Some(value) = parsed.str(flag) else {
         return Ok(None);
     };
@@ -528,7 +527,7 @@ fn parse_opt_addr(parsed: &ParsedArgs, flag: &str) -> Result<Option<u64>, String
     };
     parsed
         .map(Some)
-        .map_err(|_| format!("{flag}: invalid address '{value}'"))
+        .map_err(|_| format!("{flag}: invalid address '{value}'").into())
 }
 
 pub fn run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(), CliError> {
@@ -641,7 +640,7 @@ fn prepare_dtb(
     config: &QuickConfig,
     model: &str,
     embedded_dtb: Option<&'static [u8]>,
-) -> Result<(Option<TempDtb>, bool), String> {
+) -> Result<(Option<TempDtb>, bool), OrchestrationError> {
     let mut temp_dtb: Option<TempDtb> = None;
     let mut runtime_dtb = false;
     let topology_override = config.cpu.is_some()
@@ -751,7 +750,7 @@ struct TempDtb {
 }
 
 impl TempDtb {
-    fn write(bytes: &[u8]) -> Result<Self, String> {
+    fn write(bytes: &[u8]) -> Result<Self, OrchestrationError> {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())

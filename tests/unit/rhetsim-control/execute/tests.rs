@@ -107,6 +107,7 @@ fn build_expanded(expanded: ExpandedManifest) -> Result<BuiltPlatform, String> {
         None,
         None,
     )
+    .map_err(|error| error.to_string())
 }
 
 #[test]
@@ -195,7 +196,10 @@ struct ProbeHooks {
 }
 
 impl PlatformHooks for ProbeHooks {
-    fn start(&mut self, ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
+    fn start(
+        &mut self,
+        ctx: &mut RuntimeContext<'_>,
+    ) -> Result<(), rhetsim_control::OrchestrationError> {
         let ids: Vec<_> = ctx.built.scopes.iter().map(|scope| scope.id).collect();
         for id in ids {
             match ctx.scheduler.scope_state(id) {
@@ -213,7 +217,10 @@ impl PlatformHooks for ProbeHooks {
         Ok(())
     }
 
-    fn after_quantum(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
+    fn after_quantum(
+        &mut self,
+        _ctx: &mut RuntimeContext<'_>,
+    ) -> Result<(), rhetsim_control::OrchestrationError> {
         self.after_quantum.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }

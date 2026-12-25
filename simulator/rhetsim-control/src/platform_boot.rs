@@ -8,7 +8,7 @@
 //! root.
 
 use crate::execute::BuiltPlatform;
-use rhetsim_core::error::{RhetError, RhetResult};
+use rhetsim_core::error::{OrchestrationError, OrchestrationResult, RhetError, RhetResult};
 use rhetsim_core::unit::BootSide;
 use rhetsim_kit::unit::{MachineCoreControlCapability, Unit};
 use rhetsim_kit::{
@@ -30,7 +30,7 @@ pub trait PlatformBootOps {
         domain: &DomainPath,
         built: &mut BuiltPlatform,
         scheduler: &mut Scheduler,
-    ) -> Result<(), String>;
+    ) -> OrchestrationResult<()>;
 
     /// Drop domain execution state when a domain is powered off.
     fn power_off_domain(
@@ -38,7 +38,7 @@ pub trait PlatformBootOps {
         domain: &DomainPath,
         built: &mut BuiltPlatform,
         scheduler: &mut Scheduler,
-    ) -> Result<(), String>;
+    ) -> OrchestrationResult<()>;
 }
 
 /// Initialize domain scope states from the platform's declared initial power
@@ -48,7 +48,7 @@ pub fn initialize_scope_power(
     built: &mut BuiltPlatform,
     scheduler: &mut Scheduler,
     defer_root: bool,
-) -> Result<(), String> {
+) -> OrchestrationResult<()> {
     let domains: Vec<(DomainPath, Option<u32>, DomainPowerState)> = built
         .platform
         .domains
@@ -77,27 +77,27 @@ pub fn initialize_scope_power(
             DomainPowerState::On => match scheduler.scope_state(scope) {
                 Some(ExecutionScopeState::Created) => scheduler
                     .start_scope(scope)
-                    .map_err(|error| error.to_string())?,
+                    .map_err(|error| OrchestrationError::runtime(error.to_string()))?,
                 Some(ExecutionScopeState::Stopped) => scheduler
                     .restart_scope(scope)
-                    .map_err(|error| error.to_string())?,
+                    .map_err(|error| OrchestrationError::runtime(error.to_string()))?,
                 Some(ExecutionScopeState::Paused) => scheduler
                     .resume_scope(scope)
-                    .map_err(|error| error.to_string())?,
+                    .map_err(|error| OrchestrationError::runtime(error.to_string()))?,
                 _ => {}
             },
             DomainPowerState::Suspended => match scheduler.scope_state(scope) {
                 Some(ExecutionScopeState::Created) => {
                     scheduler
                         .start_scope(scope)
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| OrchestrationError::runtime(error.to_string()))?;
                     scheduler
                         .pause_scope(scope)
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| OrchestrationError::runtime(error.to_string()))?;
                 }
                 Some(ExecutionScopeState::Running) => scheduler
                     .pause_scope(scope)
-                    .map_err(|error| error.to_string())?,
+                    .map_err(|error| OrchestrationError::runtime(error.to_string()))?,
                 _ => {}
             },
             DomainPowerState::Off
@@ -107,7 +107,7 @@ pub fn initialize_scope_power(
                 if scheduler.scope_state(scope) != Some(ExecutionScopeState::Stopped) {
                     scheduler
                         .stop_scope(scope)
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| OrchestrationError::runtime(error.to_string()))?;
                 }
             }
         }
@@ -242,7 +242,7 @@ impl BootBackend for PlatformBootBackend<'_> {
         if cold {
             self.ops
                 .cold_boot(&path, self.built, self.scheduler)
-                .map_err(RhetError::InvalidConfig)?;
+                .map_err(|error| RhetError::InvalidConfig(error.to_string()))?;
         }
         self.sync_scope_effects(previous)?;
         Ok(())
@@ -254,7 +254,7 @@ impl BootBackend for PlatformBootBackend<'_> {
         self.apply_power(&path, PowerAction::Off)?;
         self.ops
             .power_off_domain(&path, self.built, self.scheduler)
-            .map_err(RhetError::InvalidConfig)?;
+            .map_err(|error| RhetError::InvalidConfig(error.to_string()))?;
         self.sync_scope_effects(previous)?;
         Ok(())
     }
@@ -265,7 +265,7 @@ impl BootBackend for PlatformBootBackend<'_> {
         self.built.platform.set_power(&path, PowerAction::Reset)?;
         self.ops
             .cold_boot(&path, self.built, self.scheduler)
-            .map_err(RhetError::InvalidConfig)?;
+            .map_err(|error| RhetError::InvalidConfig(error.to_string()))?;
         for scope in scopes {
             self.scheduler.cold_boot_scope(scope)?;
         }

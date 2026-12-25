@@ -7,6 +7,7 @@ use crate::metrics::collect_unit_models;
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingBridge};
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
+use rhetsim_core::error::OrchestrationError;
 use rhetsim_core::sync::{MutexExt, RwLockExt};
 use rhetsim_core::time::{ClockDomain, TimelineHandle};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
@@ -56,7 +57,7 @@ pub fn build_platform(
     catalog: ComponentCatalog,
     canonical: Option<Arc<CanonicalEventRecorder>>,
     memory_override: Option<u64>,
-) -> Result<BuiltPlatform, String> {
+) -> Result<BuiltPlatform, OrchestrationError> {
     let catalog = shared_catalog(catalog);
     let snapshot = Arc::new(catalog.read_or_recover().clone());
     let timeline_for_scopes = timeline.clone();
@@ -84,18 +85,18 @@ pub fn build_platform(
             let validator = rhetsim_manifest::Validator::new();
             let report = validator
                 .validate_with_catalog(manifest, snapshot.as_ref())
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| OrchestrationError::build(error.to_string()))?;
             if !report.is_ok() {
-                return Err(report.errors.join("; "));
+                return Err(OrchestrationError::build(report.errors.join("; ")));
             }
             let expanded = rhetsim_manifest::Expander::new()
                 .expand_with_catalog(manifest, snapshot.as_ref())
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| OrchestrationError::build(error.to_string()))?;
             realizer.realize_expanded_author(&expanded, manifest_dir, manifest)
         }
         ManifestDocument::Expanded(expanded) => realizer.realize_expanded(expanded, manifest_dir),
     }
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| OrchestrationError::build(error.to_string()))?;
     let unit_models = collect_unit_models(&platform, &snapshot);
 
     let checker = if checker_mode == CheckerMode::Off {
@@ -138,7 +139,8 @@ pub fn build_platform(
         &snapshot,
         manifest_dir,
         timeline_for_scopes,
-    )?;
+    )
+    .map_err(OrchestrationError::build)?;
 
     let mut exec_units = Vec::new();
     for unit in platform.executable_units() {
@@ -198,7 +200,10 @@ pub fn build_platform(
                 .or(domain_scope);
             let Some(scope) = scope else {
                 if executable {
-                    return Err(format!("executable unit '{}' has no execution scope", id));
+                    return Err(OrchestrationError::build(format!(
+                        "executable unit '{}' has no execution scope",
+                        id
+                    )));
                 }
                 continue;
             };

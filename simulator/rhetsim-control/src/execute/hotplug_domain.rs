@@ -1,6 +1,6 @@
 //! H2 child-domain slot container.
 
-use rhetsim_core::error::RhetResult;
+use rhetsim_core::error::{OrchestrationError, RhetResult};
 use rhetsim_core::service::SharedServices;
 use rhetsim_core::slot::SlotSpec;
 use rhetsim_core::sync::{MutexExt, RwLockExt};
@@ -129,13 +129,13 @@ impl DomainSlotContainer {
         &mut self,
         spec: &SlotSpec,
         env: &mut SlotRealizeEnv<'_>,
-    ) -> Result<ReadyPoll, String> {
+    ) -> Result<ReadyPoll, OrchestrationError> {
         let _ = spec;
         let _ = env;
         let runtime = self
             .runtime
             .as_ref()
-            .ok_or_else(|| "H2 child domain is not realized".to_string())?;
+            .ok_or_else(|| OrchestrationError::invalid_state("H2 child domain is not realized"))?;
         for id in runtime.domain.units.all_ids() {
             let Some(unit) = runtime.domain.units.get(&id) else {
                 continue;
@@ -148,11 +148,11 @@ impl DomainSlotContainer {
         let gate = self
             .ready_gate
             .as_mut()
-            .ok_or_else(|| "H2 ready gate missing".to_string())?;
+            .ok_or_else(|| OrchestrationError::invalid_state("H2 ready gate missing"))?;
         let runtime = self
             .runtime
             .as_ref()
-            .ok_or_else(|| "H2 child domain is not realized".to_string())?;
+            .ok_or_else(|| OrchestrationError::invalid_state("H2 child domain is not realized"))?;
         let side = match self.template.ready.side {
             BootSide::A => BoundarySideId::A,
             BootSide::B => BoundarySideId::B,
@@ -161,10 +161,10 @@ impl DomainSlotContainer {
         gate.poll(|register| {
             let probe = BoundaryProbe::DataRegister { index: register };
             match boundary.probe_ops() {
-                Some(ops) => ops.probe(side, &probe).map_err(|error| error.to_string()),
-                None => {
-                    Err(rhetsim_core::error::RhetError::NotSupported("boundary probe").to_string())
-                }
+                Some(ops) => ops
+                    .probe(side, &probe)
+                    .map_err(|error| OrchestrationError::hotplug(error.to_string())),
+                None => Err(OrchestrationError::invalid_state("boundary probe")),
             }
         })
     }
@@ -173,27 +173,30 @@ impl DomainSlotContainer {
         &self,
         spec: &SlotSpec,
         f: impl FnOnce(&mut dyn rhetsim_core::unit::SlotEndpoint, &SlotBinding) -> RhetResult<T>,
-    ) -> Result<T, String> {
-        let unit = self
-            .function_unit
-            .as_ref()
-            .ok_or_else(|| format!("slot '{}': H2 function unit missing", spec.id))?;
+    ) -> Result<T, OrchestrationError> {
+        let unit = self.function_unit.as_ref().ok_or_else(|| {
+            OrchestrationError::hotplug(format!("slot '{}': H2 function unit missing", spec.id))
+        })?;
         let binding = slot_binding(spec);
         let mut guard = unit.lock_or_recover();
         let endpoint = guard
             .capability_mut::<SlotEndpointCapability>()
             .ok_or_else(|| {
-                format!(
+                OrchestrationError::hotplug(format!(
                     "slot '{}': H2 pcie_function unit is not a SlotEndpoint",
                     spec.id
-                )
+                ))
             })?;
-        f(endpoint, &binding).map_err(|error| error.to_string())
+        f(endpoint, &binding).map_err(|error| OrchestrationError::hotplug(error.to_string()))
     }
 }
 
 impl HotplugContainer for DomainSlotContainer {
-    fn realize(&mut self, spec: &SlotSpec, env: &mut SlotRealizeEnv<'_>) -> Result<(), String> {
+    fn realize(
+        &mut self,
+        spec: &SlotSpec,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> Result<(), OrchestrationError> {
         let _ = env;
         let catalog = Arc::new(self.catalog.read_or_recover().clone());
         let mut realizer = Realizer::with_catalog(catalog);
@@ -213,7 +216,7 @@ impl HotplugContainer for DomainSlotContainer {
             Ok(runtime) => runtime,
             Err(error) => {
                 self.cleanup_new_services(&before);
-                return Err(error.to_string());
+                return Err(OrchestrationError::hotplug(error.to_string()));
             }
         };
         let added_keys: Vec<String> = self
@@ -234,10 +237,10 @@ impl HotplugContainer for DomainSlotContainer {
         {
             let mut guard = function_unit.lock_or_recover();
             if guard.capability_mut::<SlotEndpointCapability>().is_none() {
-                return Err(format!(
+                return Err(OrchestrationError::hotplug(format!(
                     "slot '{}': H2 function unit '{}' is not a SlotEndpoint",
                     self.slot_id, function_id
-                ));
+                )));
             }
         }
         runtime
@@ -260,11 +263,15 @@ impl HotplugContainer for DomainSlotContainer {
         &mut self,
         spec: &SlotSpec,
         env: &mut SlotRealizeEnv<'_>,
-    ) -> Result<ReadyPoll, String> {
+    ) -> Result<ReadyPoll, OrchestrationError> {
         self.ready_poll(spec, env)
     }
 
-    fn attach(&mut self, spec: &SlotSpec, env: &mut SlotRealizeEnv<'_>) -> Result<(), String> {
+    fn attach(
+        &mut self,
+        spec: &SlotSpec,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> Result<(), OrchestrationError> {
         if self.attached {
             return Ok(());
         }
@@ -293,7 +300,7 @@ impl HotplugContainer for DomainSlotContainer {
         spec: &SlotSpec,
         on: bool,
         env: &mut SlotRealizeEnv<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<(), OrchestrationError> {
         let unit = self
             .function_unit
             .as_ref()
@@ -334,7 +341,10 @@ impl HotplugContainer for DomainSlotContainer {
                     let _ = endpoint.set_power(host, &binding, previous == UnitPowerState::On);
                 }
             }
-            return Err(format!("slot '{}' power: {error}", spec.id));
+            return Err(OrchestrationError::hotplug(format!(
+                "slot '{}' power: {error}",
+                spec.id
+            )));
         }
         self.power_state = state;
         Ok(())
@@ -345,7 +355,7 @@ impl HotplugContainer for DomainSlotContainer {
         spec: &SlotSpec,
         asserted: bool,
         env: &mut SlotRealizeEnv<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<(), OrchestrationError> {
         let host = env
             .host
             .as_deref_mut()
@@ -367,13 +377,17 @@ impl HotplugContainer for DomainSlotContainer {
         &mut self,
         _spec: &SlotSpec,
         _env: &mut SlotRealizeEnv<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<(), OrchestrationError> {
         // H2 v1 child domains are container-owned; stopping the child scope is
         // represented by dropping execution state on unrealize.
         Ok(())
     }
 
-    fn detach(&mut self, spec: &SlotSpec, env: &mut SlotRealizeEnv<'_>) -> Result<(), String> {
+    fn detach(
+        &mut self,
+        spec: &SlotSpec,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> Result<(), OrchestrationError> {
         if !self.attached {
             return Ok(());
         }
@@ -386,7 +400,7 @@ impl HotplugContainer for DomainSlotContainer {
         Ok(())
     }
 
-    fn unrealize(&mut self, _spec: &SlotSpec) -> Result<(), String> {
+    fn unrealize(&mut self, _spec: &SlotSpec) -> Result<(), OrchestrationError> {
         let mut first_error = None;
         if let Some(runtime) = self.runtime.as_ref() {
             for id in runtime.domain.units.all_ids() {
@@ -404,12 +418,12 @@ impl HotplugContainer for DomainSlotContainer {
         self.attached = false;
         self.release_owned_services();
         match first_error {
-            Some(error) => Err(error),
+            Some(error) => Err(OrchestrationError::hotplug(error)),
             None => Ok(()),
         }
     }
 
-    fn shutdown(&mut self, spec: &SlotSpec) -> Result<(), String> {
+    fn shutdown(&mut self, spec: &SlotSpec) -> Result<(), OrchestrationError> {
         let mut first_error = None;
         if let Some(runtime) = self.runtime.as_ref() {
             for id in runtime.domain.units.all_ids() {
@@ -429,7 +443,7 @@ impl HotplugContainer for DomainSlotContainer {
         self.ready_gate = None;
         self.release_owned_services();
         match first_error {
-            Some(error) => Err(error),
+            Some(error) => Err(OrchestrationError::hotplug(error)),
             None => Ok(()),
         }
     }
