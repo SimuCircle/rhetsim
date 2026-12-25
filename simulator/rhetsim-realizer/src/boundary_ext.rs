@@ -909,6 +909,7 @@ struct ExternalInner {
     epoch: u32,
     fault: Option<ExternalFault>,
     time_ns: u64,
+    last_sync: Option<(u32, u64)>,
     next_event_ns: Option<u64>,
     event_results: Vec<EventResult>,
     event_results_bytes: usize,
@@ -1016,6 +1017,7 @@ impl ExternalInner {
             epoch: 0,
             fault: None,
             time_ns: 0,
+            last_sync: None,
             next_event_ns: None,
             event_results: Vec::new(),
             event_results_bytes: 0,
@@ -1111,6 +1113,7 @@ impl ExternalInner {
         });
         self.client = None;
         self.clear_event_results();
+        self.last_sync = None;
         self.next_event_ns = None;
         self.lower_level_irqs("fault");
         self.checker_violation(
@@ -1258,6 +1261,7 @@ impl ExternalInner {
 
     fn arm(&mut self) -> RhetResult<()> {
         self.ensure_healthy()?;
+        self.last_sync = None;
         if self.state == BoundaryState::Armed {
             return Err(RhetError::InvalidState(format!(
                 "boundary '{}' is already armed",
@@ -1401,6 +1405,7 @@ impl ExternalInner {
         if self.client.is_none() {
             self.clear_event_results();
             self.lower_level_irqs("reset");
+            self.last_sync = None;
             self.next_event_ns = None;
             self.power_states = [DomainPowerState::On; 2];
             self.state = BoundaryState::Created;
@@ -1419,6 +1424,7 @@ impl ExternalInner {
             Some(Err(error)) => {
                 self.clear_event_results();
                 self.lower_level_irqs("reset");
+                self.last_sync = None;
                 self.next_event_ns = None;
                 self.power_states = [DomainPowerState::On; 2];
                 self.state = BoundaryState::Created;
@@ -1436,6 +1442,7 @@ impl ExternalInner {
         self.next_event_ns = None;
         self.clear_event_results();
         self.lower_level_irqs("reset");
+        self.last_sync = None;
         self.epoch = next_epoch;
         self.power_states = [DomainPowerState::On; 2];
         self.state = BoundaryState::Created;
@@ -1463,6 +1470,7 @@ impl ExternalInner {
         self.lower_level_irqs("shutdown");
         self.client = None;
         self.clear_event_results();
+        self.last_sync = None;
         self.next_event_ns = None;
         self.fault = None;
         self.power_states = [DomainPowerState::On; 2];
@@ -1483,6 +1491,9 @@ impl ExternalInner {
             return Err(error);
         }
         if self.state != BoundaryState::Armed {
+            return Ok(());
+        }
+        if self.last_sync == Some((self.epoch, time_ns)) {
             return Ok(());
         }
         if time_ns < self.time_ns {
@@ -1514,6 +1525,7 @@ impl ExternalInner {
         if response.status != ResponseStatus::Ok {
             return Err(self.status_error(response.status, response.detail, 0));
         }
+        self.last_sync = Some((self.epoch, time_ns));
         Ok(())
     }
 

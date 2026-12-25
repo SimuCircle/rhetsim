@@ -106,7 +106,6 @@ impl FabricQosClock {
 pub struct SerializedTimingPoller {
     coordinator: Arc<TimingCoordinator>,
     lock: Mutex<()>,
-    boundary_sync: Option<Arc<BoundarySyncPoller>>,
 }
 
 impl SerializedTimingPoller {
@@ -115,18 +114,15 @@ impl SerializedTimingPoller {
         Self {
             coordinator,
             lock: Mutex::new(()),
-            boundary_sync: None,
         }
     }
 
-    /// Synchronize external boundaries on the same scope clock as `timer`
-    /// while holding the poll lock.
-    pub fn with_boundary_sync(mut self, boundary_sync: Arc<BoundarySyncPoller>) -> Self {
-        self.boundary_sync = Some(boundary_sync);
-        self
-    }
-
     /// Read `timer` and advance the coordinator under the poll lock.
+    ///
+    /// External boundaries are synchronized only from the authoritative
+    /// scheduler `SimClock`; this timer-tick path must not drive boundary
+    /// time (a stalled timer during an external wake-up would otherwise send
+    /// stale snapshots).
     pub fn advance_ticks(
         &self,
         timer: &dyn TimerSource,
@@ -134,11 +130,7 @@ impl SerializedTimingPoller {
     ) -> RhetResult<TimingAdvance> {
         let _guard = self.lock.lock_or_recover();
         let ticks = timer.time_ticks();
-        let advance = self.coordinator.advance_ticks(ticks, ns_per_tick)?;
-        if let Some(boundary_sync) = &self.boundary_sync {
-            boundary_sync.sync_to(ticks.saturating_mul(ns_per_tick))?;
-        }
-        Ok(advance)
+        self.coordinator.advance_ticks(ticks, ns_per_tick)
     }
 }
 
@@ -167,14 +159,15 @@ impl BoundarySyncPoller {
         self.handles.is_empty()
     }
 
-    /// Sync every boundary to `time_ns`; repeated calls at the same time are
-    /// no-ops.
+    /// Sync every boundary to `time_ns`; repeated or stale snapshots at or
+    /// before the last synced time are no-ops (the scheduler clock is the
+    /// authority, so a lagging timer snapshot must not move time backwards).
     pub fn sync_to(&self, time_ns: u64) -> RhetResult<()> {
         if self.handles.is_empty() {
             return Ok(());
         }
         let mut last = self.last_time_ns.lock_or_recover();
-        if *last == Some(time_ns) {
+        if last.is_some_and(|last| time_ns <= last) {
             return Ok(());
         }
         for handle in &self.handles {

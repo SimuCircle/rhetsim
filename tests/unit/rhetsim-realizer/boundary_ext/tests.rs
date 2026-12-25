@@ -1472,3 +1472,27 @@ fn external_next_event_ns_is_armed_only_and_cleared_on_quiesce_reset_fault() {
     assert!(matches!(error, RhetError::ProtocolError(_)), "{error}");
     assert_eq!(boundary.next_event_ns(), None, "fault clears deadline");
 }
+
+#[test]
+fn external_sync_same_epoch_time_is_deduplicated() {
+    let (config, observer) = TestDoubleConfig::new().with_observer();
+    let build = build_external(
+        vec![external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000)],
+        Vec::new(),
+        config,
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    boundary.arm().expect("arm");
+    boundary.sync(10).expect("sync 10");
+    boundary.sync(10).expect("same epoch/time sync is a no-op");
+    boundary.sync(20).expect("sync 20");
+    let obs = observer.lock().unwrap();
+    let syncs = obs.requests.iter().filter(|(op, _)| op == "sync").count();
+    assert_eq!(
+        syncs, 2,
+        "duplicate same-time sync must not hit the adapter"
+    );
+}
+

@@ -766,10 +766,9 @@ impl PlatformHooks for BootPlatformHooks {
         if self.capture_exit_request() {
             self.root_stop.store(true, Ordering::Release);
         }
-        ctx.built
-            .platform
-            .sync_boundaries(ctx.scheduler.now_ns())
-            .map_err(|error| format!("boundary sync: {error}"))?;
+        // Boundary sync happens once at the authoritative scheduler
+        // quantum/step boundary; this hook only consumes the resulting
+        // deadline, avoiding a duplicate sync request per slice.
         if let Some(ns) = ctx.built.platform.next_boundary_event_ns() {
             let tick = ns.div_ceil(1_000_000_000 / TIMEBASE_HZ);
             self.hook_deadline.fetch_min(tick, Ordering::AcqRel);

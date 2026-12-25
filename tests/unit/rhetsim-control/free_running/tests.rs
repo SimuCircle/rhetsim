@@ -762,23 +762,47 @@ fn boundary_sync_poller_deduplicates_and_tracks_next_event() {
     poller.sync_to(10).expect("sync 10");
     poller.sync_to(10).expect("idempotent sync 10");
     poller.sync_to(20).expect("sync 20");
+    poller.sync_to(15).expect("stale snapshot is a no-op");
     assert_eq!(*handle.calls.lock().expect("calls"), vec![10, 20]);
+}
 
-    let clock = Arc::new(AtomicU64::new(7));
-    let timer = Arc::new(MockSharedTimer {
-        clock: Arc::clone(&clock),
+struct StrictBoundarySync {
+    last: Mutex<Option<u64>>,
+    calls: Mutex<Vec<u64>>,
+}
+
+impl rhetsim_kit::BoundarySync for StrictBoundarySync {
+    fn sync(&self, time_ns: u64) -> rhetsim_core::error::RhetResult<()> {
+        let mut last = self.last.lock().expect("last");
+        if last.is_some_and(|previous| time_ns < previous) {
+            return Err(rhetsim_core::error::RhetError::ProtocolError(format!(
+                "sync time {time_ns} went backwards"
+            )));
+        }
+        *last = Some(time_ns);
+        self.calls.lock().expect("calls").push(time_ns);
+        Ok(())
+    }
+
+    fn next_event_ns(&self) -> Option<u64> {
+        None
+    }
+}
+
+#[test]
+fn stale_boundary_sync_snapshot_is_a_noop_without_protocol_error() {
+    let handle = Arc::new(StrictBoundarySync {
+        last: Mutex::new(None),
+        calls: Mutex::new(Vec::new()),
     });
-    let coordinator =
-        Arc::new(rhetsim_core::bus::timing_coordinator::TimingCoordinator::new("boundary-sync"));
-    let timing_poller = rhetsim_control::SerializedTimingPoller::new(coordinator)
-        .with_boundary_sync(Arc::new(rhetsim_control::BoundarySyncPoller::from_handles(
-            vec![handle.clone() as Arc<dyn rhetsim_kit::BoundarySync>],
-        )));
-    timing_poller
-        .advance_ticks(timer.as_ref(), 10)
-        .expect("timing poll");
-    timing_poller
-        .advance_ticks(timer.as_ref(), 10)
-        .expect("same-tick poll");
-    assert_eq!(*handle.calls.lock().expect("calls"), vec![10, 20, 70]);
+    let poller = rhetsim_control::BoundarySyncPoller::from_handles(vec![
+        handle.clone() as Arc<dyn rhetsim_kit::BoundarySync>
+    ]);
+    poller.sync_to(100).expect("sync 100");
+    poller
+        .sync_to(40)
+        .expect("stale timer snapshot must be a no-op, not ProtocolError");
+    poller.sync_to(100).expect("same snapshot is a no-op");
+    poller.sync_to(120).expect("advance 120");
+    assert_eq!(*handle.calls.lock().expect("calls"), vec![100, 120]);
 }

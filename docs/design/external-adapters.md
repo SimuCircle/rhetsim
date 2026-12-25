@@ -332,6 +332,11 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
   （`sync` 请求，携带目标 `time_ns`）；同一时间点重复调用必须幂等。若响应
   给出 `next_event_ns`，平台 MUST NOT 越过该时间推进空闲时间，而应在该
   时间点再次同步（与设备 `TimingModel::next_event_ns` 同构）。
+- **单一权威时钟**：boundary 同步只由调度器 `SimClock` 驱动（quantum/step
+  边界一次）；timer-tick 轮询器（`SerializedTimingPoller`）只推进 QoS 计时
+  协调器，MUST NOT 驱动 boundary sync；`BoundarySyncPoller` 对过期/重复快照
+  按 no-op 处理，`ExternalInner` 按 `(epoch, time_ns)` 幂等去重。这样全部
+  hart 停等外部 IRQ、timer ticks 停滞时不会向 boundary 发送含倒退时间的 sync。
 - **外部不得超前**：adapter MUST NOT 将其内部时间推进超过请求的 `time_ns`；
   响应中的事件 `time_ns` MUST ≤ 请求 `time_ns` 且按非递减排列。
 - **单回合因果序**：一次请求 `time_ns = T` 内，adapter 先处理所有

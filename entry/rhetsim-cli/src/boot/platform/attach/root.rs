@@ -276,10 +276,9 @@ pub(super) fn attach_root(
     let ns_per_tick = 1_000_000_000 / TIMEBASE_HZ;
     let device_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let boundary_sync = Arc::new(BoundarySyncPoller::new(&built.platform));
-    let timing_poller = Arc::new(
-        rhetsim_control::SerializedTimingPoller::new(Arc::clone(&timing))
-            .with_boundary_sync(Arc::clone(&boundary_sync)),
-    );
+    let timing_poller = Arc::new(rhetsim_control::SerializedTimingPoller::new(Arc::clone(
+        &timing,
+    )));
     let device_poll_fn: Arc<dyn Fn() + Send + Sync> = {
         let poller = Arc::clone(&timing_poller);
         let timer = Arc::clone(&root_timer);
