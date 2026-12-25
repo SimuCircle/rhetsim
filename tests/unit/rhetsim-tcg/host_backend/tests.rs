@@ -192,3 +192,35 @@ fn aarch64_backend_compiles_helper_block() {
     let compiled = backend.compile(block).expect("helper IR block compiles");
     assert!(!compiled.code.is_null());
 }
+
+#[test]
+fn native_backend_compile_failure_returns_none() {
+    let mut backend = native_backend(&[]);
+    let mut signature = Signature::new(backend.call_conv());
+    signature.params.push(AbiParam::new(I64));
+    signature.params.push(AbiParam::new(I64));
+    let mut function =
+        Function::with_name_signature(UserFuncName::testcase("invalid_block"), signature);
+    let mut fb_ctx = FunctionBuilderContext::new();
+    {
+        let mut builder = FunctionBuilder::new(&mut function, &mut fb_ctx);
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        builder.seal_block(entry);
+        // Invalid arity: the signature returns nothing, but this returns I64.
+        let value = builder.ins().iconst(I64, 1);
+        builder.ins().return_(&[value]);
+        builder.finalize(backend.target_config());
+    }
+    let block = TcgBlock {
+        function,
+        guest_pc: 0x3000,
+        guest_end_pc: 0x3004,
+        insn_count: 1,
+    };
+    assert!(
+        backend.compile(block).is_none(),
+        "malformed IR must fall back instead of panicking"
+    );
+}

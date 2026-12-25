@@ -142,12 +142,19 @@ impl CraneliftBackend {
         self.module.declare_func_in_func(id, function)
     }
 
-    /// Replace the finalized JIT module so previously compiled code can be
-    /// reclaimed. All pointers previously returned by `compile` become stale.
+    /// Replace the finalized JIT module so previously compiled code memory
+    /// can be reclaimed. All pointers previously returned by `compile` become
+    /// stale and must not be executed after this call.
     pub(crate) fn reset(&mut self) {
         let mut module = build_module(self.triple, &self.symbols);
         let helpers = declare_helpers(&mut module, &self.symbols);
-        self.module = module;
+        let old = std::mem::replace(&mut self.module, module);
+        // SAFETY: The engine clears all block and fast-TB caches before
+        // calling `reset_module`; the old module's finalized code is no longer
+        // referenced and `JITModule::free_memory` consumes the module.
+        unsafe {
+            old.free_memory();
+        }
         self.helpers = helpers;
         self.counter = 0;
     }
@@ -161,10 +168,16 @@ impl CraneliftBackend {
         let func_id = self
             .module
             .declare_function(&name, Linkage::Local, &signature)
-            .unwrap();
+            .ok()?;
         let mut context = Context::for_function(block.function);
-        self.module.define_function(func_id, &mut context).unwrap();
-        self.module.finalize_definitions().unwrap();
+        // Validate before codegen: malformed frontend IR must report a
+        // translation failure and fall back to the interpreter rather than
+        // panicking inside a later Cranelift pass.
+        if context.verify(self.module.isa()).is_err() {
+            return None;
+        }
+        self.module.define_function(func_id, &mut context).ok()?;
+        self.module.finalize_definitions().ok()?;
         let code = self.module.get_finalized_function(func_id);
         Some(CompiledBlock {
             code,

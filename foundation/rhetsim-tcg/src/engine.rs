@@ -114,15 +114,18 @@ pub struct TcgEngine<F: TcgFrontend, B: TcgHostBackend> {
 unsafe impl<F, B> Send for TcgEngine<F, B>
 where
     F: TcgFrontend + Send,
+    F::Key: Send + Sync,
     B: TcgHostBackend + Send + Sync,
 {
 }
 
 // SAFETY: see the `Send` justification; shared access exposes only counters
-// and the frontend/backend immutable views.
+// and the frontend/backend immutable views. `F::Key` is part of the block map
+// and fast cache, so it must also be `Send + Sync` for shared access.
 unsafe impl<F, B> Sync for TcgEngine<F, B>
 where
     F: TcgFrontend + Send + Sync,
+    F::Key: Send + Sync,
     B: TcgHostBackend + Send + Sync,
 {
 }
@@ -208,7 +211,7 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
         self.module_functions
     }
 
-    /// Number of times the engine replaced its host JIT module.
+    /// Number of times the engine replaced (and freed) its host JIT module.
     pub fn module_rebuilds(&self) -> u64 {
         self.module_rebuilds
     }
@@ -220,6 +223,14 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
         self.max_jit_functions = max_jit_functions.max(1);
     }
 
+    /// Drop every cached block without replacing the host JIT module.
+    ///
+    /// This bumps the `invalidations` counter (also reported by `stats`) but
+    /// leaves `module_rebuilds` and `compiled_functions` unchanged, because
+    /// finalized host code memory is still held by the current module. The
+    /// module is only freed and replaced by `rebuild_module` when a cache
+    /// limit is reached; `invalidate_all` is intended for code changes that
+    /// only require re-translating guest blocks.
     pub fn invalidate_all(&mut self) {
         self.invalidations += 1;
         self.blocks.clear();

@@ -65,6 +65,7 @@ impl TcgFrontend for FakeFrontend {
 struct BackendShared {
     resets: AtomicU64,
     generation: AtomicU64,
+    fail_compile: std::sync::atomic::AtomicBool,
 }
 
 struct FakeBackend {
@@ -93,6 +94,9 @@ impl TcgHostBackend for FakeBackend {
     }
 
     fn compile(&mut self, block: TcgBlock) -> Option<CompiledBlock> {
+        if self.shared.fail_compile.load(Ordering::Acquire) {
+            return None;
+        }
         let generation = self.shared.generation.load(Ordering::Acquire);
         let code = ((generation << 32) | (block.guest_pc & 0xFFFF_FFFF)) as usize;
         Some(CompiledBlock {
@@ -181,6 +185,12 @@ fn jit_function_limit_rebuilds_even_after_invalidations() {
     assert_eq!(shared.resets.load(Ordering::Acquire), 0);
     assert_eq!(engine.cached_blocks(), 0);
     assert_eq!(engine.compiled_functions(), 1);
+    assert_eq!(engine.stats().2, 1, "invalidate_all bumps invalidations");
+    assert_eq!(
+        engine.module_rebuilds(),
+        0,
+        "no module rebuild on invalidate_all"
+    );
 
     assert!(dispatch(&mut engine, &mut state, 1));
     assert_eq!(engine.compiled_functions(), 2);
@@ -246,4 +256,26 @@ fn cold_eviction_preserves_compiled_blocks() {
     assert_eq!(engine.cached_blocks(), 2);
     assert!(dispatch(&mut engine, &mut state, 1));
     assert_eq!(state.executed.len(), 2);
+}
+
+#[test]
+fn backend_compile_failure_falls_back_and_retries() {
+    let shared = Arc::new(BackendShared::default());
+    shared.fail_compile.store(true, Ordering::Release);
+    let mut engine = new_engine(&shared);
+    let mut state = FakeState {
+        executed: Vec::new(),
+    };
+    engine.set_hot_threshold(1);
+
+    assert!(!dispatch(&mut engine, &mut state, 1));
+    assert_eq!(engine.fallback_count(), 1);
+    assert_eq!(engine.compiled_functions(), 0);
+    assert!(state.executed.is_empty());
+
+    shared.fail_compile.store(false, Ordering::Release);
+    assert!(dispatch(&mut engine, &mut state, 1));
+    assert_eq!(engine.fallback_count(), 1);
+    assert_eq!(engine.compiled_functions(), 1);
+    assert_eq!(state.executed.len(), 1);
 }
