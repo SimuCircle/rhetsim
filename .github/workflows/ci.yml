@@ -101,8 +101,9 @@ jobs:
 
       - name: Check skip report
         if: always()
-        run: python3 scripts/check-skip-report.py --policy tests/skip_policy.json \
-          --allow "$CHECK_SKIP_ALLOW" skip-report.tsv
+        run: |
+          python3 scripts/check-skip-report.py --policy tests/skip_policy.json \
+            --allow "$CHECK_SKIP_ALLOW" skip-report.tsv
 
       - name: Test failure summary
         if: failure()
