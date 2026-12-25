@@ -188,15 +188,10 @@ pub(crate) fn translate_sv39_perms_checked(
                 return Ok(((ppn << 12) | page_offset, page_perm));
             }
 
-            let mut pa = page_offset;
-            for (l, &vpn_l) in vpn.iter().enumerate() {
-                let bits = if l < level {
-                    vpn_l
-                } else {
-                    (ppn >> (l * 9)) & 0x1FF
-                };
-                pa |= bits << (12 + l * 9);
-            }
+            // Preserve the full 44-bit PPN (not just PPN[26:0]) and merge
+            // the lower VPN bits for superpages.
+            let page_mask = (1u64 << (12 + level * 9)) - 1;
+            let pa = (ppn << 12) | (va & page_mask);
             return Ok((pa, page_perm));
         }
 

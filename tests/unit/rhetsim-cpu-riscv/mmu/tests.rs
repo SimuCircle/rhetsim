@@ -193,3 +193,47 @@ fn sv39_rejects_noncanonical_virtual_addresses() {
         assert_eq!(store.tval, va);
     }
 }
+
+#[test]
+fn sv39_4k_page_preserves_high_ppn_bits() {
+    let l2_ppn: u64 = 0x100;
+    let l1_ppn: u64 = 0x200;
+    let l0_ppn: u64 = 0x300;
+    let target_ppn: u64 = (1u64 << 27) | 0x123;
+    let satp = (8u64 << 60) | l2_ppn;
+    let l2_pte = make_pte(l1_ppn, PTE_V);
+    let l1_pte = make_pte(l0_ppn, PTE_V);
+    let l0_pte = make_pte(target_ppn, PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D);
+    let phys_read = move |addr: u64| -> u64 {
+        if addr == l2_ppn * PAGESIZE {
+            l2_pte
+        } else if addr == l1_ppn * PAGESIZE {
+            l1_pte
+        } else if addr == l0_ppn * PAGESIZE {
+            l0_pte
+        } else {
+            0
+        }
+    };
+    let va = 0xABC;
+    let pa = translate_sv39(va, satp, AccessType::Load, 1, 0, 0, &phys_read).unwrap();
+    assert_eq!(pa, (target_ppn << 12) | va);
+}
+
+#[test]
+fn sv39_superpage_preserves_high_ppn_bits() {
+    let root_ppn: u64 = 0x100;
+    let satp = (8u64 << 60) | root_ppn;
+    let target_ppn: u64 = 1u64 << 27; // 1 GiB superpage, high PPN bit
+    let va = 0x1234_5678;
+    let pte = make_pte(target_ppn, PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D);
+    let phys_read = move |addr: u64| -> u64 {
+        if addr == root_ppn * PAGESIZE {
+            pte
+        } else {
+            0
+        }
+    };
+    let pa = translate_sv39(va, satp, AccessType::Store, 1, 0, 0, &phys_read).unwrap();
+    assert_eq!(pa, (target_ppn << 12) | (va & 0x3FFF_FFFF));
+}
