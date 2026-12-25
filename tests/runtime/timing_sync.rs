@@ -361,3 +361,36 @@ fn scheduler_shares_the_authoritative_sim_clock_with_component_handles() {
     scheduler.set_now_ns(5);
     assert_eq!(component_clock.now_ns(), 5);
 }
+
+#[test]
+fn event_driven_stop_halts_untimed_units_at_quantum_boundary() {
+    let fired = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::new(AtomicU64::new(0));
+    let consumed = Arc::new(AtomicU64::new(0));
+    let mut scheduler = Scheduler::new(5);
+    scheduler.add_unit_in_scope(0, unit(TimedUnit::new("gpu0", 100, Arc::clone(&fired))));
+    scheduler.add_unit_in_scope(
+        0,
+        unit(CountingUnit {
+            id: UnitId::new("cpu0"),
+            calls: Arc::clone(&calls),
+            consumed: Arc::clone(&consumed),
+        }),
+    );
+
+    let stop_calls = Arc::clone(&calls);
+    let stats = scheduler
+        .run_until(30, 5, || stop_calls.load(Ordering::SeqCst) >= 2)
+        .expect("stopped event-driven run with untimed unit");
+
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(consumed.load(Ordering::SeqCst), 10);
+    assert_eq!(stats.total_ns_elapsed, 10);
+    assert_eq!(scheduler.now_ns(), 10);
+    assert_eq!(
+        scheduler.sync_bus().expect("auto bus").current_time_ns(),
+        10,
+        "clocked buses must stop at the completed quantum boundary"
+    );
+    assert!(fired.lock().expect("gpu events").is_empty());
+}

@@ -220,16 +220,32 @@ impl Scheduler {
             };
 
             if target > now {
-                Self::step_untimed_units(&self.units, &self.scopes, quantum_ns, target - now)?;
-                self.advance_clocked_buses(target)?;
-                self.clock.set_now_ns(target);
-                record(
-                    target,
-                    "scheduler.advance",
-                    format!("from={now} to={target}"),
-                );
-                events += 1;
-                idle = 0;
+                let remaining = target - now;
+                let stepped = Self::step_untimed_units(
+                    &self.units,
+                    &self.scopes,
+                    quantum_ns,
+                    remaining,
+                    stop,
+                )?;
+                let reached = now.saturating_add(stepped);
+                if stepped > 0 {
+                    self.advance_clocked_buses(reached)?;
+                    self.clock.set_now_ns(reached);
+                    record(
+                        reached,
+                        "scheduler.advance",
+                        format!("from={now} to={reached}"),
+                    );
+                    events += 1;
+                    idle = 0;
+                }
+                if stepped < remaining {
+                    // A stop request arrived while stepping untimed units;
+                    // end at the last completed quantum boundary instead of
+                    // overrunning to the event target or deadline.
+                    break;
+                }
             } else {
                 self.advance_clocked_buses(now)?;
                 record(now, "scheduler.event", format!("due={now}"));
@@ -259,11 +275,16 @@ impl Scheduler {
     }
 
     /// Step untimed executable units in running scopes up to `budget`.
+    ///
+    /// `stop` is polled at each quantum boundary; the return value is the
+    /// amount of budget actually stepped, which may be less than `budget`
+    /// when a stop request interrupts the interval.
     fn step_untimed_units(
         units: &[ScopedUnit],
         scopes: &[ExecutionScope],
         quantum_ns: u64,
         budget: u64,
+        stop: &mut dyn FnMut() -> bool,
     ) -> RhetResult<u64> {
         if budget == 0 {
             return Ok(0);
@@ -295,12 +316,16 @@ impl Scheduler {
             }
         }
         if !has_untimed {
-            return Ok(0);
+            return Ok(budget);
         }
 
         let quantum = quantum_ns.max(1);
         let mut remaining = budget;
+        let mut stepped = 0;
         while remaining > 0 {
+            if stop() {
+                break;
+            }
             let chunk = remaining.min(quantum);
             for scoped in units {
                 if !executes(scoped.scope) {
@@ -321,7 +346,8 @@ impl Scheduler {
                 }
             }
             remaining -= chunk;
+            stepped += chunk;
         }
-        Ok(budget)
+        Ok(stepped)
     }
 }
