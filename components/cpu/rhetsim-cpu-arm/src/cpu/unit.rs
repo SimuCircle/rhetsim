@@ -98,7 +98,7 @@ impl MachineCoreControl for ArmCpu {
         if self.boot_entry.is_some() {
             self.hart_id = hart_index as u32;
             self.arch.sysregs.set_mpidr_hart(hart_index as u32);
-            self.configure_spin_table_hart(hart_index);
+            self.configure_spin_table_hart(hart_index)?;
         }
         Ok(())
     }
@@ -122,7 +122,7 @@ impl Unit for ArmCpu {
             self.hart_id = hart;
             self.wire_hart_services(ctx, hart);
         }
-        self.apply_boot_handoff();
+        self.apply_boot_handoff()?;
         Ok(())
     }
 

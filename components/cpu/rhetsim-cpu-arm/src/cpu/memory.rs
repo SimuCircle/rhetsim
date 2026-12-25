@@ -55,20 +55,25 @@ impl ArmCpu {
         }
     }
 
-    pub fn mem_read(&self, addr: u64, size: usize) -> u64 {
-        self.bus
-            .read(addr, access_size(size), 0, SecurityWorld::Normal)
-            .unwrap_or(0)
+    /// Read guest physical memory, returning an access fault on bus errors.
+    pub fn mem_read(&self, addr: u64, size: usize) -> Result<u64, AccessFault> {
+        self.mem_read_checked(addr, size, AccessType::Load, addr)
     }
 
-    pub fn mem_write(&mut self, addr: u64, size: usize, val: u64) {
-        let _ = self
-            .bus
-            .write(addr, access_size(size), val, 0, SecurityWorld::Normal);
+    /// Write guest physical memory, returning an access fault on bus errors.
+    pub fn mem_write(&mut self, addr: u64, size: usize, val: u64) -> Result<(), AccessFault> {
+        self.mem_write_checked(addr, size, val, AccessType::Store, addr)
     }
 
+    /// Diagnostic/test read helper: panics instead of silently returning 0
+    /// when the memory bus rejects the access.
     pub fn read_memory(&self, addr: u64, size: usize) -> u64 {
-        self.mem_read(addr, size)
+        self.mem_read(addr, size).unwrap_or_else(|fault| {
+            panic!(
+                "AArch64 CPU '{}': memory read at 0x{addr:x} ({size} bytes) failed: {fault:?}",
+                self.id.as_str()
+            )
+        })
     }
 
     pub(crate) fn validate_load_range(&self, offset: u64, len: u64) -> RhetResult<()> {

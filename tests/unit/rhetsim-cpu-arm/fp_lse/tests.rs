@@ -60,7 +60,7 @@ fn run_pair(insns: &[u32]) -> (ArmCpu, ArmCpu) {
 fn run_with_init(insns: &[u32], jit: bool, init: &[(u64, u64)]) -> ArmCpu {
     let mut cpu = cpu_with(insns, jit);
     for &(addr, value) in init {
-        cpu.mem_write(addr, 8, value);
+        cpu.mem_write(addr, 8, value).unwrap();
     }
     cpu.exec(5000).unwrap();
     assert!(cpu.is_waiting_for_interrupt(), "pc={:#x}", cpu.pc());
@@ -318,17 +318,21 @@ fn dc_zva_zeros_cache_line_and_ic_ivau_runs() {
     let mut jit = cpu_with(&insns, true);
     for target in [&mut cpu, &mut jit] {
         for offset in 0..64u64 {
-            target.mem_write(0x4000 + offset, 1, 0xAA);
+            target.mem_write(0x4000 + offset, 1, 0xAA).unwrap();
         }
-        target.mem_write(0x4040, 8, 0x5555_5555_5555_5555);
+        target.mem_write(0x4040, 8, 0x5555_5555_5555_5555).unwrap();
         target.exec(5000).unwrap();
         assert!(target.is_waiting_for_interrupt());
     }
     assert_eq!(jit.read_memory(0x4000, 8), 0);
     for offset in 0..64u64 {
-        assert_eq!(cpu.mem_read(0x4000 + offset, 1), 0, "byte {offset}");
+        assert_eq!(
+            cpu.mem_read(0x4000 + offset, 1).unwrap(),
+            0,
+            "byte {offset}"
+        );
     }
-    assert_eq!(cpu.mem_read(0x4040, 8), 0x5555_5555_5555_5555);
+    assert_eq!(cpu.mem_read(0x4040, 8).unwrap(), 0x5555_5555_5555_5555);
 }
 
 #[test]

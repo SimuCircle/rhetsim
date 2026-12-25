@@ -365,7 +365,7 @@ fn exclusive_store_fails_when_memory_changed_since_load_exclusive() {
 
     // Model another hart's store landing after the load-exclusive: the
     // reservation must be rejected by the compare-and-swap on STXR.
-    cpu.mem_write(0x100, 8, 99);
+    cpu.mem_write(0x100, 8, 99).unwrap();
     cpu.exec(2).unwrap();
     assert_eq!(cpu.pc(), 24);
     assert_eq!(cpu.reg(3), 1, "STXR reports failure");
@@ -765,7 +765,7 @@ fn dc_zva_misaligned_traps_in_both_engines_without_zeroing() {
         let mut cpu = cpu_with(&insns, jit_enabled);
         cpu.load_binary(&wfi().to_le_bytes(), 0x1200);
         for offset in 0..64u64 {
-            cpu.mem_write(0x4000 + offset, 1, 0xA5);
+            cpu.mem_write(0x4000 + offset, 1, 0xA5).unwrap();
         }
         cpu.exec(100).unwrap();
         assert!(cpu.is_waiting_for_interrupt(), "jit={jit_enabled}");
@@ -778,7 +778,11 @@ fn dc_zva_misaligned_traps_in_both_engines_without_zeroing() {
         assert_eq!(cpu.sysregs.esr_el1 & 0x3F, 0x21, "alignment fault");
         assert_eq!(cpu.sysregs.far_el1, 0x4004);
         for offset in 0..64u64 {
-            assert_eq!(cpu.mem_read(0x4000 + offset, 1), 0xA5, "byte {offset}");
+            assert_eq!(
+                cpu.mem_read(0x4000 + offset, 1).unwrap(),
+                0xA5,
+                "byte {offset}"
+            );
         }
         if jit_enabled {
             assert!(cpu.jit_stats().is_some_and(|(compiled, _, _)| compiled > 0));
@@ -799,4 +803,65 @@ fn wfe_does_not_park_like_wfi() {
         assert_eq!(cpu.pc(), 12);
         assert!(cpu.is_waiting_for_interrupt());
     }
+}
+
+#[test]
+fn jit_exec_respects_small_step_budgets() {
+    let mut insns = vec![0x9100_0421u32; 16]; // ADD X1, X1, #1
+    insns.push(wfi());
+    let mut cpu = cpu_with(&insns, true);
+    let mut retired = 0u64;
+    for budget in [1u64, 2, 3, 4, 5, 1, 9, 2, 4] {
+        if cpu.is_waiting_for_interrupt() {
+            break;
+        }
+        let ran = cpu.exec(budget).expect("budgeted exec");
+        assert!(
+            ran <= budget,
+            "exec({budget}) retired {ran} instructions (block overshoot)"
+        );
+        retired += ran;
+    }
+    assert_eq!(retired, 17, "all 16 addi + wfi must retire once");
+    assert!(cpu.is_waiting_for_interrupt());
+    assert_eq!(cpu.reg(1), 16);
+}
+
+#[test]
+fn jit_svc_refetch_failure_reports_instruction_abort() {
+    let dram = Arc::new(rhetsim_mem_dram::Dram::with_base("dram0", 4096, 0));
+    let bus = rhetsim_core::bus::mem_bus::MemBus::new("svc-refetch-bus");
+    bus.map_dynamic(
+        dram as Arc<dyn rhetsim_core::mem::MemTarget>,
+        0,
+        rhetsim_core::mem::MemAttrs::rw(),
+        None,
+    )
+    .expect("map dynamic code page");
+    let bus = Arc::new(bus);
+    let mut cpu = ArmCpu::with_bus("svc-refetch", Arc::clone(&bus), 0);
+    cpu.set_jit_enabled(true);
+    cpu.set_jit_hot_threshold(1);
+    cpu.sysregs.vbar_el1 = 0;
+    cpu.load_binary(&0xD400_0001u32.to_le_bytes(), 0); // SVC #0
+    cpu.set_pc(0);
+
+    cpu.exec(1).expect("first SVC execution");
+    assert_eq!((cpu.sysregs.esr_el1 >> 26) & 0x3F, 0x15, "SVC syndrome");
+    assert_eq!(cpu.pc(), 0x200, "SVC vectors to EL1h sync entry");
+
+    // Unmap the code page while the compiled SVC block is still cached.
+    // Re-entering it must re-fetch the instruction and surface a fetch access
+    // fault instead of silently decoding a zero word as Undefined.
+    bus.unmap_dynamic(0).expect("unmap code page");
+    cpu.set_pc(0);
+    cpu.sysregs.far_el1 = 0;
+    cpu.exec(1).expect("faulting SVC refetch");
+    assert_eq!(
+        (cpu.sysregs.esr_el1 >> 26) & 0x3F,
+        0x21,
+        "instruction abort from current EL"
+    );
+    assert_eq!(cpu.sysregs.far_el1, 0);
+    assert_ne!((cpu.sysregs.esr_el1 >> 26) & 0x3F, 0x00, "not Undefined");
 }

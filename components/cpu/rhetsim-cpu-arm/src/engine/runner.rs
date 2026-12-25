@@ -87,7 +87,7 @@ impl ArmCpu {
             && self.arch.exclusive.is_none()
     }
 
-    fn jit_step(&mut self) -> bool {
+    fn jit_step(&mut self, max_insns: u64) -> bool {
         if !self.jit_allowed() {
             return false;
         }
@@ -111,12 +111,15 @@ impl ArmCpu {
             exit_pc: 0,
             insn_count: 0,
         };
-        // SAFETY: `self` outlives `jit.execute`; the engine is a local and no
-        // `&mut ArmCpu` is live while this pointer is formed. Generated-code
-        // helpers dereference it sequentially.
+        // Finish every `&mut self` access before forming the raw CPU pointer.
+        // The engine/helper context are locals, and `self` is not touched
+        // again until `execute_bounded` returns; helpers and the fetch closure
+        // dereference `self_ptr` sequentially.
+        self.jit_fault = None;
+        // SAFETY: `self` outlives `jit.execute_bounded`; no Rust reference to
+        // `self` is live while the raw pointer is used.
         let self_ptr = self as *mut ArmCpu as *mut u8;
         let mut context = ArmHelperContext::new(self_ptr, Self::jit_load, Self::jit_store);
-        self.jit_fault = None;
         let fetch = |pc: u64| -> Result<u64, (u64, u64)> {
             // SAFETY: called synchronously while compiling a block; the
             // engine is a local variable and no CPU reference aliases it.
@@ -124,7 +127,7 @@ impl ArmCpu {
             cpu.mem_read_checked(pc, 4, AccessType::Fetch, pc)
                 .map_err(|_| (0u64, pc))
         };
-        let ok = jit.execute(&mut state, &mut context, &fetch);
+        let ok = jit.execute_bounded(&mut state, &mut context, &fetch, max_insns);
         self.jit = Some(jit);
         if !ok {
             return false;
@@ -149,11 +152,16 @@ impl ArmCpu {
             }
         } else if state.exit_reason == EXIT_SVC {
             self.exceptions += 1;
-            let raw = self.mem_read(self.arch.pc, 4) as u32;
-            self.arch.cur_raw = raw;
-            match decode(raw) {
-                Instruction::Svc { imm } => self.arch.take_svc(imm),
-                _ => self.arch.take_undefined_instruction(),
+            match self.mem_read_checked(self.arch.pc, 4, AccessType::Fetch, self.arch.pc) {
+                Ok(raw) => {
+                    let raw = raw as u32;
+                    self.arch.cur_raw = raw;
+                    match decode(raw) {
+                        Instruction::Svc { imm } => self.arch.take_svc(imm),
+                        _ => self.arch.take_undefined_instruction(),
+                    }
+                }
+                Err(fault) => self.arch.take_access_fault(fault),
             }
         } else if state.exit_reason == EXIT_WFI {
             self.arch.wfi = true;
@@ -168,7 +176,7 @@ impl ArmCpu {
     pub(crate) fn exec_budget(&mut self, budget_ns: u64) -> RhetResult<u64> {
         let mut executed = 0u64;
         while executed < budget_ns && !self.halted {
-            if !self.poll_spin_table_release() {
+            if !self.poll_spin_table_release()? {
                 return Ok(executed);
             }
             if self.check_interrupt() {
@@ -177,7 +185,8 @@ impl ArmCpu {
             }
             let before = self.arch.insn_count;
             self.arch.wfi_pulse = false;
-            let used_jit = self.jit_step();
+            let remaining = budget_ns.saturating_sub(executed).max(1);
+            let used_jit = self.jit_step(remaining);
             if !used_jit {
                 self.step();
             }

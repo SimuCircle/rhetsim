@@ -161,7 +161,7 @@ impl ArmCpu {
     }
 
     /// Apply the boot handoff recorded by `prepare_boot` at realize time.
-    pub(crate) fn apply_boot_handoff(&mut self) {
+    pub(crate) fn apply_boot_handoff(&mut self) -> RhetResult<()> {
         if let Some(entry) = self.boot_entry {
             self.arch.set_pc(entry);
             self.arch.pstate = PState {
@@ -174,17 +174,23 @@ impl ArmCpu {
             self.arch.halted = false;
             self.arch.exclusive = None;
             let hart = self.hart_id as usize;
-            self.configure_spin_table_hart(hart);
+            self.configure_spin_table_hart(hart)?;
         } else if let Some(dtb) = self.boot_dtb_addr {
             self.write_gpr(0, dtb);
         }
+        Ok(())
     }
 
     /// Configure secondary-hart spin-table parking for `hart_index`.
-    pub(crate) fn configure_spin_table_hart(&mut self, hart_index: usize) {
+    pub(crate) fn configure_spin_table_hart(&mut self, hart_index: usize) -> RhetResult<()> {
         if self.boot_entry.is_some() && hart_index > 0 {
             let addr = self.spin_table_release_addr(hart_index);
-            self.mem_write(addr, 8, 0);
+            self.mem_write(addr, 8, 0).map_err(|fault| {
+                RhetError::InvalidConfig(format!(
+                    "AArch64 CPU '{}': spin-table mailbox write failed at 0x{addr:x}: {fault:?}",
+                    self.id.as_str()
+                ))
+            })?;
             self.spin_table_wait = Some(addr);
             self.arch.x[0] = 0;
             self.arch.halted = false;
@@ -196,22 +202,28 @@ impl ArmCpu {
                 }
             }
         }
+        Ok(())
     }
 
     /// Poll the spin-table release mailbox; returns true when released.
-    pub(crate) fn poll_spin_table_release(&mut self) -> bool {
+    pub(crate) fn poll_spin_table_release(&mut self) -> RhetResult<bool> {
         let Some(addr) = self.spin_table_wait else {
-            return true;
+            return Ok(true);
         };
-        let entry = self.mem_read(addr, 8);
+        let entry = self.mem_read(addr, 8).map_err(|fault| {
+            RhetError::InvalidConfig(format!(
+                "AArch64 CPU '{}': spin-table mailbox read failed at 0x{addr:x}: {fault:?}",
+                self.id.as_str()
+            ))
+        })?;
         if entry == 0 {
-            return false;
+            return Ok(false);
         }
         self.spin_table_wait = None;
         self.arch.pc = entry;
         self.arch.x[0] = 0;
         self.arch.halted = false;
-        true
+        Ok(true)
     }
 }
 

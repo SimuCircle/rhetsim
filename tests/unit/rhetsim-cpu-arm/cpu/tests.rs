@@ -19,14 +19,16 @@ fn bus_backend_wrapping_addresses_do_not_panic() {
     let mut cpu = arm_cpu_with_ram("wrap", 4096, 0);
     // addr + size wraps past u64::MAX; the old check passed the wrapped
     // value and indexed out of bounds.
-    assert_eq!(cpu.mem_read(0xFFFF_FFFF_FFFF_FFFE, 4), 0);
-    cpu.mem_write(0xFFFF_FFFF_FFFF_FFFE, 4, 0xDEAD_BEEF);
+    assert!(cpu.mem_read(0xFFFF_FFFF_FFFF_FFFE, 4).is_err());
+    assert!(cpu
+        .mem_write(0xFFFF_FFFF_FFFF_FFFE, 4, 0xDEAD_BEEF)
+        .is_err());
     // addr + size exactly overflowing the memory window end.
-    assert_eq!(cpu.mem_read(0x1000 - 2, 4), 0);
-    cpu.mem_write(0x1000 - 2, 4, 0xDEAD_BEEF);
+    assert!(cpu.mem_read(0x1000 - 2, 4).is_err());
+    assert!(cpu.mem_write(0x1000 - 2, 4, 0xDEAD_BEEF).is_err());
     // In-range access still works.
     cpu.load_binary(&[1, 2, 3, 4], 0);
-    assert_eq!(cpu.mem_read(0, 4), 0x0403_0201);
+    assert_eq!(cpu.mem_read(0, 4).unwrap(), 0x0403_0201);
 }
 
 #[test]

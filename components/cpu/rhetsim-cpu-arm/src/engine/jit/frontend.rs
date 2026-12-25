@@ -209,8 +209,20 @@ impl ArmJitEngine {
         context: &mut ArmHelperContext,
         fetch: &dyn Fn(u64) -> Result<u64, (u64, u64)>,
     ) -> bool {
+        self.execute_bounded(state, context, fetch, u64::MAX)
+    }
+
+    /// Run one translation block only when it fits in `max_insns`.
+    pub fn execute_bounded(
+        &mut self,
+        state: &mut ArmJitState,
+        context: &mut ArmHelperContext,
+        fetch: &dyn Fn(u64) -> Result<u64, (u64, u64)>,
+        max_insns: u64,
+    ) -> bool {
         let key = ArmKey { pc: state.pc };
-        self.engine.execute(state, context, key, fetch)
+        self.engine
+            .execute_bounded(state, context, key, fetch, max_insns)
     }
 }
 

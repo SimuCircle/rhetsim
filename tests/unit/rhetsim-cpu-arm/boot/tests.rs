@@ -168,7 +168,7 @@ fn arm64_image_honours_text_offset_and_validates_header() {
     let mut zero_tail = arm64_image(0, &[1, 2, 3, 4], 0);
     zero_tail[16..24].copy_from_slice(&0x2000u64.to_le_bytes());
     let aux_base = MEM_BASE + 0x6000;
-    cpu.mem_write(aux_base + 0x1000, 8, u64::MAX);
+    cpu.mem_write(aux_base + 0x1000, 8, u64::MAX).unwrap();
     let entry = cpu
         .load_aux_image(&zero_tail, aux_base)
         .expect("image_size larger than file zero-fills BSS");
@@ -179,8 +179,8 @@ fn arm64_image_honours_text_offset_and_validates_header() {
 #[test]
 fn elf_kernel_loads_segments_and_zeroes_bss() {
     let mut cpu = arm_cpu_with_ram("boot-elf", MEM_SIZE, MEM_BASE);
-    cpu.mem_write(MEM_BASE + 0x2000, 8, u64::MAX);
-    cpu.mem_write(MEM_BASE + 0x2010, 8, u64::MAX);
+    cpu.mem_write(MEM_BASE + 0x2000, 8, u64::MAX).unwrap();
+    cpu.mem_write(MEM_BASE + 0x2010, 8, u64::MAX).unwrap();
     let image = encode_elf64(
         MEM_BASE + 0x2000,
         &[
@@ -269,7 +269,7 @@ fn secondary_hart_waits_on_spin_table_mailbox_until_released() {
     assert_eq!(secondary.exec(100).expect("parked"), 0);
     assert!(!secondary.is_halted());
 
-    secondary.mem_write(mailbox, 8, entry);
+    secondary.mem_write(mailbox, 8, entry).unwrap();
     secondary.exec(100).expect("released");
     assert!(!secondary.is_halted());
     assert_eq!(secondary.reg(0), 7);
