@@ -476,7 +476,10 @@ iommu = "virtio-iommu0"       # requires a block backend
   (`/soc` controllers) and `components/io/rhetsim-io-uart/src/system_desc.rs`
   (`/soc/serial`, `/chosen/stdout-path`).
 - `simulator/rhetsim-control/src/builtin_presets.rs` — built-in `MachineProvider`
-  presets (reference machine + overrides) for RISC-V, K230 and x86 KVM.
+  presets (reference machine + overrides) for RISC-V, K230 and x86 KVM; x86
+  quick manifest/typed overrides and declarative boot-payload/profile data live
+  in `rhetsim-manifest::data::{x86_quick,quick_presets}` +
+  `simulator/rhetsim-manifest/src/data/quick_presets.toml`.
 - `simulator/rhetsim-control/src/execute.rs` — unified `Realizer -> Scheduler`
   execution and Session runtime shared by quick, manifest and scenario runs.
 - `simulator/rhetsim-manifest` — declaration schema/expander/validator; owns

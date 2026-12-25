@@ -1,16 +1,21 @@
 //! SchedulerRuntime lifecycle and one-shot exit/reset regressions.
 
-use rhetsim_control::execute::{build_platform, BuiltPlatform, PlatformHooks, RuntimeContext};
+use rhetsim_control::execute::{
+    build_platform, execute, BuiltPlatform, PlatformHooks, RuntimeContext,
+};
 use rhetsim_control::{
     PlatformBootBackend, PlatformBootOps, RunOptions, SchedulerRuntime, SessionRuntime,
 };
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::checker::CheckerMode;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::host::{ExitKind, ExitRequest, ShutdownSink};
 use rhetsim_core::unit::BootStep;
 use rhetsim_kit::{
-    ComponentCatalog, DomainPath, DomainPowerState, ExecutionBinding, ExecutionScopeState,
+    Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId,
+    BoundaryState, ComponentCatalog, DomainPath, DomainPowerState, ExecutionBinding,
+    ExecutionScopeState,
 };
 use rhetsim_manifest::{
     BusDesc, DomainDesc, ExpandedManifest, ExpandedUnit, ManifestDocument, MemTargetDesc,
@@ -305,6 +310,142 @@ impl PlatformHooks for OneShotHooks {
     ) -> Result<bool, rhetsim_control::OrchestrationError> {
         Ok(false)
     }
+}
+
+struct SyncProbeBoundary {
+    id: BoundaryId,
+    sides: [BoundarySide; 2],
+    sync_times: Arc<Mutex<Vec<u64>>>,
+    next_event: Arc<Mutex<Option<u64>>>,
+}
+
+impl SyncProbeBoundary {
+    fn side(id: BoundarySideId) -> BoundarySide {
+        BoundarySide {
+            id,
+            domain: DomainPath::root(),
+            view: None,
+            window_base: 0,
+            window_size: 0,
+            irq: None,
+            irq_sink: None,
+        }
+    }
+}
+
+impl Boundary for SyncProbeBoundary {
+    fn id(&self) -> &BoundaryId {
+        &self.id
+    }
+
+    fn kind(&self) -> BoundaryKind {
+        BoundaryKind::ExternalDomain
+    }
+
+    fn capabilities(&self) -> BoundaryCapabilities {
+        BoundaryCapabilities::SYNC
+    }
+
+    fn sides(&self) -> &[BoundarySide; 2] {
+        &self.sides
+    }
+
+    fn state(&self) -> BoundaryState {
+        BoundaryState::Armed
+    }
+
+    fn arm(&mut self) -> RhetResult<()> {
+        Ok(())
+    }
+
+    fn quiesce(&mut self) -> RhetResult<()> {
+        Ok(())
+    }
+
+    fn reset(&mut self) -> RhetResult<()> {
+        Ok(())
+    }
+
+    fn sync(&mut self, time_ns: u64) -> RhetResult<()> {
+        {
+            let mut times = self.sync_times.lock().expect("sync log");
+            if times.last() != Some(&time_ns) {
+                times.push(time_ns);
+            }
+        }
+        let mut next = self.next_event.lock().expect("next event");
+        if next.is_some_and(|event| time_ns >= event) {
+            *next = None;
+        }
+        Ok(())
+    }
+
+    fn next_event_ns(&self) -> Option<u64> {
+        *self.next_event.lock().expect("next event")
+    }
+}
+
+fn built_with_sync_probe(
+    sync_times: Arc<Mutex<Vec<u64>>>,
+    next_event: Arc<Mutex<Option<u64>>>,
+) -> BuiltPlatform {
+    let mut built = built_platform();
+    built.platform.boundaries.push(Box::new(SyncProbeBoundary {
+        id: BoundaryId::new("probe0"),
+        sides: [
+            SyncProbeBoundary::side(BoundarySideId::A),
+            SyncProbeBoundary::side(BoundarySideId::B),
+        ],
+        sync_times,
+        next_event,
+    }));
+    built
+}
+
+#[test]
+fn batch_and_session_runtime_match_for_quanta_and_boundary_sync() {
+    let options = RunOptions {
+        run_time_ns: 300,
+        quantum_ns: 100,
+        ..options()
+    };
+    let batch_sync = Arc::new(Mutex::new(Vec::new()));
+    let batch_next = Arc::new(Mutex::new(Some(150u64)));
+    let batch_sync_for_build = Arc::clone(&batch_sync);
+    let batch_next_for_build = Arc::clone(&batch_next);
+    let mut build = move |_mode: CheckerMode, _timeline| {
+        Ok(built_with_sync_probe(
+            Arc::clone(&batch_sync_for_build),
+            Arc::clone(&batch_next_for_build),
+        ))
+    };
+    let report = execute(&options, &mut build, &mut |_| {}).expect("batch run");
+
+    let runtime_sync = Arc::new(Mutex::new(Vec::new()));
+    let runtime_next = Arc::new(Mutex::new(Some(150u64)));
+    let mut runtime = SchedulerRuntime::new(
+        built_with_sync_probe(Arc::clone(&runtime_sync), runtime_next),
+        &options,
+        0,
+    );
+    runtime.start().expect("runtime start");
+    let mut session_ns = 0;
+    while session_ns < options.run_time_ns {
+        let budget = options.quantum_ns.min(options.run_time_ns - session_ns);
+        session_ns += runtime.step(budget).expect("runtime step");
+    }
+    runtime.stop().expect("runtime stop");
+    runtime.finish().expect("runtime finish");
+
+    assert_eq!(report.simulated_ns, options.run_time_ns);
+    assert_eq!(session_ns, report.simulated_ns);
+    assert_eq!(runtime.now_ns(), report.simulated_ns);
+    let batch_times = batch_sync.lock().expect("batch sync log").clone();
+    assert_eq!(
+        batch_times,
+        runtime_sync.lock().expect("runtime sync log").as_slice()
+    );
+    assert_eq!(batch_times, vec![0, 100, 150, 250, 300]);
 }
 
 #[test]

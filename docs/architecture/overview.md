@@ -57,13 +57,27 @@ platforms/      # 声明式平台数据（TOML）
   [`../design/cpu.md`](../design/cpu.md)。
 - **可观测与证据**：evidence bundle、timeline、digest、replay 与 checker
   契约见 [`../design/evidence.md`](../design/evidence.md)。
-- **实验/未接线声明（experimental/unimplemented）**：`DataBus` / `ResetBus` /
-  `PowerBus` / `InterconnectBus`、`coherence` / `network` / `dataflow` 公共
-  类型以及未接线内存时序（`MemoryTiming` / `Dram::with_timing` /
-  `DramTransaction`、GDDR channels 参数）目前只保留 schema/API 占位与
-  accounting 声明，不接入运行期数据面，不按已交付能力宣称；运行期实际
-  接线的是 Memory / IRQ / Sync 总线、PCIe host bridge、Domain/Boundary
-  lifecycle 与 PowerManager。
+- **实验/未接线声明（experimental/unimplemented，B10b D6 审计）**：
+  `DataBus` / `ResetBus` / `PowerBus` / `InterconnectBus`、`coherence` /
+  `network` / `dataflow` 公共类型以及未接线内存时序
+  （`MemoryTiming` / `Dram::with_timing` / `DramTransaction`、GDDR channels
+  参数）只保留 schema/API 占位与 accounting 声明，不接入运行期数据面，
+  不按已交付能力宣称；运行期实际接线的是 Memory / IRQ / Sync 总线、PCIe
+  host bridge、Domain/Boundary lifecycle 与 PowerManager。2026-12-25 B10b
+  按 D6 选 A（保留标注 + defer 代码删除/接线）完成公共导出与构造点审计：
+
+  | 公共导出 / 声明 | 声明与构造点 | 运行期消费 | 决策 |
+  |---|---|---|---|
+  | `core::bus::data_bus::DataBus`、`core::dataflow::{DataDesc,DataEndpoint,DataOp,DataToken,DataResult}` | `BusDesc::Data` 经 expander/validator；`realizer/domain.rs` 构造并存入 `BusSet.data_buses` | 无访问/传输路径消费；仅占位构造 | 保留 experimental 标注，defer 删除 |
+  | `core::bus::reset_bus::ResetBus` | `BusDesc::Reset`；`realizer/domain.rs` 构造并存入 `BusSet.reset_buses` | 无；域生命周期走 Domain/ExecutionScope 级联，不走该总线 | 保留标注，defer 删除 |
+  | `core::bus::power_bus::PowerBus` | `BusDesc::Power`；`realizer/domain.rs` 构造并存入 `BusSet.power_buses` | 无；电源策略走 PowerManager/PowerGrant | 保留标注，defer 删除 |
+  | `core::bus::interconnect_bus::InterconnectBus` | `BusDesc::Interconnect`；`realizer/domain.rs` 构造 windowed/unified 占位并存入 `BusSet.interconnect_buses` | 无路由/backend 消费 | 保留标注，defer 删除 |
+  | `core::coherence`、`core::network` | 公共模块类型（`CoherenceDomain`/协议枚举、`NetworkBackend`/`Packet`） | 无运行期消费者；CXL/coherency 仅规格文档 | 保留标注，defer 删除/接线 |
+  | `core::mem::MemoryTiming` / `Dram::with_timing` / `DramTransaction` | 组件 accounting/test-double 参数；DRAM 可选 timing 字段与 transaction 引擎测试 | `MemBus` 访问路径不读取 timing，不产生访存延迟 | 保留 accounting 声明，defer 接线 |
+  | `kit::boundary` Channel MMIO 寄存器表 / `BoundaryProbe`（ARCH-M9） | foundation 共享控制通道寄存器常量与 test-double 探针 | Channel boundary views 与 boot ready gate（`PlatformBootBackend`/`DomainSlotContainer`） | 设计取舍保留并文档化，不移动/删除 |
+
+  `BusSet` 仍由 realizer 构造并在 `DomainRuntime.buses` 暴露上述占位字段；
+  删除公共类型或把内存时序接入 `MemBus` 需单独评审。
 
 ## 4. 子系统文档去向
 

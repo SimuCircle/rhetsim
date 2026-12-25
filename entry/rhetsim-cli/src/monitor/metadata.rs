@@ -1,7 +1,11 @@
 //! Monitor evidence metadata and deterministic topology event recording.
 
-use rhetsim_control::{Audience, BuiltPlatform, EvidenceMetadata, Session};
+use rhetsim_control::{
+    BuiltPlatform, EvidenceMetadata, RunDir, RunOptions, SchedulerRuntime, Session,
+};
 use rhetsim_manifest::ManifestDocument;
+use std::sync::Arc;
+use tracing::{info, warn};
 
 /// Build the session IP registry from startup-preloaded packages.
 pub fn prepare_ip_session() -> Result<(rhetsim_ip::IpSession, Vec<rhetsim_ip::IpEvidence>), String>
@@ -14,91 +18,69 @@ pub fn prepare_ip_session() -> Result<(rhetsim_ip::IpSession, Vec<rhetsim_ip::Ip
     Ok((ip_session, preloaded))
 }
 
-/// Record canonical startup events for preloaded IP packages.
-pub fn record_preloaded_ips(session: &mut Session, records: &[rhetsim_ip::IpEvidence]) {
-    for record in records {
-        let detail = format!("{} origin=startup", record.event_detail());
-        session.record_event_correlated("ip.loaded", "ip", detail.clone());
-        session.emit_event("ip.loaded", Audience::Dev, Some(detail));
-    }
+/// Session assembled from a realized platform and its preparation metadata.
+pub struct AssembledSession {
+    pub session: Session,
+    pub console: Option<Arc<dyn rhetsim_core::host::ConsoleIo>>,
+    pub console_log: Option<std::fs::File>,
 }
 
-/// Record the deterministic run-start and topology timeline events.
-pub fn record_start_and_topology(
-    session: &mut Session,
+/// Shared Session/IP/run-dir/console/metadata/runtime assembly for the
+/// interactive monitor and deterministic replay paths.
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_session(
     document: &ManifestDocument,
-    metadata: &EvidenceMetadata,
-    built: &BuiltPlatform,
-) {
-    session.record_event_correlated(
-        "session.start",
-        "run",
+    built: BuiltPlatform,
+    timeline: &rhetsim_core::time::TimelineHandle,
+    options: &RunOptions,
+    run_dir: RunDir,
+    metadata: EvidenceMetadata,
+    run_dir_label: &str,
+    mute_console: bool,
+    warn_console_log: bool,
+) -> Result<AssembledSession, String> {
+    let (ip_session, preloaded_ips) =
+        prepare_ip_session().map_err(|error| format!("prepare IP session: {error}"))?;
+    let console = super::console::find_console(&built.platform, crate::catalog().ok().as_ref());
+    let mut session = Session::with_builtins_and_ip(ip_session);
+    session.attach_catalog(built.catalog.clone());
+    session.set_label(document.name());
+    session.attach_timeline(timeline.clone());
+    session.set_evidence_metadata(metadata.clone());
+    session.set_run_dir(run_dir.clone()).map_err(|error| {
         format!(
-            "manifest={} source={} backend={} seed={} checker_mode={} replayable={}",
-            document.name(),
-            metadata.source.as_deref().unwrap_or("-"),
-            metadata.backend.as_deref().unwrap_or("-"),
-            metadata.seed,
-            metadata.checker_mode.as_deref().unwrap_or("-"),
-            metadata.replayable
-        ),
-    );
-    session.record_event_correlated(
-        "topology.platform",
-        "topology",
-        format!(
-            "name={} domains={} units={} executable_units={} scopes={} boundaries={}",
-            built.platform.name,
-            built.platform.domains.len(),
-            built.platform.all_units().len(),
-            built.exec_units.len(),
-            built.scopes.len(),
-            built.platform.boundaries().len()
-        ),
-    );
-    for domain in &built.platform.domains {
-        session.record_event_correlated(
-            "topology.domain",
-            "topology",
-            format!(
-                "path={} units={}",
-                domain.path.as_str(),
-                domain.units.inner().all_units().len()
-            ),
-        );
-    }
-    for scope in &built.scopes {
-        session.record_event_correlated(
-            "topology.scope",
-            "topology",
-            format!(
-                "id={} mode={} units={} exec_units={}",
-                scope.id,
-                scope.mode.name(),
-                scope.units.len(),
-                scope.exec_units
-            ),
-        );
-    }
-    if let Some(hotplug) = &built.hotplug {
-        for slot in hotplug.snapshot().slots {
-            session.record_event_correlated(
-                "topology.slot",
-                "topology",
-                format!(
-                    "id={} template={} presence={} power={} attention={} state={}",
-                    slot.id,
-                    slot.template,
-                    slot.presence.name(),
-                    slot.power.name(),
-                    slot.attention.name(),
-                    slot.state.name()
-                ),
-            );
+            "create run directory '{}': {error}",
+            run_dir.root().display()
+        )
+    })?;
+    info!(target: "monitor", "{run_dir_label}: {}", run_dir.root().display());
+    session.record_start_and_topology(document, &metadata, &built);
+    session.record_preloaded_ips(&preloaded_ips);
+    let console_log = match std::fs::File::create(run_dir.logs_dir().join("console.log")) {
+        Ok(file) => Some(file),
+        Err(error) if warn_console_log => {
+            warn!(target: "console", "failed to create console log: {error}");
+            None
         }
+        Err(_) => None,
+    };
+    if let Some(console) = &console {
+        console.set_console(false);
     }
+    if mute_console {
+        super::console::mute_console_output(&built.platform);
+    }
+    session.set_console_available(console.is_some());
+    session.set_auto_finalize_evidence(false);
+    session.attach_runtime(Box::new(SchedulerRuntime::new(built, options, 0)));
+    Ok(AssembledSession {
+        session,
+        console,
+        console_log,
+    })
 }
 
+/// Digest of the document's expanded manifest for evidence metadata.
 pub fn manifest_digest(document: &ManifestDocument) -> Option<String> {
     let expanded = crate::expand_document(document).ok()?;
     rhetsim_control::expanded_manifest_digest(&expanded)

@@ -3,7 +3,7 @@
 use crate::cli::args::ParsedArgs;
 use crate::dev_monitor::DevMonitor;
 use crate::qmp_monitor::QmpMonitor;
-use rhetsim_control::{Audience, RunDir, RunOptions, SchedulerRuntime, Session, SessionState};
+use rhetsim_control::{Audience, RunDir, RunOptions, Session, SessionState};
 use rhetsim_core::checker::CheckerMode;
 use rhetsim_core::host::ExitKind;
 use rhetsim_core::sync::MutexExt;
@@ -13,10 +13,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use tracing::{error, info, warn};
 
-use super::console::{drain_console, find_console, mute_console_output};
+use super::console::drain_console;
 use super::input::{current_mode, spawn_stdin, stop_stdin, take_input, InputMode, InputState};
 use super::markers::MarkerScanner;
-use super::metadata::record_start_and_topology;
 use super::output::{dispatch_events, print_outcome, print_prompt, submit_line};
 use super::qmp::{handle_qmp_request, qmp_status_result, QmpPending, QmpPendingKind};
 use super::MONITOR_QUANTUM_NS;
@@ -88,21 +87,14 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
     let mut runtime_options = options.clone();
     runtime_options.timeline = Some(Arc::clone(&timeline));
     let built = preparation.build_platform(checker_mode, runtime_options.timeline.clone())?;
-    let shared_catalog = built.catalog.clone();
     let executed = !built.exec_units.is_empty() || !built.free_running.is_empty();
     let checker = built.checker.clone();
-    let console = find_console(&built.platform, crate::catalog().ok().as_ref());
-
+    let json = parsed.flag("--monitor-json");
     let session_id = format!("{}-{}", document.name(), std::process::id());
     let run_dir = match parsed.str("--run-dir") {
         Some(path) => RunDir::new(path),
         None => RunDir::for_session(&session_id),
     };
-    let (ip_session, preloaded_ips) = super::metadata::prepare_ip_session()?;
-    let mut session = Session::with_builtins_and_ip(ip_session);
-    session.attach_catalog(shared_catalog);
-    session.set_label(document.name());
-    session.attach_timeline(Arc::clone(&timeline));
     let metadata = rhetsim_control::EvidenceMetadata::platform(
         preparation.manifest_digest.clone(),
         preparation.overrides_digest.clone(),
@@ -117,43 +109,25 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
         crate::options_generated::BUILD_COMMIT,
         crate::options_generated::SIMULATOR_PIN,
     );
-    session.set_evidence_metadata(metadata.clone());
-    session.set_run_dir(run_dir.clone()).map_err(|error| {
-        format!(
-            "create run directory '{}': {error}",
-            run_dir.root().display()
-        )
-    })?;
-    info!(
-        target: "monitor",
-        "Run directory: {}",
-        run_dir.root().display()
-    );
-    record_start_and_topology(&mut session, document, &metadata, &built);
-    super::metadata::record_preloaded_ips(&mut session, &preloaded_ips);
-
-    let mut console_log = match std::fs::File::create(run_dir.logs_dir().join("console.log")) {
-        Ok(file) => Some(file),
-        Err(error) => {
-            warn!(target: "console", "failed to create console log: {error}");
-            None
-        }
-    };
-    if let Some(console) = &console {
-        // The monitor drains UART output itself so guest bytes can be logged
-        // and cannot interleave with command responses inside the UART write.
-        console.set_console(false);
-    }
-    if parsed.flag("--monitor-json") {
-        // JSON monitor mode keeps stdout pure JSON lines; raw guest console
-        // bytes stay in logs/console.log (and the UART output buffer).
-        mute_console_output(&built.platform);
-    }
+    let assembled = super::metadata::assemble_session(
+        document,
+        built,
+        &timeline,
+        &runtime_options,
+        run_dir,
+        metadata,
+        "Run directory",
+        json,
+        true,
+    )?;
+    let super::metadata::AssembledSession {
+        mut session,
+        console,
+        mut console_log,
+    } = assembled;
     if console.is_none() && stdio {
         info!(target: "monitor", "No console found; the monitor owns stdin.");
     }
-
-    let json = parsed.flag("--monitor-json");
     let shared = Arc::new(Mutex::new(InputState {
         // JSON monitor mode keeps stdout command-oriented; interactive text
         // monitor starts on the guest console and switches with Ctrl-A c.
@@ -173,9 +147,6 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
         stdin_thread = spawn_stdin(Arc::clone(&shared), console.clone(), stdio);
     }
 
-    session.set_console_available(console.is_some());
-    session.set_auto_finalize_evidence(false);
-    session.attach_runtime(Box::new(SchedulerRuntime::new(built, &runtime_options, 0)));
     if let Err(error) = session.run() {
         stop_stdin(&shared, stdin_thread.take());
         if let Some(dev) = &dev {

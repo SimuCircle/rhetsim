@@ -669,8 +669,8 @@ fn finalize_batch_evidence(
         if let Some((initial, current, history)) = built.slot_evidence() {
             session.set_slot_evidence(initial, current, history);
         }
-        monitor::record_start_and_topology(&mut session, document, &metadata, built);
-        monitor::record_preloaded_ips(&mut session, &preloaded_ips);
+        session.record_start_and_topology(document, &metadata, built);
+        session.record_preloaded_ips(&preloaded_ips);
         session.record_event_correlated("session.mode", "run", "mode=batch");
     }
     session.run().map_err(cli::CliError::runtime)?;

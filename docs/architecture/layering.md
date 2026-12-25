@@ -206,7 +206,20 @@ simulator/
   （`boot_plan`/`BootPlan`/`plan_boot_assets`/`domain_dram`）、boot 资产
   加载与 DTB 准备（`BootContext`/`BootProtocol`，辅助镜像经
   `BootProtocol::load_aux_image`）；平台 DTB CPU 节点计数 helper 在
-  `boot_dtb`。
+  `boot_dtb`。`realizer/pipeline.rs` 以 `PreparedDocument`/`RealizePipeline`
+  统一作者/expanded/root/child/reserved 入口的展开、校验与装配；
+  `boundary_ext/{external,fabric,irq_domain,pcie_function,security,translation}.rs`
+  按 boundary kind 拆分（external 再分 `boundary/events/memory`），原公开
+  导出保持兼容。
+- `rhetsim-kit::Boundary` 主 trait 保留兼容默认方法；可选能力通过
+  `power_ops`/`probe_ops`/`qos_ops`/`security_ops`/`function_reset_ops`
+  返回 capability sub-trait（`BoundaryPowerOps`/`BoundaryProbeOps`/
+  `BoundaryQosOps`/`BoundarySecurityOps`/`BoundaryFunctionResetOps`），
+  调用方按能力是否存在决定路径；`rhetsim-core::pci` 定义类型化
+  `PciFunction`/`PciSlotHost`（`PciHost` 实现），
+  `SlotEndpoint`/`SlotRealizeEnv.host` 使用 `&mut dyn PciSlotHost`，
+  不含 `dyn Any`/`downcast_mut`。`ARCH-005` 同时禁止
+  `downcast_mut` 与借用型 `dyn Any`。
 
 ### 4.2 runtime
 
@@ -252,7 +265,20 @@ simulator/
   `manifest_overrides` 负责把类型化 `BootOverrides` 应用于已加载 manifest，
   设备类通过 catalog 的 `ComponentBehavior.attach` 元数据解析，不再匹配
   具体 kind；x86 默认伴随设备由 `ComponentBehavior.companions` 在
-  `expand_with_catalog` 中通用展开。
+  `expand_with_catalog` 中通用展开。`manifest_overrides` 的 PCI 窗口/INTx
+  默认值取自 `rhetsim-pci` 常量，缺 IRQ provider 时显式报错而非静默跳过；
+  x86 quick manifest/provider typed config 与 boot payload/profile 归一数据
+  下沉到 `rhetsim-manifest::data::x86_quick` 和声明式
+  `quick_presets.toml`（CLI flag 保持兼容入口）。
+- `Session` 按 runtime/events/lifecycle/timeline/evidence/commands 子模块
+  拆分；批处理 `execute/run.rs` 与 incremental `SchedulerRuntime` 共用
+  `execute/scheduler.rs::SchedulerCore`（scope 生命周期、quantum 预算、
+  boundary sync 与 hooks）；monitor/replay 共用 Session/IP/run-dir/console/
+  metadata 装配 helper。编排/CLI/hotplug 公共边界使用
+  `rhetsim_core::error::OrchestrationError`（`Session`/`SessionRuntime`/
+  `PlatformHooks`/`build_platform`/`HotplugContainer`/`ReadyGate`/hotplug
+  hooks/CLI boot hooks/quick）；插件 C ABI、external wire contract 与组件
+  validator/conformance 的 `Result<_, String>` 外部契约保留并记录 defer。
 - 控制面端点走通用契约：console 通过 `ComponentRole::Console` +
   `ConsoleIoCapability`/`ConsoleWriterCapability` 按 catalog role 与声明顺序发现；
   guest shutdown/reset 通过 `ShutdownSink`/`ExitRequest` 轮询（SiFiveTest、
@@ -386,9 +412,10 @@ entry/
   platform、boot 镜像加载、manifest override、boot asset plan 与 `BootPlan`
   组装已迁至 control/realizer/foundation。行数 ratchet 预算由
   `scripts/check-arch-contracts.py` 的 `SIZE-001` 约束：
-  `entry/rhetsim-cli/src` 与 `src/boot/` 的生产行数不得超过当前基线；
-  新增生命周期/驱动/策略逻辑应落到 `rhetsim-control` 或
-  `rhetsim-realizer`。
+  `entry/rhetsim-cli/src` 与 `src/boot/` 的生产行数不得超过当前基线
+  （B10b 收口后预算由 13126/3773 下调到 13059/3766，`builtin_presets`
+  由 866 下调到 567）；新增生命周期/驱动/策略逻辑应落到
+  `rhetsim-control` 或 `rhetsim-realizer`。
 - `rhetsim-builtin`：内置组件聚合/link anchor，提供 `builtin_catalog()`；
   依赖具体组件 + `rhetsim-kit`；由 entry 链接，control/simulator
   不依赖具体组件。

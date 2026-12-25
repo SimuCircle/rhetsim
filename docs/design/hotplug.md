@@ -210,7 +210,9 @@ template 里选，不能凭空创建未声明的设备。plug/unplug 只切换 p
 domain template 通过 `pcie_function = "<unit id>"` 指定一个
 `SlotEndpoint` unit（`SlotEndpoint::prepare_slot` 在 realize 前收到固定
 `SlotBinding`）；slot 用它作为 endpoint，把 config/BAR/MSI-X/DMA 接到
-slot 的固定资源上。domain 的 CPU/内存/内部总线不暴露给 guest。
+slot 的固定资源上，container host 参数为类型化 `PciSlotHost`（由
+`PciHost` 实现，无 `dyn Any`/`downcast_mut`）。domain 的 CPU/内存/内部总线
+不暴露给 guest。
 
 ### 5.4 BAR（B1）
 
@@ -313,6 +315,12 @@ quiesce guest 可见的 PCIe function
   声明 `SlotEndpoint` capability（`UnitCaps::SLOT_ENDPOINT`）；session/
   batch 单步进与 `slots.history` evidence 收口；`HotplugEndpoint` fixture
   实现真实 `SlotEndpoint`。
+- **B10b 类型化与错误边界（2026-12-25）**：`rhetsim-core::pci` 提供
+  `PciFunction`/`PciSlotHost`，`PciHost` 实现；`SlotEndpoint`/`SlotRealizeEnv.host`
+  改为 `&mut dyn PciSlotHost`，`VirtioPciUnit` 与 hotplug fixture 删除
+  `downcast_mut::<PciHost>`；`HotplugContainer`/hooks/steps、`HotplugController::new`/
+  `initialize` 与 `ReadyGate::poll` 返回 `OrchestrationError`；slot completion
+  的 `detail` 仍是 evidence/wire 字符串，边界处 `.to_string()` 保留失败文本。
 
 后续/开放项：
 

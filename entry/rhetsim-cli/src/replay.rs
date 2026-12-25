@@ -13,7 +13,7 @@ use crate::{monitor, source_kind};
 use rhetsim_control::replay::{
     compare, ReplayCommand, ReplayComparison, ReplayDiff, ReplayEvidence,
 };
-use rhetsim_control::{RunDir, RunOptions, SchedulerRuntime, Session, SessionState};
+use rhetsim_control::{RunDir, RunOptions, Session, SessionState};
 use rhetsim_core::checker::CheckerMode;
 use rhetsim_core::host::ExitKind;
 use rhetsim_core::time::Timeline;
@@ -23,7 +23,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use tracing::info;
 
 static NEXT_REPLAY_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -511,24 +510,6 @@ pub fn run(
     let _cleanup = TempRunDir(replay_dir.clone());
     let run_dir = RunDir::new(&replay_dir);
 
-    let shared_catalog = built.catalog.clone();
-    let (ip_session, preloaded_ips) = match monitor::prepare_ip_session() {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            let message = format!("replay: prepare IP session: {error}");
-            return ReplayRun::failed(
-                json!({"status": "error", "matched": false, "reason": message}),
-                false,
-                Some(checker_mode),
-                CliError::runtime(message),
-                None,
-            );
-        }
-    };
-    let mut session = Session::with_builtins_and_ip(ip_session);
-    session.attach_catalog(shared_catalog);
-    session.set_label(document.name());
-    session.attach_timeline(Arc::clone(&timeline));
     let mut metadata = rhetsim_control::EvidenceMetadata::platform(
         preparation.manifest_digest.clone(),
         preparation.overrides_digest.clone(),
@@ -547,33 +528,34 @@ pub fn run(
     // replaying a manifest-scoped bundle through the shared `run` command still
     // reproduces the same canonical evidence and timeline.
     metadata.source = expected.source.clone().or(metadata.source);
-    session.set_evidence_metadata(metadata.clone());
-    if let Err(error) = session.set_run_dir(run_dir.clone()) {
-        let message = format!(
-            "replay: create run directory '{}': {error}",
-            run_dir.root().display()
-        );
-        return ReplayRun::failed(
-            json!({"status": "error", "matched": false, "reason": message}),
-            false,
-            Some(checker_mode),
-            CliError::runtime(message),
-            None,
-        );
-    }
-    info!(target: "monitor", "Replay run directory: {}", run_dir.root().display());
-    monitor::record_start_and_topology(&mut session, document, &metadata, &built);
-    monitor::record_preloaded_ips(&mut session, &preloaded_ips);
-
-    let catalog = crate::catalog().ok();
-    let console = monitor::find_console(&built.platform, catalog.as_ref());
-    let mut console_log = std::fs::File::create(run_dir.logs_dir().join("console.log")).ok();
-    if let Some(console) = &console {
-        console.set_console(false);
-    }
-    session.set_console_available(console.is_some());
-    session.set_auto_finalize_evidence(false);
-    session.attach_runtime(Box::new(SchedulerRuntime::new(built, &options, 0)));
+    let assembled = match monitor::assemble_session(
+        document,
+        built,
+        &timeline,
+        &options,
+        run_dir.clone(),
+        metadata,
+        "Replay run directory",
+        false,
+        false,
+    ) {
+        Ok(assembled) => assembled,
+        Err(error) => {
+            let message = format!("replay: {error}");
+            return ReplayRun::failed(
+                json!({"status": "error", "matched": false, "reason": message}),
+                false,
+                Some(checker_mode),
+                CliError::runtime(message),
+                None,
+            );
+        }
+    };
+    let monitor::AssembledSession {
+        mut session,
+        console,
+        mut console_log,
+    } = assembled;
     if let Err(error) = session.run() {
         let message = format!("replay: simulation failed to start: {error}");
         return ReplayRun::failed(

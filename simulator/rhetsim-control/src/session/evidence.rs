@@ -4,6 +4,91 @@ use super::*;
 use rhetsim_core::sync::MutexExt;
 
 impl Session {
+    /// Record canonical startup events for preloaded IP packages.
+    pub fn record_preloaded_ips(&mut self, records: &[rhetsim_ip::IpEvidence]) {
+        for record in records {
+            let detail = format!("{} origin=startup", record.event_detail());
+            self.record_event_correlated("ip.loaded", "ip", detail.clone());
+            self.emit_event("ip.loaded", Audience::Dev, Some(detail));
+        }
+    }
+
+    /// Record the deterministic run-start and topology timeline events.
+    pub fn record_start_and_topology(
+        &mut self,
+        document: &rhetsim_manifest::ManifestDocument,
+        metadata: &EvidenceMetadata,
+        built: &crate::execute::BuiltPlatform,
+    ) {
+        self.record_event_correlated(
+            "session.start",
+            "run",
+            format!(
+                "manifest={} source={} backend={} seed={} checker_mode={} replayable={}",
+                document.name(),
+                metadata.source.as_deref().unwrap_or("-"),
+                metadata.backend.as_deref().unwrap_or("-"),
+                metadata.seed,
+                metadata.checker_mode.as_deref().unwrap_or("-"),
+                metadata.replayable
+            ),
+        );
+        self.record_event_correlated(
+            "topology.platform",
+            "topology",
+            format!(
+                "name={} domains={} units={} executable_units={} scopes={} boundaries={}",
+                built.platform.name,
+                built.platform.domains.len(),
+                built.platform.all_units().len(),
+                built.exec_units.len(),
+                built.scopes.len(),
+                built.platform.boundaries().len()
+            ),
+        );
+        for domain in &built.platform.domains {
+            self.record_event_correlated(
+                "topology.domain",
+                "topology",
+                format!(
+                    "path={} units={}",
+                    domain.path.as_str(),
+                    domain.units.inner().all_units().len()
+                ),
+            );
+        }
+        for scope in &built.scopes {
+            self.record_event_correlated(
+                "topology.scope",
+                "topology",
+                format!(
+                    "id={} mode={} units={} exec_units={}",
+                    scope.id,
+                    scope.mode.name(),
+                    scope.units.len(),
+                    scope.exec_units
+                ),
+            );
+        }
+        if let Some(hotplug) = &built.hotplug {
+            for slot in hotplug.snapshot().slots {
+                self.record_event_correlated(
+                    "topology.slot",
+                    "topology",
+                    format!(
+                        "id={} template={} presence={} power={} attention={} state={}",
+                        slot.id,
+                        slot.template,
+                        slot.presence.name(),
+                        slot.power.name(),
+                        slot.attention.name(),
+                        slot.state.name()
+                    ),
+                );
+            }
+        }
+    }
+
     fn record_observability_timeline(&mut self) {
         if !self.timeline_checker_recorded {
             if let Some(checker) = self.checker.clone() {

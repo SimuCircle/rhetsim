@@ -557,9 +557,11 @@ SIZE_RATCHET_BASELINES = {
     "builtin_profile": 4,
 }
 SIZE_RATCHET_BUDGETS = {
-    "entry_cli_source": 13126,
-    "entry_cli_boot": 3773,
-    "control_presets": 866,
+    # B10b closeout (2026-12-25): lowered to measured production lines after
+    # monitor/replay assembly dedup and moving event recording to control.
+    "entry_cli_source": 13059,
+    "entry_cli_boot": 3766,
+    "control_presets": 567,
     "builtin_profile": 4,
 }
 ENTRY_CLI_SOURCE_LINE_BUDGET = SIZE_RATCHET_BUDGETS["entry_cli_source"]

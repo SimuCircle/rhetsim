@@ -138,14 +138,14 @@ Manifest（+ RunOptions）
 | `entry/rhetsim-cli/src/composition/` | catalog/registry 锚点与插件/IP 加载 |
 | `simulator/rhetsim-control/src/request.rs` | `Request` / `ManifestSource` / `Overrides` |
 | `simulator/rhetsim-control/src/machine_provider.rs` | `MachineProvider` / `MachineRegistry` |
-| `simulator/rhetsim-control/src/builtin_presets.rs` | 内置 quick machine providers |
+| `simulator/rhetsim-control/src/builtin_presets.rs` | 内置 quick machine providers；x86 quick typed config/拓扑与 boot payload/profile 归一数据在 `rhetsim-manifest::data::{x86_quick,quick_presets}`（含声明式 `quick_presets.toml`） |
 | `simulator/rhetsim-control/src/scenario.rs` | scenario 解析与默认值 |
-| `simulator/rhetsim-control/src/execute.rs` | Realizer→Scheduler 执行与 Session runtime |
+| `simulator/rhetsim-control/src/execute.rs` | Realizer→Scheduler 执行与 Session runtime；`execute/scheduler.rs::SchedulerCore` 被批处理与 `SchedulerRuntime` 共用 |
 | `simulator/rhetsim-control/src/free_running.rs` | 通用 FreeRunning scope 组装、`free_running_platform` 与共享设备域的 `FreeRunningPlatformGroup`（独立 scope slice/console、共享 timer/IRQ 与 wake 广播）；按 `ComponentRole::Console`/`ShutdownSink` 与声明顺序发现 console 和 exit sinks |
 | `simulator/rhetsim-control/src/manifest_overrides.rs` | 类型化 `BootOverrides` 的 manifest 归一化/unit-bus 注入；通过 catalog 的 `AttachRole` 元数据选择设备类，不判断 kind |
 | `simulator/rhetsim-ip` | 本地 IP 包、conformance 门禁与 session 加载 |
 | `simulator/rhetsim-manifest` | manifest 文档、expander、validator、loader/view（仅声明数据） |
-| `simulator/rhetsim-realizer` | Realizer/Platform（暴露 `SharedServices`）、boot asset plan/`BootPlan`、boot 资产与 DTB 准备（`BootContext` + 组件 `SystemDescriber` + `DtbOverlay`，辅助镜像经 `load_aux_image`）、scope/power 运行时 |
+| `simulator/rhetsim-realizer` | Realizer/Platform（暴露 `SharedServices`，`pipeline.rs` 统一入口）、`boundary_ext/` 按 kind 拆分、boot asset plan/`BootPlan`、boot 资产与 DTB 准备（`BootContext` + 组件 `SystemDescriber` + `DtbOverlay`，辅助镜像经 `load_aux_image`）、scope/power 运行时 |
 | `simulator/rhetsim-runtime` | scheduler、boot sequencer、MTTCG 引擎（trait 在 foundation）；`SimClock` 包装共享 `rhetsim_kit::Clock`，由 scheduler 驱动并注入组件构建上下文；已移除空壳 `UnitThread`/`VmExitDispatcher` |
 | `components/cpu/rhetsim-cpu-*` | per-arch CPU 组件与执行适配；trait 在 foundation |
 | `foundation/rhetsim-plugin*` | 动态插件 ABI、loader 与 Plugin API |

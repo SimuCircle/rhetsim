@@ -140,6 +140,7 @@ fn fabric_port_qos_plans_latency_bandwidth_and_priority() {
     )
     .with_qos(profile);
     assert!(boundary.capabilities().contains(BoundaryCapabilities::QOS));
+    assert!(boundary.qos_ops().is_some());
     assert_eq!(boundary.qos_profile(), Some(profile));
     assert!(boundary.qos_model().is_some());
     // The runtime timed adapter is exposed through the Boundary trait so
@@ -169,6 +170,7 @@ fn fabric_port_qos_plans_latency_bandwidth_and_priority() {
 
     let plain = FabricPortBoundary::new(BoundaryId::new("noc1"), sides(), Vec::new());
     assert!(!plain.capabilities().contains(BoundaryCapabilities::QOS));
+    assert!(plain.qos_ops().is_none());
     assert!(plain.qos_profile().is_none());
     assert!(plain.qos_plan(&[]).is_err());
 }

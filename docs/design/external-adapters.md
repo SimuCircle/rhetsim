@@ -490,7 +490,7 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
 | `foundation/rhetsim-kit` | `Boundary`/`BoundaryKind`/`BoundaryCapabilities`/`BoundaryState` 与 domain/power 契约、`ExternalDomain` 边界能力的声明面；不定义 RHEX 线协议类型 |
 | `simulator/rhetsim-external` | **已落地 crate**：RHEX 帧编解码、strict JSON schema（`message.rs`）、`ExternalClient` 握手/状态机、Unix/stdio/inproc `Transport`、子进程监督与超时、`TestDoubleTransport` 与 `run_conformance`；依赖 foundation（`rhetsim-core`）+ serde/serde_json/libc；测试已迁至根 `tests/unit/rhetsim-external/` |
 | `simulator/rhetsim-manifest` | `ExternalDomainDesc` / `ExternalWindowDesc` / `ExternalIrqDesc` 与 expanded schema、adapter/endpoint/timeout/window validation |
-| `simulator/rhetsim-realizer` | `ExternalDomainBoundary` / `ExternalBoundaryShared`（当前位于 `boundary_ext.rs`，按 kind 拆分归 B10b）：握手/生命周期、窗口 `MemTarget` 视图、事件应用与 `event_results`、IRQ sink 绑定、故障状态、metrics/timeline/checker 接入 |
+| `simulator/rhetsim-realizer` | `ExternalDomainBoundary` / `ExternalBoundaryShared`（已按 kind 拆分到 `boundary_ext/external/{boundary,events,memory}.rs`）：握手/生命周期、窗口 `MemTarget` 视图、事件应用与 `event_results`、IRQ sink 绑定、故障状态、metrics/timeline/checker 接入 |
 | `simulator/rhetsim-runtime` / control | 同步点（quantum/step 边界与空闲推进前）调用 armed 外部 boundary；`next_event_ns` 参与空闲推进上界；`rhetsim-control/src/boundary_report.rs` 做 CLI 发现面报告 |
 | `entry/rhetsim-cli` | `validate`/`inspect --list-boundaries`/`--json`/monitor 展示 adapter、endpoint scheme、command、windows、irqs、协议版本与运行时握手状态 |
 | `tests/` | 根 `rhetsim-tests` 包内的帧/schema 负向单测、mock 外部进程（unix + stdio）协议测试、`test_double` 数据面集成、确定性 digest、多实例、故障/超时/shutdown 清理；`tests/fixtures/external/mock_adapter.py`；门禁脚本与 `./run.sh test external-adapters` |

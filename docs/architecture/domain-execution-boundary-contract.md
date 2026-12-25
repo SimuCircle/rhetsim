@@ -252,11 +252,22 @@ v1 的最小可验证实施范围见
 至少包含：`Denied`、`InvalidState`、`Busy`、`TargetOff`、`NoWakeSource`、`ProtocolError`、`InFlight`。
 错误 MUST 可观测（timeline/日志），MUST NOT 静默改变状态。
 
+运行时补充（2026-12-25 B10b，不改变 v1 契约）：boundary 内部仍使用
+`RhetError`；编排/CLI/hotplug 公共边界使用 `OrchestrationError`（见
+`rhetsim-core::error`），插件 C ABI、external wire contract 与组件
+validator/conformance 的字符串契约保留为 staged defer。`Boundary` 主 trait
+保留兼容默认方法，可选能力经
+`power_ops`/`probe_ops`/`qos_ops`/`security_ops`/`function_reset_ops`
+查询对应 capability sub-trait，未声明能力返回 `None` 并保持旧默认错误语义。
+Channel 的 foundation MMIO 寄存器表与 test-double 探针（`kit::boundary`）
+按设计取舍保留（ARCH-M9），供 Channel views 与 boot ready gate 共用。
+
 ### 5.8 Kind
 
 v1 允许的 kind（可增量扩展）：
 
-- `PcieFunction`：config/BAR/MSI-X/DMA/FLR。
+- `PcieFunction`：config/BAR/MSI-X/DMA/FLR；hotplug slot 的 PCI host 资源
+  通过 foundation `PciSlotHost` 类型化契约访问（无 `dyn Any`/`downcast_mut`）。
 - `Channel`：MMIO/共享状态 + 双端 IRQ + 可选共享窗口。
 - `FabricPort`：多端口 Fabric 的单个端口；Fabric 本身是 Domain，每个端口一个 Boundary。
 - `TranslationDomain`（IOMMU/stream 翻译）、`IrqDomain`（IRQ/MSI remap）与

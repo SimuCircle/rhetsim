@@ -46,6 +46,13 @@ v1 目标是单实例、单进程、QEMU 式的本地工具：一条命令启动
 - v1 一个进程一个 Session。
 - frontends 只持有命令提交/事件订阅句柄，不直接碰 platform/runtime。
 - 命令在 step 边界由 Session 应用。
+- 实现结构（2026-12-25 B10b）：`session/` 拆分为 runtime/events/lifecycle/
+  timeline/evidence/commands 子模块，公共 `Session` API 不变；批处理与
+  `SchedulerRuntime` 共用 `execute/scheduler.rs::SchedulerCore`；monitor/replay
+  共用 Session/IP/run-dir/console/metadata 装配 helper；`Session`/
+  `SessionRuntime`/`PlatformHooks` 等编排边界返回
+  `rhetsim_core::error::OrchestrationError`（插件 ABI、external wire 与组件
+  validator/conformance 的字符串契约 staged defer）。
 
 ## 3. 命令进入与应用（CP-L1）
 

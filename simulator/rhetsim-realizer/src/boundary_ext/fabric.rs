@@ -127,7 +127,9 @@ impl Boundary for FabricPortBoundary {
     }
 
     fn qos_ops(&self) -> Option<&dyn BoundaryQosOps> {
-        Some(self)
+        self.capabilities
+            .contains(BoundaryCapabilities::QOS)
+            .then_some(self as &dyn BoundaryQosOps)
     }
 }
 

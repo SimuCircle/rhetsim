@@ -522,3 +522,14 @@ fn declarative_channel_models_sync_and_power_only() {
     boundary.reset().expect("reset");
     assert_eq!(boundary.state(), BoundaryState::Created);
 }
+
+#[test]
+fn channel_capability_accessors_match_declared_ops() {
+    let (mut boundary, _views, _sink_a, _sink_b) = realized();
+    assert!(boundary.power_ops().is_some());
+    assert!(boundary.probe_ops().is_some());
+    assert!(boundary.qos_ops().is_none());
+    assert!(boundary.security_ops().is_none());
+    assert!(boundary.function_reset_ops().is_none());
+    assert!(boundary.take_power_requests().expect("drain").is_empty());
+}
