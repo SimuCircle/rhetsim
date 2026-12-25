@@ -63,6 +63,13 @@ if mode == "stall":
 elif mode == "stdio":
     serve(lambda n: sys.stdin.buffer.read(n),
           lambda data: (sys.stdout.buffer.write(data), sys.stdout.buffer.flush()))
+elif mode == "grandchild":
+    import subprocess
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    with open(sys.argv[2], "w") as pidfile:
+        pidfile.write(str(child.pid))
+    serve(lambda n: sys.stdin.buffer.read(n),
+          lambda data: (sys.stdout.buffer.write(data), sys.stdout.buffer.flush()))
 elif mode == "unix":
     path = sys.argv[2]
     try:
@@ -286,5 +293,88 @@ fn handshake_timeout_returns_timeout_and_reaps_child() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!process_alive(pid), "stalled child {pid} was not reaped");
+    let _ = std::fs::remove_file(pidfile);
+}
+
+#[test]
+fn large_write_to_non_consuming_peer_times_out_without_blocking() {
+    let connect = config(
+        "qemu",
+        Some("stdio"),
+        Some(vec![
+            "python3".into(),
+            "-c".into(),
+            "import time; time.sleep(30)".into(),
+        ]),
+        Duration::from_millis(200),
+    );
+    let mut transport = connect_transport(&connect).expect("spawn silent mock");
+    let frame = vec![0u8; 2 * 1024 * 1024];
+    let started = Instant::now();
+    let error = transport.exchange(&frame).expect_err("write must time out");
+    assert!(matches!(error, RhetError::Timeout(_)), "{error}");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "write timed out too slowly: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn unix_connect_fails_fast_when_child_exits() {
+    let socket = unique_path("early-exit");
+    let endpoint = format!("unix:{}", socket.display());
+    let connect = config(
+        "qemu",
+        Some(&endpoint),
+        Some(vec!["sh".into(), "-c".into(), "exit 7".into()]),
+        Duration::from_secs(5),
+    );
+    let started = Instant::now();
+    let error = match connect_transport(&connect) {
+        Ok(_) => panic!("child exited before listening but transport was returned"),
+        Err(error) => error,
+    };
+    assert!(matches!(error, RhetError::RealizeFailed(_)), "{error}");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "connect waited for timeout instead of observing child exit: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn shutdown_kills_child_process_group_and_reaps_grandchild() {
+    let pidfile = unique_path("grandchild-pid");
+    let connect = config(
+        "qemu",
+        Some("stdio"),
+        Some(mock_command("grandchild", Some(pidfile.to_str().unwrap()))),
+        Duration::from_secs(2),
+    );
+    let transport = connect_transport(&connect).expect("spawn grandchild mock");
+    let mut client = ExternalClient::new(transport);
+    client.handshake(&hello("qemu")).expect("handshake");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !pidfile.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let grandchild: u32 = std::fs::read_to_string(&pidfile)
+        .expect("grandchild pid file")
+        .trim()
+        .parse()
+        .expect("grandchild pid");
+    assert!(process_alive(grandchild));
+    drop(client);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while process_alive(grandchild) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !process_alive(grandchild),
+        "grandchild {grandchild} survived process-group cleanup"
+    );
     let _ = std::fs::remove_file(pidfile);
 }

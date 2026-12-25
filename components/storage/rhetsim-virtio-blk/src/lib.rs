@@ -20,6 +20,10 @@ pub use rhetsim_disk_image::{
 /// Guest-controllable per-descriptor cap (C4 hardening): reject before
 /// allocating anything the request above this.
 const MAX_DESC_LEN: usize = 16 << 20;
+/// Per-chain transfer budget (guest data descriptors).
+const MAX_CHAIN_BYTES: u64 = 16 << 20;
+/// Per-notify cumulative transfer budget across queued chains.
+const MAX_NOTIFY_BYTES: u64 = 64 << 20;
 
 pub const VIRTQ_DESC_F_WRITE: u16 = 2;
 pub const VIRTIO_BLK_F_FLUSH: u64 = 1 << 9;
@@ -29,6 +33,7 @@ pub const VIRTIO_BLK_S_UNSUPP: u8 = 2;
 
 pub struct VirtioBlk {
     disk: Box<dyn BlockDevice>,
+    notify_bytes_remaining: u64,
 }
 
 impl VirtioBlk {
@@ -36,6 +41,7 @@ impl VirtioBlk {
     pub fn new(disk: Vec<u8>) -> Self {
         Self {
             disk: Box::new(MemoryDisk::new(disk)),
+            notify_bytes_remaining: MAX_NOTIFY_BYTES,
         }
     }
 
@@ -46,11 +52,15 @@ impl VirtioBlk {
     pub fn from_path(path: &Path) -> RhetResult<Self> {
         Ok(Self {
             disk: open_disk(path)?,
+            notify_bytes_remaining: MAX_NOTIFY_BYTES,
         })
     }
 
     pub fn with_device(disk: Box<dyn BlockDevice>) -> Self {
-        Self { disk }
+        Self {
+            disk,
+            notify_bytes_remaining: MAX_NOTIFY_BYTES,
+        }
     }
 
     fn sectors(&self) -> u64 {
@@ -92,15 +102,57 @@ impl VirtioBackend for VirtioBlk {
         if chain.len() < 2 {
             return Ok(Some(0));
         }
-        let header = mem.read_guest(chain[0].addr, 16)?;
-        let request = u32::from_le_bytes(header[0..4].try_into().unwrap());
-        let sector = u64::from_le_bytes(header[8..16].try_into().unwrap());
+        let header_desc = &chain[0];
+        if header_desc.flags & VIRTQ_DESC_F_WRITE != 0 || header_desc.len < 16 {
+            return Err(RhetError::InvalidConfig(
+                "virtio-blk request header must be device-readable and at least 16 bytes".into(),
+            ));
+        }
         let Some(status_index) = chain
             .iter()
-            .rposition(|desc| desc.flags & VIRTQ_DESC_F_WRITE != 0)
+            .enumerate()
+            .skip(1)
+            .rev()
+            .find_map(|(index, desc)| (desc.flags & VIRTQ_DESC_F_WRITE != 0).then_some(index))
         else {
-            return Ok(Some(0));
+            return Err(RhetError::InvalidConfig(
+                "virtio-blk request has no device-writable status descriptor after the header"
+                    .into(),
+            ));
         };
+        if status_index + 1 != chain.len() {
+            return Err(RhetError::InvalidConfig(
+                "virtio-blk status descriptor must be the final chain entry".into(),
+            ));
+        }
+        if chain[status_index].len == 0 {
+            return Err(RhetError::InvalidConfig(
+                "virtio-blk status descriptor must be at least 1 byte".into(),
+            ));
+        }
+        let header = mem.read_guest(header_desc.addr, 16)?;
+        let request = u32::from_le_bytes(header[0..4].try_into().unwrap());
+        let sector = u64::from_le_bytes(header[8..16].try_into().unwrap());
+        let total_bytes = chain
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 0 && *index != status_index)
+            .try_fold(0u64, |total, (_, desc)| {
+                total.checked_add(u64::from(desc.len))
+            })
+            .ok_or_else(|| {
+                RhetError::InvalidConfig("virtio-blk chain byte count overflows".into())
+            })?;
+        if total_bytes > MAX_CHAIN_BYTES || total_bytes > self.notify_bytes_remaining {
+            if request == 0 {
+                mem.write_guest(chain[status_index].addr, &[VIRTIO_BLK_S_IOERR])?;
+                return Ok(Some(1));
+            }
+            return Err(RhetError::InvalidConfig(format!(
+                "virtio-blk transfer of {total_bytes} bytes exceeds chain/notify budget"
+            )));
+        }
+        self.notify_bytes_remaining -= total_bytes;
         let mut status = VIRTIO_BLK_S_OK;
         let mut written = 1u32;
         let offset = sector.saturating_mul(SECTOR_SIZE as u64);
@@ -158,7 +210,12 @@ impl VirtioBackend for VirtioBlk {
         Ok(Some(if request == 0 { written } else { 1 }))
     }
 
+    fn begin_notify(&mut self) {
+        self.notify_bytes_remaining = MAX_NOTIFY_BYTES;
+    }
+
     fn reset(&mut self) {
+        self.notify_bytes_remaining = MAX_NOTIFY_BYTES;
         if let Err(error) = self.disk.flush() {
             eprintln!("virtio-blk: flush on reset failed: {error}");
         }

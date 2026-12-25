@@ -8,14 +8,101 @@ use crate::message::{
 };
 use rhetsim_core::error::{RhetError, RhetResult};
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::io::ErrorKind;
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{ErrorKind, Read};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+/// Maximum stderr bytes retained per spawned external adapter.
+const MAX_STDERR_LOG: usize = 8 << 10;
+
+#[derive(Default)]
+struct BoundedLog {
+    bytes: VecDeque<u8>,
+}
+
+impl BoundedLog {
+    fn push(&mut self, data: &[u8]) {
+        for &byte in data {
+            if self.bytes.len() >= MAX_STDERR_LOG {
+                self.bytes.pop_front();
+            }
+            self.bytes.push_back(byte);
+        }
+    }
+
+    fn text(&self) -> String {
+        let bytes: Vec<u8> = self.bytes.iter().copied().collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+type StderrLog = Arc<Mutex<BoundedLog>>;
+
+fn empty_stderr() -> StderrLog {
+    Arc::new(Mutex::new(BoundedLog::default()))
+}
+
+fn stderr_tail(log: &StderrLog) -> String {
+    match log.lock() {
+        Ok(log) => log.text(),
+        Err(poisoned) => poisoned.into_inner().text(),
+    }
+}
+
+fn capture_stderr(mut stderr: ChildStderr) -> (StderrLog, Option<JoinHandle<()>>) {
+    let log = empty_stderr();
+    let thread_log = Arc::clone(&log);
+    let handle = std::thread::spawn(move || {
+        let mut buffer = [0u8; 1024];
+        loop {
+            match stderr.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    if let Ok(mut log) = thread_log.lock() {
+                        log.push(&buffer[..read]);
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    });
+    (log, Some(handle))
+}
+
+fn log_stderr_tail(log: &StderrLog) {
+    let tail = stderr_tail(log);
+    let tail = tail.trim();
+    if !tail.is_empty() {
+        eprintln!("external adapter stderr: {tail}");
+    }
+}
+
+fn abort_spawned(child: &mut Child, stderr_thread: Option<JoinHandle<()>>) {
+    terminate_child(child, Duration::ZERO);
+    if let Some(thread) = stderr_thread {
+        let _ = thread.join();
+    }
+}
+
+fn set_nonblocking(fd: RawFd) -> RhetResult<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(RhetError::Io(std::io::Error::last_os_error()));
+    }
+    let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    if rc < 0 {
+        return Err(RhetError::Io(std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
 
 /// One request/response frame transport.
 pub trait Transport: Send {
@@ -98,16 +185,24 @@ pub fn connect_transport(config: &ExternalConnectConfig) -> RhetResult<Box<dyn T
         ))),
         Endpoint::Unix(path) => {
             if let Some(command) = &config.command {
-                let mut child = spawn_process(command, false)?;
-                match connect_unix_retry(&path, config.timeout) {
-                    Ok(stream) => Ok(Box::new(UnixTransport::new(
-                        adapter,
-                        stream,
-                        Some(child),
-                        config.timeout,
-                    ))),
+                let (mut child, stderr, stderr_thread) = spawn_process(command, false)?;
+                match connect_unix_retry(&path, config.timeout, &mut child) {
+                    Ok(stream) => match stream.set_nonblocking(true) {
+                        Ok(()) => Ok(Box::new(UnixTransport::new(
+                            adapter,
+                            stream,
+                            Some(child),
+                            config.timeout,
+                            stderr,
+                            stderr_thread,
+                        ))),
+                        Err(error) => {
+                            abort_spawned(&mut child, stderr_thread);
+                            Err(RhetError::Io(error))
+                        }
+                    },
                     Err(error) => {
-                        terminate_child(&mut child, Duration::from_millis(0));
+                        abort_spawned(&mut child, stderr_thread);
                         Err(error)
                     }
                 }
@@ -118,11 +213,14 @@ pub fn connect_transport(config: &ExternalConnectConfig) -> RhetResult<Box<dyn T
                         path.display()
                     ))
                 })?;
+                stream.set_nonblocking(true).map_err(RhetError::Io)?;
                 Ok(Box::new(UnixTransport::new(
                     adapter,
                     stream,
                     None,
                     config.timeout,
+                    empty_stderr(),
+                    None,
                 )))
             }
         }
@@ -130,48 +228,97 @@ pub fn connect_transport(config: &ExternalConnectConfig) -> RhetResult<Box<dyn T
             let command = config.command.as_ref().ok_or_else(|| {
                 RhetError::InvalidConfig("stdio endpoint requires a command".into())
             })?;
-            let mut child = spawn_process(command, true)?;
-            let stdin = child.stdin.take().ok_or_else(|| {
-                RhetError::RealizeFailed("stdio adapter has no stdin pipe".into())
-            })?;
-            let stdout = child.stdout.take().ok_or_else(|| {
-                RhetError::RealizeFailed("stdio adapter has no stdout pipe".into())
-            })?;
+            let (mut child, stderr, stderr_thread) = spawn_process(command, true)?;
+            let stdin = match child.stdin.take() {
+                Some(stdin) => stdin,
+                None => {
+                    abort_spawned(&mut child, stderr_thread);
+                    return Err(RhetError::RealizeFailed(
+                        "stdio adapter has no stdin pipe".into(),
+                    ));
+                }
+            };
+            let stdout = match child.stdout.take() {
+                Some(stdout) => stdout,
+                None => {
+                    abort_spawned(&mut child, stderr_thread);
+                    return Err(RhetError::RealizeFailed(
+                        "stdio adapter has no stdout pipe".into(),
+                    ));
+                }
+            };
+            if let Err(error) =
+                set_nonblocking(stdin.as_raw_fd()).and_then(|_| set_nonblocking(stdout.as_raw_fd()))
+            {
+                abort_spawned(&mut child, stderr_thread);
+                return Err(error);
+            }
             Ok(Box::new(StdioTransport::new(
                 adapter,
                 stdin,
                 stdout,
                 child,
                 config.timeout,
+                stderr,
+                stderr_thread,
             )))
         }
     }
 }
 
-fn spawn_process(command: &[String], pipe_stdio: bool) -> RhetResult<Child> {
+fn spawn_process(
+    command: &[String],
+    pipe_stdio: bool,
+) -> RhetResult<(Child, StderrLog, Option<JoinHandle<()>>)> {
     let program = command
         .first()
         .map(|value| value.trim())
         .filter(|value| !value.is_empty())
         .ok_or_else(|| RhetError::InvalidConfig("external command argv is empty".into()))?;
     let mut cmd = Command::new(program);
-    cmd.args(&command[1..]).stderr(Stdio::inherit());
+    cmd.args(&command[1..]).stderr(Stdio::piped());
     if pipe_stdio {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
     } else {
         cmd.stdin(Stdio::null()).stdout(Stdio::null());
     }
-    cmd.spawn().map_err(|error| {
+    cmd.process_group(0);
+    // SAFETY: the pre-exec closure only calls async-signal-safe libc functions
+    // and returns an owned io::Error on failure.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().map_err(|error| {
         RhetError::RealizeFailed(format!("spawn external adapter '{program}': {error}"))
-    })
+    })?;
+    let (stderr, stderr_thread) = match child.stderr.take() {
+        Some(stderr) => capture_stderr(stderr),
+        None => (empty_stderr(), None),
+    };
+    Ok((child, stderr, stderr_thread))
 }
 
-fn connect_unix_retry(path: &PathBuf, timeout: Duration) -> RhetResult<UnixStream> {
+fn connect_unix_retry(
+    path: &PathBuf,
+    timeout: Duration,
+    child: &mut Child,
+) -> RhetResult<UnixStream> {
     let deadline = Instant::now() + timeout;
     loop {
         match UnixStream::connect(path) {
             Ok(stream) => return Ok(stream),
             Err(error) => {
+                if let Ok(Some(status)) = child.try_wait() {
+                    return Err(RhetError::RealizeFailed(format!(
+                        "external adapter exited before unix:{} was ready ({status}): {error}",
+                        path.display()
+                    )));
+                }
                 let now = Instant::now();
                 if now >= deadline {
                     return Err(RhetError::Timeout(format!(
@@ -187,10 +334,11 @@ fn connect_unix_retry(path: &PathBuf, timeout: Duration) -> RhetResult<UnixStrea
 }
 
 fn terminate_child(child: &mut Child, grace: Duration) {
+    let pid = child.id();
     let deadline = Instant::now() + grace;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => return,
+            Ok(Some(_)) => break,
             Ok(None) => {
                 if Instant::now() >= deadline {
                     break;
@@ -198,6 +346,15 @@ fn terminate_child(child: &mut Child, grace: Duration) {
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(_) => break,
+        }
+    }
+    if let Ok(group) = libc::pid_t::try_from(pid) {
+        if group > 0 {
+            // Every spawned adapter runs in its own process group; kill the
+            // whole group so grandchildren cannot outlive the transport.
+            unsafe {
+                libc::kill(-group, libc::SIGKILL);
+            }
         }
     }
     let _ = child.kill();
@@ -210,6 +367,8 @@ pub struct UnixTransport {
     stream: Option<UnixStream>,
     child: Option<Child>,
     timeout: Duration,
+    stderr: StderrLog,
+    stderr_thread: Option<JoinHandle<()>>,
 }
 
 impl UnixTransport {
@@ -218,12 +377,16 @@ impl UnixTransport {
         stream: UnixStream,
         child: Option<Child>,
         timeout: Duration,
+        stderr: StderrLog,
+        stderr_thread: Option<JoinHandle<()>>,
     ) -> Self {
         Self {
             name: name.into(),
             stream: Some(stream),
             child,
             timeout,
+            stderr,
+            stderr_thread,
         }
     }
 }
@@ -240,14 +403,22 @@ impl Transport for UnixTransport {
             .map(AsRawFd::as_raw_fd)
             .ok_or_else(|| RhetError::InvalidState("external unix transport is closed".into()))?;
         let deadline = Instant::now() + self.timeout;
-        write_all_fd(fd, request_frame, deadline)?;
-        read_frame_bytes_fd(fd, deadline)
+        let result = write_all_fd(fd, request_frame, deadline)
+            .and_then(|_| read_frame_bytes_fd(fd, deadline));
+        if result.is_err() {
+            log_stderr_tail(&self.stderr);
+            self.shutdown();
+        }
+        result
     }
 
     fn shutdown(&mut self) {
         self.stream.take();
         if let Some(mut child) = self.child.take() {
             terminate_child(&mut child, self.timeout.min(Duration::from_secs(2)));
+        }
+        if let Some(thread) = self.stderr_thread.take() {
+            let _ = thread.join();
         }
     }
 }
@@ -265,6 +436,8 @@ pub struct StdioTransport {
     stdout: Option<ChildStdout>,
     child: Option<Child>,
     timeout: Duration,
+    stderr: StderrLog,
+    stderr_thread: Option<JoinHandle<()>>,
 }
 
 impl StdioTransport {
@@ -274,6 +447,8 @@ impl StdioTransport {
         stdout: ChildStdout,
         child: Child,
         timeout: Duration,
+        stderr: StderrLog,
+        stderr_thread: Option<JoinHandle<()>>,
     ) -> Self {
         Self {
             name: name.into(),
@@ -281,6 +456,8 @@ impl StdioTransport {
             stdout: Some(stdout),
             child: Some(child),
             timeout,
+            stderr,
+            stderr_thread,
         }
     }
 }
@@ -301,8 +478,13 @@ impl Transport for StdioTransport {
             .map(AsRawFd::as_raw_fd)
             .ok_or_else(|| RhetError::InvalidState("external stdio transport is closed".into()))?;
         let deadline = Instant::now() + self.timeout;
-        write_all_fd(in_fd, request_frame, deadline)?;
-        read_frame_bytes_fd(out_fd, deadline)
+        let result = write_all_fd(in_fd, request_frame, deadline)
+            .and_then(|_| read_frame_bytes_fd(out_fd, deadline));
+        if result.is_err() {
+            log_stderr_tail(&self.stderr);
+            self.shutdown();
+        }
+        result
     }
 
     fn shutdown(&mut self) {
@@ -310,6 +492,9 @@ impl Transport for StdioTransport {
         self.stdout.take();
         if let Some(mut child) = self.child.take() {
             terminate_child(&mut child, self.timeout.min(Duration::from_secs(2)));
+        }
+        if let Some(thread) = self.stderr_thread.take() {
+            let _ = thread.join();
         }
     }
 }

@@ -225,6 +225,7 @@ pub fn process_available(
     let Some(addresses) = ring_addresses(&rings) else {
         return (last_avail, false);
     };
+    backend.begin_notify();
     let avail_idx = match read_u16(mem, addresses.avail_idx) {
         Ok(value) => value,
         Err(_) => return (last_avail, false),

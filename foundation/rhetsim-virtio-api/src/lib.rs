@@ -151,6 +151,11 @@ pub trait VirtioBackend: Send {
     fn rx_queue(&self) -> Option<u16> {
         None
     }
+    /// Begin one transport notification batch.
+    ///
+    /// Backends with per-notify resource budgets can reset them here; the
+    /// transport calls this once before draining the available ring.
+    fn begin_notify(&mut self) {}
     /// Process one available descriptor chain.
     ///
     /// `Some(len)` consumes the chain and reports the number of bytes written

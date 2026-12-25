@@ -87,6 +87,95 @@ fn oversized_descriptor_is_rejected_without_allocating() {
 }
 
 #[test]
+fn malformed_header_and_status_descriptors_are_rejected() {
+    let mem = TestMem::new(0x4000);
+    let mut blk = VirtioBlk::new(vec![0; 1024]);
+    let header = [0u8; 16];
+    mem.write_guest(0x1000, &header).unwrap();
+
+    // Writable or too-short header.
+    assert!(blk
+        .handle(
+            0,
+            &[descriptor(0x1000, 16, true), descriptor(0x2200, 1, true)],
+            &mem
+        )
+        .is_err());
+    assert!(blk
+        .handle(
+            0,
+            &[descriptor(0x1000, 8, false), descriptor(0x2200, 1, true)],
+            &mem
+        )
+        .is_err());
+    // No device-writable status after the header.
+    assert!(blk
+        .handle(
+            0,
+            &[descriptor(0x1000, 16, false), descriptor(0x2000, 4, false)],
+            &mem
+        )
+        .is_err());
+    // Status must be the final chain entry.
+    assert!(blk
+        .handle(
+            0,
+            &[
+                descriptor(0x1000, 16, false),
+                descriptor(0x2200, 1, true),
+                descriptor(0x2000, 4, false),
+            ],
+            &mem
+        )
+        .is_err());
+    // Zero-length status descriptor.
+    assert!(blk
+        .handle(
+            0,
+            &[descriptor(0x1000, 16, false), descriptor(0x2200, 0, true)],
+            &mem
+        )
+        .is_err());
+}
+
+#[test]
+fn chain_and_notify_transfer_budgets_are_enforced() {
+    let mem = TestMem::new(0x4000);
+    let mut blk = VirtioBlk::new(vec![0; 4096]);
+    let mut header = [0u8; 16];
+    header[0..4].copy_from_slice(&4u32.to_le_bytes()); // FLUSH
+    mem.write_guest(0x1000, &header).unwrap();
+    let chain = [
+        descriptor(0x1000, 16, false),
+        descriptor(0x2000, 16 << 20, false),
+        descriptor(0x2200, 1, true),
+    ];
+    blk.begin_notify();
+    for _ in 0..4 {
+        assert_eq!(blk.handle(0, &chain, &mem).unwrap(), Some(1));
+    }
+    let error = blk
+        .handle(0, &chain, &mem)
+        .expect_err("per-notify budget must reject the fifth chain");
+    assert!(matches!(error, RhetError::InvalidConfig(_)), "{error}");
+    blk.begin_notify();
+    assert_eq!(blk.handle(0, &chain, &mem).unwrap(), Some(1));
+
+    // Per-chain total over the budget fails closed (read path reports IOERR).
+    header[0..4].copy_from_slice(&0u32.to_le_bytes());
+    mem.write_guest(0x1000, &header).unwrap();
+    let chain = [
+        descriptor(0x1000, 16, false),
+        descriptor(0x2000, 8 << 20, true),
+        descriptor(0x2000, (8 << 20) + 1, true),
+        descriptor(0x2200, 1, true),
+    ];
+    blk.begin_notify();
+    assert_eq!(blk.handle(0, &chain, &mem).unwrap(), Some(1));
+    assert_eq!(mem.read_guest(0x2200, 1).unwrap(), vec![VIRTIO_BLK_S_IOERR]);
+}
+
+#[test]
 fn capacity_and_features() {
     let blk = VirtioBlk::new(vec![0; 4096]);
     assert_eq!(blk.device_type(), 2);

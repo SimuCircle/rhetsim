@@ -18,17 +18,31 @@ fn live_envs() -> &'static Mutex<BTreeMap<usize, Weak<HostEnv>>> {
     LIVE_ENVS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
+#[derive(Clone, Copy)]
+struct ErrorContext {
+    error: usize,
+    message: usize,
+    capacity: usize,
+}
+
+const EMPTY_ERROR_CONTEXT: ErrorContext = ErrorContext {
+    error: 0,
+    message: 0,
+    capacity: 0,
+};
+
 thread_local! {
     /// Error buffer owned by the host for the plugin callback currently on
-    /// this thread. Host callbacks write through `err` only when it matches
-    /// this pointer; plugin-supplied arbitrary pointers are never dereferenced.
-    static CURRENT_HOST_ERROR: Cell<usize> = const { Cell::new(0) };
+    /// this thread. Host callbacks write through `err` only when both the
+    /// `RhErrorV1` pointer and its message view match the values captured when
+    /// the host installed the buffer; plugin-supplied fields are never trusted.
+    static CURRENT_HOST_ERROR: Cell<ErrorContext> = const { Cell::new(EMPTY_ERROR_CONTEXT) };
 }
 
 /// Scopes the host-owned error buffer pointer for host callbacks invoked by
 /// the plugin callback currently on this thread.
 pub(super) struct ErrorContextGuard {
-    previous: usize,
+    previous: ErrorContext,
 }
 
 impl Drop for ErrorContextGuard {
@@ -38,7 +52,19 @@ impl Drop for ErrorContextGuard {
 }
 
 pub(super) fn enter_error_context(error: *mut RhErrorV1) -> ErrorContextGuard {
-    let previous = CURRENT_HOST_ERROR.with(|cell| cell.replace(error as usize));
+    let current = if error.is_null() {
+        EMPTY_ERROR_CONTEXT
+    } else {
+        // SAFETY: the host owns the local `RhErrorV1` installed for the
+        // current callback and keeps it alive for the guard's lifetime.
+        let error = unsafe { &*error };
+        ErrorContext {
+            error: error as *const RhErrorV1 as usize,
+            message: error.message as usize,
+            capacity: error.message_capacity,
+        }
+    };
+    let previous = CURRENT_HOST_ERROR.with(|cell| cell.replace(current));
     ErrorContextGuard { previous }
 }
 
@@ -168,20 +194,23 @@ fn lookup_env(userdata: *mut c_void) -> Option<Arc<HostEnv>> {
 
 fn set_error(error: *mut RhErrorV1, code: i32, message: &str) -> i32 {
     let current = CURRENT_HOST_ERROR.with(|cell| cell.get());
-    if !error.is_null() && error as usize == current {
+    if !error.is_null() && error as usize == current.error {
         // SAFETY: `current` names the host-owned error buffer installed by
         // `enter_error_context` for this callback; it is a valid `RhErrorV1`
-        // with a bounded host buffer.
+        // with a bounded host buffer. Message pointer/capacity must still match
+        // the host-owned values because the plugin may have rewritten them.
         unsafe {
             let error = &mut *error;
             error.code = code;
             error.message_length = 0;
-            if !error.message.is_null()
-                && error.message_capacity > 0
-                && error.message_capacity <= RH_MAX_ERROR_BYTES
+            if current.message != 0
+                && error.message as usize == current.message
+                && error.message_capacity == current.capacity
+                && current.capacity > 0
+                && current.capacity <= RH_MAX_ERROR_BYTES
             {
-                let copy = message.len().min(error.message_capacity);
-                std::ptr::copy_nonoverlapping(message.as_ptr(), error.message as *mut u8, copy);
+                let copy = message.len().min(current.capacity);
+                std::ptr::copy_nonoverlapping(message.as_ptr(), current.message as *mut u8, copy);
                 error.message_length = copy;
             }
         }

@@ -1603,6 +1603,7 @@ fn plugin_call_error_buffers_are_ignored_when_forged() {
 #include <stddef.h>
 
 static int dummy_unit;
+static char forged_host_buffer[64];
 
 static void forge_error(RhErrorV1 *err) {
     if (err != NULL) {
@@ -1641,6 +1642,31 @@ static int forge_reset(void *unit, RhErrorV1 *err) {
     return RH_ERR_INVALID_CONFIG;
 }
 
+static void *host_call_create(RhStr id, RhStr config, const RhHostUnitV1 *host, RhErrorV1 *err) {
+    (void)id;
+    (void)config;
+    char *original_message = err->message;
+    for (size_t i = 0; i < sizeof(forged_host_buffer); ++i) {
+        forged_host_buffer[i] = 'Z';
+    }
+    err->message = forged_host_buffer;
+    err->message_capacity = sizeof(forged_host_buffer);
+    err->message_length = 0;
+    unsigned char byte = 0;
+    (void)host->dma_read(host->userdata, UINT64_MAX - 3, &byte, 8, err);
+    int corrupted = forged_host_buffer[0] != 'Z';
+    err->message = original_message;
+    err->message_capacity = 4096;
+    err->message_length = 0;
+    (void)host->dma_read(host->userdata, UINT64_MAX - 3, &byte, 8, err);
+    if (err->message_length != 0) {
+        corrupted = 1;
+    }
+    err->code = 0;
+    err->message_length = 0;
+    return corrupted ? NULL : &dummy_unit;
+}
+
 static void destroy_unit(void *unit) { (void)unit; }
 
 static const RhUnitOpsV1 OPS_CREATE = {
@@ -1660,7 +1686,12 @@ static const RhUnitOpsV1 OPS_RESET = {
     .destroy = destroy_unit,
     .reset = forge_reset,
 };
-static const RhClassDescV1 CLASSES[3] = {
+static const RhUnitOpsV1 OPS_HOST_CALL = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = host_call_create,
+    .destroy = destroy_unit,
+};
+static const RhClassDescV1 CLASSES[4] = {
     {
         .struct_size = (uint32_t)sizeof(RhClassDescV1),
         .abi_major = RH_PLUGIN_ABI_MAJOR,
@@ -1703,6 +1734,20 @@ static const RhClassDescV1 CLASSES[3] = {
         .concurrency = RH_CONCURRENCY_HOST_LOCKED,
         .ops = &OPS_RESET,
     },
+    {
+        .struct_size = (uint32_t)sizeof(RhClassDescV1),
+        .abi_major = RH_PLUGIN_ABI_MAJOR,
+        .abi_minor = RH_PLUGIN_ABI_MINOR,
+        .kind = { "forged-host-call", sizeof("forged-host-call") - 1 },
+        .version = { "0.1.0", sizeof("0.1.0") - 1 },
+        .category = RH_CATEGORY_MISC,
+        .roles = RH_ROLE_MMIO_DEVICE,
+        .caps = 0,
+        .fidelities = RH_FIDELITY_FUNCTIONAL,
+        .singleton = 0,
+        .concurrency = RH_CONCURRENCY_HOST_LOCKED,
+        .ops = &OPS_HOST_CALL,
+    },
 };
 static const RhPluginV1 PLUGIN = {
     .struct_size = (uint32_t)sizeof(RhPluginV1),
@@ -1710,7 +1755,7 @@ static const RhPluginV1 PLUGIN = {
     .abi_minor = RH_PLUGIN_ABI_MINOR,
     .name = { "forged-call-errors", sizeof("forged-call-errors") - 1 },
     .version = { "0.1.0", sizeof("0.1.0") - 1 },
-    .class_count = 3,
+    .class_count = 4,
     .classes = CLASSES,
 };
 const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
@@ -1756,6 +1801,14 @@ const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
         reset.detail.contains("plugin error code 2"),
         "unexpected reset error: {}",
         reset.detail
+    );
+
+    let host_call_class = loaded.class("forged-host-call").expect("class").clone();
+    let report = Conformance::new(host_call_class).config(json!({})).run();
+    assert!(
+        report.passed(),
+        "host callback accepted a forged error buffer:\n{}",
+        report.to_json()
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
