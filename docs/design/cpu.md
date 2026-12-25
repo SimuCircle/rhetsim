@@ -347,8 +347,11 @@ harts = 1
   manifest/validator/DTB/boot 不依赖 profile crate 或 `CpuArch` 映射。
 - **CPU CK 化（CPU-MOD-C）**：RISC-V/ARM 通过 `ComponentClass`（或等价 CPU
   factory registry）进入 catalog；entry/boot 与 DPU 组件不直接
-  `RiscvCpu::new`/`ArmCpu::new`。组件同时注册 `mttcg_hart` capability 与
-  `BootProtocol::load_aux_image`，boot adapter 不再自建 hart/platform 适配。
+  `RiscvCpu::new`/`ArmCpu::new`。组件注册 `BootProtocol::load_aux_image`，
+  boot adapter 不再自建 hart/platform 适配；RISC-V 同时暴露 `mttcg_hart`
+  capability，ARM 按 D2-A 在完整跨核内存序/litmus 验证完成前不暴露
+  `mttcg_hart`（ARM CLI 通用 boot 执行测试 defer；保留 manifest
+  validate/dry-run 集成检查与 CPU 组件确定性 boot 测试）。
 - **通用 boot/DTB 契约（CPU-MOD-B）**：boot/DTB 按 CPU 组件声明的
   `BootProtocol`/`SystemDescriber`/`MachineCoreControl` 与 catalog 元数据
   工作；平台不再按架构分派或 downcast 具体 CPU 类型，新增 ISA 不改平台路径。

@@ -1,4 +1,5 @@
-//! Real ARM64 Linux boot through the generic platform manifest/DTB path.
+//! Real ARM64 Linux manifest/DTB integration through the generic platform
+//! path.
 //!
 //! Requires the cached ARM64 Linux `Image` and minimal initramfs built by the
 //! dev-platform (`scripts/build-arm64-kernel.sh` and
@@ -6,6 +7,13 @@
 //! `RHETSIM_ARM64_KERNEL` / `RHETSIM_ARM64_INITRD`; otherwise the newest
 //! cached artifacts under the platform workspace are used. Missing assets are
 //! skipped through `support::skip`, or fail when `RHETSIM_REQUIRE_ARM64=1`.
+//!
+//! D2-A (2026-12-25) removed ARM `mttcg_hart` exposure until the ARM MTTCG
+//! memory-order backlog is complete, so the generic CLI boot platform no
+//! longer executes ARM documents. These tests keep real-asset manifest
+//! validation and boot-plan/DTB dry-run coverage; CLI ARM64 Linux execution is
+//! deferred with D2-A and covered at component level by the deterministic ARM
+//! CPU tests.
 
 #[path = "../support/mod.rs"]
 mod support;
@@ -214,41 +222,8 @@ fn resolve_assets(test: &str) -> Option<(PathBuf, PathBuf)> {
     Some((kernel, initrd))
 }
 
-fn assert_clean_arm64_boot(output: &std::process::Output, markers: &[&str]) {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "ARM64 Linux boot failed (status {:?})\nstderr:\n{stderr}\nstdout:\n{stdout}",
-        output.status
-    );
-    assert!(
-        stderr.contains("guest poweroff requested")
-            && stderr.contains("Boot SUCCESS: guest powered off"),
-        "guest did not finish through the ShutdownSink poweroff path:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("generated"),
-        "platform did not generate a DTB:\n{stderr}"
-    );
-    for marker in markers {
-        assert!(
-            stdout.contains(marker),
-            "missing boot marker {marker:?} in UART output:\n{stdout}"
-        );
-    }
-    assert!(
-        !stdout.contains("RHETSIM_ARM64_INIT_REBOOT_FAILED"),
-        "init reboot syscall failed:\n{stdout}"
-    );
-    assert!(
-        !stdout.contains("Kernel panic"),
-        "kernel panicked:\n{stdout}"
-    );
-}
-
 #[test]
-fn arm64_linux_boots_to_init_and_powers_off() {
+fn arm64_linux_manifest_validates_and_dry_runs() {
     const TEST: &str = "arm64_linux_boot";
     let Some((kernel, initrd)) = resolve_assets(TEST) else {
         return;
@@ -257,34 +232,41 @@ fn arm64_linux_boots_to_init_and_powers_off() {
     let dir = temp_dir("boot");
     write_manifest(&dir, &kernel, &initrd, "arm64-linux-test", 1);
     let manifest = dir.join("manifest.toml");
-    let output = Command::new(support::cli_bin())
-        .arg(&manifest)
-        .args(["--batch", "--no-jit", "--steps", "40000000"])
+    let path = manifest.to_str().expect("manifest path");
+    let validated = Command::new(support::cli_bin())
+        .args(["validate", path])
         .output()
-        .expect("run rhetsim");
-    let _ = std::fs::remove_dir_all(&dir);
-
-    assert_clean_arm64_boot(
-        &output,
-        &[
-            "Linux version",
-            "Machine model: rhetsim,arm64-linux-test",
-            "CPU: All CPU(s) started at EL1",
-            "smp: Brought up 1 node, 1 CPU",
-            "arch_timer: cp15 timer(s) running at 62.50MHz (virt).",
-            "GICv3: 64 SPIs implemented",
-            "GICv3: CPU0: found redistributor 0 region 0:0x0000000008010000",
-            "10000000.serial: ttyS0 at MMIO 0x10000000",
-            "Run /init as init process",
-            "RHETSIM_ARM64_INIT_BEGIN",
-            "RHETSIM_ARM64_INIT_OK",
-            "reboot: Power down",
-        ],
+        .expect("run rhetsim validate");
+    let stderr = String::from_utf8_lossy(&validated.stderr);
+    assert!(validated.status.success(), "{stderr}");
+    assert!(
+        String::from_utf8_lossy(&validated.stdout).contains("valid: arm64-linux-test"),
+        "{}",
+        String::from_utf8_lossy(&validated.stdout)
     );
+
+    let dry = Command::new(support::cli_bin())
+        .args(["run", path, "--dry-run"])
+        .output()
+        .expect("run rhetsim dry-run");
+    let stderr = String::from_utf8_lossy(&dry.stderr);
+    assert!(dry.status.success(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&dry.stdout);
+    assert!(
+        stdout.contains("Boot asset plan for 'arm64-linux-test':"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("kernel  manifest="), "{stdout}");
+    assert!(stdout.contains("initrd  manifest="), "{stdout}");
+    assert!(
+        stdout.contains("dtb  generated from the domain view"),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn arm64_linux_smp_boots_two_harts_to_init_and_powers_off() {
+fn arm64_linux_smp_manifest_validates_and_dry_runs() {
     const TEST: &str = "arm64_linux_smp_boot";
     let Some((kernel, initrd)) = resolve_assets(TEST) else {
         return;
@@ -293,34 +275,35 @@ fn arm64_linux_smp_boots_two_harts_to_init_and_powers_off() {
     let dir = temp_dir("smp");
     write_manifest(&dir, &kernel, &initrd, "arm64-linux-smp-test", 2);
     let manifest = dir.join("manifest.toml");
-    let output = Command::new(support::cli_bin())
-        .arg(&manifest)
-        .args(["--batch", "--no-jit", "--steps", "70000000"])
+    let path = manifest.to_str().expect("manifest path");
+    let validated = Command::new(support::cli_bin())
+        .args(["validate", path])
         .output()
-        .expect("run rhetsim");
-    let _ = std::fs::remove_dir_all(&dir);
-
-    assert_clean_arm64_boot(
-        &output,
-        &[
-            "Linux version",
-            "Machine model: rhetsim,arm64-linux-smp-test",
-            "CPU: All CPU(s) started at EL1",
-            "arch_timer: cp15 timer(s) running at 62.50MHz (virt).",
-            "GICv3: 64 SPIs implemented",
-            "GICv3: CPU0: found redistributor 0 region 0:0x0000000008010000",
-            "smp: Bringing up secondary CPUs ...",
-            "Detected PIPT I-cache on CPU1",
-            "GICv3: CPU1: found redistributor 1 region 0:0x0000000008030000",
-            "CPU1: Booted secondary processor 0x0000000001 [0x410fd030]",
-            "smp: Brought up 1 node, 2 CPUs",
-            "SMP: Total of 2 processors activated.",
-            "alternatives: applying system-wide alternatives",
-            "10000000.serial: ttyS0 at MMIO 0x10000000",
-            "Run /init as init process",
-            "RHETSIM_ARM64_INIT_BEGIN",
-            "RHETSIM_ARM64_INIT_OK",
-            "reboot: Power down",
-        ],
+        .expect("run rhetsim validate");
+    let stderr = String::from_utf8_lossy(&validated.stderr);
+    assert!(validated.status.success(), "{stderr}");
+    assert!(
+        String::from_utf8_lossy(&validated.stdout).contains("valid: arm64-linux-smp-test"),
+        "{}",
+        String::from_utf8_lossy(&validated.stdout)
     );
+
+    let dry = Command::new(support::cli_bin())
+        .args(["run", path, "--dry-run"])
+        .output()
+        .expect("run rhetsim dry-run");
+    let stderr = String::from_utf8_lossy(&dry.stderr);
+    assert!(dry.status.success(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&dry.stdout);
+    assert!(
+        stdout.contains("Boot asset plan for 'arm64-linux-smp-test':"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("kernel  manifest="), "{stdout}");
+    assert!(stdout.contains("initrd  manifest="), "{stdout}");
+    assert!(
+        stdout.contains("dtb  generated from the domain view"),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

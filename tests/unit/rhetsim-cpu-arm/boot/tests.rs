@@ -178,6 +178,25 @@ fn arm64_image_honours_text_offset_and_validates_header() {
 }
 
 #[test]
+fn arm64_image_boot_loads_initrd_and_enters_image() {
+    let mut cpu = arm_cpu_with_ram("boot-image-initrd", MEM_SIZE, MEM_BASE);
+    let initrd = [0x55, 0x66, 0x77, 0x88];
+    let image = arm64_image(0x1000, &[0x11, 0x22, 0x33, 0x44], 0);
+    let ctx = boot_context(vec![
+        asset(AssetKind::KERNEL, MEM_BASE + 0x2000, &image),
+        asset(AssetKind::INITRD, MEM_BASE + 0x9000, &initrd),
+        asset(AssetKind::DTB, MEM_BASE + 0x8000, &[0; 8]),
+    ]);
+    cpu.prepare_boot(&ctx)
+        .expect("prepare ARM64 Image + initrd boot");
+    realize(&mut cpu, 0);
+    assert_eq!(cpu.pc(), MEM_BASE + 0x3000);
+    assert_eq!(cpu.reg(0), MEM_BASE + 0x8000);
+    assert_eq!(cpu.read_memory(MEM_BASE + 0x9000, 4), 0x8877_6655);
+    assert_eq!(cpu.read_memory(MEM_BASE + 0x3000 + 64, 4), 0x4433_2211);
+}
+
+#[test]
 fn elf_kernel_loads_segments_and_zeroes_bss() {
     let mut cpu = arm_cpu_with_ram("boot-elf", MEM_SIZE, MEM_BASE);
     cpu.mem_write(MEM_BASE + 0x2000, 8, u64::MAX).unwrap();
