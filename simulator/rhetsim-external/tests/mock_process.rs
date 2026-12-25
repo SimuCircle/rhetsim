@@ -60,7 +60,7 @@ if mode == "stall":
             pidfile.write(str(os.getpid()))
     serve(lambda n: sys.stdin.buffer.read(n),
           lambda data: (sys.stdout.buffer.write(data), sys.stdout.buffer.flush()), stall=True)
-elif mode in ("hello_exit", "oversized_response"):
+elif mode in ("hello_exit", "oversized_response", "extra_frame"):
     if len(sys.argv) > 2:
         with open(sys.argv[2], "w") as pidfile:
             pidfile.write(str(os.getpid()))
@@ -71,6 +71,11 @@ elif mode in ("hello_exit", "oversized_response"):
             read_exact(sys.stdin.buffer.read, payload_len)
         if mode == "oversized_response":
             sys.stdout.buffer.write(HEADER.pack(MAGIC, 1, 2, 0, request_id, 1024 * 1024 + 1))
+            sys.stdout.buffer.flush()
+        elif mode == "extra_frame":
+            body = b'{"status":"ok","protocol_version":1,"adapter_name":"mock-adapter","adapter_version":"1.0"}'
+            frame = HEADER.pack(MAGIC, 1, 2, 0, request_id, len(body)) + body
+            sys.stdout.buffer.write(frame + frame)
             sys.stdout.buffer.flush()
 elif mode == "stdio":
     serve(lambda n: sys.stdin.buffer.read(n),
@@ -461,6 +466,49 @@ fn handshake_rejects_oversized_response_header_before_allocating() {
     );
     drop(client);
 
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !pidfile.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pid: u32 = std::fs::read_to_string(&pidfile)
+        .expect("pid file")
+        .trim()
+        .parse()
+        .expect("pid");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while process_alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!process_alive(pid), "mock child {pid} was not reaped");
+    let _ = std::fs::remove_file(pidfile);
+}
+
+#[test]
+fn unrequested_trailing_frame_is_rejected() {
+    let pidfile = unique_path("extra-frame");
+    let connect = config(
+        "qemu",
+        Some("stdio"),
+        Some(mock_command("extra_frame", Some(pidfile.to_str().unwrap()))),
+        Duration::from_secs(5),
+    );
+    let transport = connect_transport(&connect).expect("spawn extra-frame mock");
+    let mut client = ExternalClient::new(transport);
+    let started = Instant::now();
+    let error = client
+        .handshake(&hello("qemu"))
+        .expect_err("extra frame must be rejected");
+    assert!(matches!(error, RhetError::ProtocolError(_)), "{error}");
+    assert!(
+        error.to_string().contains("trailing bytes") || error.to_string().contains("unrequested"),
+        "{error}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "trailing frame was not rejected promptly: {:?}",
+        started.elapsed()
+    );
+    drop(client);
     let deadline = Instant::now() + Duration::from_secs(2);
     while !pidfile.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));

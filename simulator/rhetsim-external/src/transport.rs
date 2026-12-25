@@ -405,8 +405,13 @@ impl Transport for UnixTransport {
             .map(AsRawFd::as_raw_fd)
             .ok_or_else(|| RhetError::InvalidState("external unix transport is closed".into()))?;
         let deadline = Instant::now() + self.timeout;
-        let result = write_all_fd(fd, request_frame, deadline)
-            .and_then(|_| read_frame_bytes_fd(fd, deadline));
+        let result = reject_pending_input(fd, "request write", true)
+            .and_then(|_| write_all_fd(fd, request_frame, deadline))
+            .and_then(|_| read_frame_bytes_fd(fd, deadline))
+            .and_then(|frame| {
+                reject_pending_input(fd, "next request", true)?;
+                Ok(frame)
+            });
         if result.is_err() {
             log_stderr_tail(&self.stderr);
             self.shutdown();
@@ -480,8 +485,13 @@ impl Transport for StdioTransport {
             .map(AsRawFd::as_raw_fd)
             .ok_or_else(|| RhetError::InvalidState("external stdio transport is closed".into()))?;
         let deadline = Instant::now() + self.timeout;
-        let result = write_all_fd(in_fd, request_frame, deadline)
-            .and_then(|_| read_frame_bytes_fd(out_fd, deadline));
+        let result = reject_pending_input(out_fd, "request write", false)
+            .and_then(|_| write_all_fd(in_fd, request_frame, deadline))
+            .and_then(|_| read_frame_bytes_fd(out_fd, deadline))
+            .and_then(|frame| {
+                reject_pending_input(out_fd, "next request", false)?;
+                Ok(frame)
+            });
         if result.is_err() {
             log_stderr_tail(&self.stderr);
             self.shutdown();
@@ -598,6 +608,57 @@ fn read_frame_bytes_fd(fd: RawFd, deadline: Instant) -> RhetResult<Vec<u8>> {
     frame.extend_from_slice(&header);
     frame.extend_from_slice(&payload);
     Ok(frame)
+}
+
+/// Reject bytes already buffered on the response stream. The protocol is
+/// strict half-duplex: exactly one response frame may answer one request, so
+/// any readable trailing bytes are either a malformed trailing payload or an
+/// unrequested frame.
+fn reject_pending_input(fd: RawFd, what: &str, socket: bool) -> RhetResult<()> {
+    if socket {
+        let mut byte = 0u8;
+        let peeked = unsafe {
+            libc::recv(
+                fd,
+                (&mut byte as *mut u8).cast::<libc::c_void>(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        if peeked > 0 {
+            return Err(RhetError::ProtocolError(format!(
+                "external adapter sent trailing bytes or an unrequested frame before {what}"
+            )));
+        }
+        if peeked < 0 {
+            let error = std::io::Error::last_os_error();
+            if !matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) {
+                return Err(RhetError::Io(error));
+            }
+        }
+        // peeked == 0 is EOF: allowed here so the next exchange/close reports
+        // the connection end in its own context.
+        return Ok(());
+    }
+    let mut pollfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let rc = unsafe { libc::poll(&mut pollfd, 1, 0) };
+    if rc < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == ErrorKind::Interrupted {
+            return Ok(());
+        }
+        return Err(RhetError::Io(error));
+    }
+    if rc > 0 && (pollfd.revents & libc::POLLIN) != 0 {
+        return Err(RhetError::ProtocolError(format!(
+            "external adapter sent trailing bytes or an unrequested frame before {what}"
+        )));
+    }
+    Ok(())
 }
 
 /// One configurable local-memory operation emitted by the test double.
@@ -763,6 +824,9 @@ pub struct TestDoubleConfig {
     pub observer: Option<Arc<Mutex<TestDoubleObservation>>>,
     /// Simulate a closed connection on the 1-based request count.
     pub disconnect_on_request: Option<u64>,
+    /// Return high unused bits set in `mem_atomic` old values (host hardening
+    /// negative test hook).
+    pub dirty_atomic_old: bool,
     /// Events delivered in a successful `reset` response (reset acknowledgement
     /// regression hook).
     pub reset_events: Vec<TestDoubleEvent>,
@@ -806,6 +870,12 @@ impl TestDoubleConfig {
     /// Simulate a connection failure on the 1-based request count.
     pub fn disconnect_on_request(&mut self, request: u64) -> &mut Self {
         self.disconnect_on_request = Some(request);
+        self
+    }
+
+    /// Return dirty high bits in `mem_atomic` old values.
+    pub fn with_dirty_atomic_old(mut self) -> Self {
+        self.dirty_atomic_old = true;
         self
     }
 
@@ -1441,10 +1511,15 @@ impl TestDoubleTransport {
                     if let Some(memory) = self.memory.get_mut(&atomic.window) {
                         memory.write_u(atomic.offset, width, new);
                     }
+                    let reported_old = if self.config.dirty_atomic_old {
+                        old | !width_mask(atomic.access_size)
+                    } else {
+                        old
+                    };
                     ExternalMemAtomicResponse {
                         status: ResponseStatus::Ok,
                         detail: None,
-                        old: Some(old),
+                        old: Some(reported_old),
                         events,
                         next_event_ns,
                     }

@@ -234,6 +234,8 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
   `events[].time_ns` 在同一连接内非递减且 ≤ 请求 `time_ns`；违规 →
   `ProtocolError` 并终止连接（§10）。事件 `id` 在同 epoch/连接内严格递增
   （重复/回退拒绝），每个响应内 `seq` 从 0 开始逐项递增（重复/乱序拒绝）。
+- 帧流严格半双工：响应读取后或发送下一请求前若发现额外可读字节/未请求帧，
+  MUST 以 `ProtocolError` 关闭连接。
 
 ## 6. Arm 握手与协商（EXT-HS1）
 
@@ -248,7 +250,9 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
 - 握手成功后状态 `Created → Armed`；`arm` 在 `Armed` 重复调用仍返回
   `InvalidState`（与既有 Boundary 语义一致）。
 - `reset` 之后再次 `arm` MUST 重新执行 `hello`（新 epoch）；quiesce 后 re-arm
-  可复用连接或重连，按 adapter 实现一致处理，但 MUST 重新校验握手状态。
+  可复用连接或重连，按 adapter 实现一致处理，但 MUST 重新校验握手状态；
+  RhetSim boundary 的 quiesce → re-arm 会递增 epoch，避免复用连接时沿用旧
+  握手纪元的 `request_id` 序列。
 - 握手成功/失败、adapter_name/version、epoch、窗口/IRQ 表进入 evidence 与
   canonical 生命周期事件（§11）。
 
@@ -290,8 +294,10 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
   返回结果。两侧权限/属性/安全检查在本地 MemBus 照常执行；boundary 在本地
   总线/外部侧使用稳定 initiator 身份。
 - 对齐、宽度、原子、分块沿用 MemBus 规则：对齐访问原子；1/2/4/8 字节；
-  U128 拒绝；大块传输按 §5.3 分块，写采用两阶段提交，失败/中止/断连 MUST
-  NOT 留下部分写。
+  U128 拒绝；零长 bulk 访问仍执行 armed 与 side-A 电源状态检查；大块传输按
+  §5.3 分块，写采用两阶段提交，失败/中止/断连 MUST NOT 留下部分写。
+- `mem_atomic` 返回与 `local_mem` atomic 结果中的 `old` 必须按 `access_size`
+  宽度掩码；事件 `offset + len` 溢出按未映射结果处理，不得回绕。
 - 窗口外偏移、未协商窗口 id、越界长度 → 本地 `AddressNotMapped`/
   `InvalidConfig`（不发送请求或按协议错误处理）；外部响应错误映射：
   `unmapped`→`AddressNotMapped`、`permission_denied`→`PermissionDenied`、
@@ -362,7 +368,8 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
 
 - **arm**：§6 握手成功后才进入 `Armed`；失败保持 `Created` 并清理。
 - **quiesce**：`Armed → Quiesced`；发送 `quiesce` 请求（adapter 停止接受新
-  工作并保持状态）；此后本地访问返回 `InvalidState`；可 re-arm。
+  工作并保持状态）；此后本地访问返回 `InvalidState`；re-arm 递增 epoch 并
+  重新握手。
 - **reset**：先 quiesce/排空（v1 同步单请求，无在途）；发送 `reset` 请求并
   校验 `ok`；清空旧 epoch 的本地事件队列、待回传结果、IRQ latch（lower 已
   raise 的 level 线）并递增 epoch；reset 响应中的事件仍被应用且其回执保留
@@ -415,7 +422,9 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
 - **Evidence**：`evidence.json` 记录 adapter kind、`adapter_name`/
   `adapter_version`、`protocol_version`、endpoint scheme（路径/argv 可裁剪为
   observed 元数据，不泄敏感环境）、epoch、窗口/IRQ 表、协议计数与故障状态；
-  外部进程/适配器版本与请求序列一致性是确定性 replay 的前提。
+  外部进程/适配器版本与请求序列一致性是确定性 replay 的前提。适配器
+  `detail` 仅作诊断输出，canonical timeline/checker/evidence 只使用稳定错误
+  类别与脱敏后的 fault 摘要，不包含适配器 detail 原文。
 
 ## 12. 适配器 Profile（QEMU / SystemC / RTL / test_double）
 

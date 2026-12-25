@@ -416,6 +416,7 @@ fn external_domain_boundary_handshake_and_lifecycle() {
     assert_eq!(boundary.roundtrips(), 2);
     boundary.arm().expect("re-arm");
     assert_eq!(boundary.roundtrips(), 3);
+    assert_eq!(boundary.epoch(), 1, "quiesce re-arm starts a new epoch");
     assert_eq!(
         boundary
             .probe(BoundarySideId::A, &BoundaryProbe::ExternalRoundTrips)
@@ -424,10 +425,10 @@ fn external_domain_boundary_handshake_and_lifecycle() {
     );
     boundary.reset().expect("reset");
     assert_eq!(boundary.state(), BoundaryState::Created);
-    assert_eq!(boundary.epoch(), 1);
+    assert_eq!(boundary.epoch(), 2);
     assert_eq!(boundary.roundtrips(), 4);
     boundary.arm().expect("re-arm after reset");
-    assert_eq!(boundary.epoch(), 1);
+    assert_eq!(boundary.epoch(), 2);
     assert_eq!(boundary.roundtrips(), 5);
     boundary.shutdown().expect("shutdown");
     assert_eq!(boundary.state(), BoundaryState::Created);
@@ -954,11 +955,12 @@ fn external_irq_idempotent_and_lifecycle_cleanup() {
         Err(RhetError::InvalidState(_))
     ));
     boundary.arm().expect("re-arm");
+    assert_eq!(boundary.epoch(), 1, "quiesce re-arm starts a new epoch");
     boundary.reset().expect("reset");
     assert_eq!(boundary.state(), BoundaryState::Created);
-    assert_eq!(boundary.epoch(), 1);
+    assert_eq!(boundary.epoch(), 2);
     boundary.arm().expect("arm new epoch");
-    assert_eq!(boundary.epoch(), 1);
+    assert_eq!(boundary.epoch(), 2);
     assert_eq!(boundary.state(), BoundaryState::Armed);
     build.window_views[0]
         .read(0, MemAccessSize::U8)
@@ -1540,6 +1542,160 @@ fn external_arm_keeps_time_zero_event_ack_and_restores_on_handshake_failure() {
         restored,
         "restored hello ack was not sent: {:?}",
         obs.requests
+    );
+}
+
+#[test]
+fn external_zero_length_bulk_still_checks_state_and_power() {
+    let build = build_external(
+        vec![external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000)],
+        Vec::new(),
+        TestDoubleConfig::new(),
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    let view = &build.window_views[0];
+    let mut empty = [];
+    assert!(matches!(
+        view.read_bulk(0, &mut empty),
+        Err(RhetError::InvalidState(_))
+    ));
+    assert!(matches!(
+        view.write_bulk(0, &[]),
+        Err(RhetError::InvalidState(_))
+    ));
+    boundary.arm().expect("arm");
+    boundary
+        .set_power_state(BoundarySideId::A, rhetsim_kit::DomainPowerState::Off)
+        .expect("power off");
+    assert!(matches!(
+        view.read_bulk(0, &mut empty),
+        Err(RhetError::TargetOff(_))
+    ));
+    assert!(matches!(
+        view.write_bulk(0, &[]),
+        Err(RhetError::TargetOff(_))
+    ));
+}
+
+#[test]
+fn external_atomic_old_is_masked_and_event_range_overflow_is_reported() {
+    let (mut config, observer) = TestDoubleConfig::new()
+        .with_dirty_atomic_old()
+        .with_observer();
+    config.schedule_event(TestDoubleEvent::LocalMem {
+        time_ns: 10,
+        window: 1,
+        offset: u64::MAX,
+        op: TestDoubleLocalMemOp::Read { len: 8 },
+    });
+    let build = build_external(
+        vec![
+            external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000),
+            external_window(1, WindowSide::B, 0x3000, 0x1000, 0x8000_0000),
+        ],
+        Vec::new(),
+        config,
+        vec![(UnitId::new("root::ext0__extwin0"), 0)],
+        None,
+    );
+    let mut boundary = build.boundary;
+    let ram = LocalRam::new(0x1000);
+    let bus = local_bus(&ram, 0x8000_0000);
+    boundary
+        .attach_mem_bus(BoundarySideId::A, bus)
+        .expect("attach bus");
+    let view = &build.window_views[0];
+    boundary.arm().expect("arm");
+    view.write(0, MemAccessSize::U32, 0x1122_3344)
+        .expect("seed atomic");
+    let old = view
+        .atomic_rmw(0, MemAccessSize::U32, AtomicOp::Add, 0)
+        .expect("atomic add");
+    assert_eq!(
+        old, 0x1122_3344,
+        "adapter old must be masked to access width"
+    );
+    boundary
+        .sync(10)
+        .expect("overflow event becomes Unmapped result");
+    boundary.sync(20).expect("flush event result");
+    let obs = observer.lock().unwrap();
+    let last = obs.requests.last().expect("flush observed");
+    assert_eq!(last.1[0].status, ResponseStatus::Unmapped);
+    assert!(
+        last.1[0]
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("overflows")),
+        "{:?}",
+        last.1[0].detail
+    );
+}
+
+#[test]
+fn canonical_digest_ignores_adapter_detail() {
+    let reset_digest = |detail: &str| {
+        let mut config = TestDoubleConfig::new();
+        config.fail_op_with_detail(
+            "reset",
+            ResponseStatus::ProtocolError,
+            Some(detail.to_string()),
+        );
+        let timeline = Timeline::handle(7);
+        let build = build_external(
+            vec![external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000)],
+            Vec::new(),
+            config,
+            vec![(UnitId::new("root::ext0__extwin0"), 0)],
+            Some(Arc::clone(&timeline)),
+        );
+        let mut boundary = build.boundary;
+        boundary.arm().expect("arm");
+        let error = boundary.reset().expect_err("reset failure faults");
+        assert!(error.to_string().contains(detail), "{error}");
+        let evidence = boundary.evidence().expect("evidence");
+        let fault = evidence["fault"].as_str().unwrap_or("").to_string();
+        assert!(
+            !fault.contains(detail),
+            "detail leaked into evidence: {fault}"
+        );
+        let digest = timeline.lock().unwrap().canonical_sha256();
+        (digest, evidence["fault_kind"].clone(), fault)
+    };
+    let one = reset_digest("adapter-secret-one");
+    let two = reset_digest("adapter-secret-two");
+    assert_eq!(
+        one, two,
+        "canonical timeline/evidence must not depend on adapter detail"
+    );
+
+    let arm_digest = |detail: &str| {
+        let mut config = TestDoubleConfig::new();
+        config.fail_op_with_detail(
+            "hello",
+            ResponseStatus::ProtocolError,
+            Some(detail.to_string()),
+        );
+        let timeline = Timeline::handle(7);
+        let build = build_external(
+            vec![external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000)],
+            Vec::new(),
+            config,
+            vec![(UnitId::new("root::ext0__extwin0"), 0)],
+            Some(Arc::clone(&timeline)),
+        );
+        let mut boundary = build.boundary;
+        let error = boundary.arm().expect_err("hello failure");
+        assert!(error.to_string().contains(detail), "{error}");
+        let digest = timeline.lock().unwrap().canonical_sha256();
+        digest
+    };
+    assert_eq!(
+        arm_digest("arm-secret-one"),
+        arm_digest("arm-secret-two"),
+        "arm_failed canonical timeline must not include adapter detail"
     );
 }
 

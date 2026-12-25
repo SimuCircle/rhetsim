@@ -319,6 +319,8 @@ def serve(read, write, flush):
             detail = "invalid frame header"
             if payload_len > MAX_FRAME_PAYLOAD:
                 detail = "frame payload length exceeds limit"
+            elif read_exact(read, payload_len) is None:
+                return
             write_frame(write, request_id, adapter.error("protocol_error", detail))
             flush()
             return

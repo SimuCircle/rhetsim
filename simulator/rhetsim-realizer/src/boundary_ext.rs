@@ -841,10 +841,45 @@ enum ExternalFaultKind {
     Timeout,
 }
 
+impl ExternalFaultKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::InvalidState => "invalid_state",
+            Self::ProtocolError => "protocol_error",
+            Self::Timeout => "timeout",
+        }
+    }
+
+    fn canonical_detail(self) -> &'static str {
+        match self {
+            Self::InvalidState => "external boundary invalid state",
+            Self::ProtocolError => "external protocol error",
+            Self::Timeout => "external adapter timeout",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ExternalFault {
     kind: ExternalFaultKind,
     message: String,
+    canonical: String,
+}
+
+fn canonical_error_label(error: &RhetError) -> &'static str {
+    match error {
+        RhetError::Timeout(_) => "timeout",
+        RhetError::ProtocolError(_) => "protocol_error",
+        RhetError::Io(_) => "io_error",
+        RhetError::InvalidState(_) => "invalid_state",
+        RhetError::InvalidConfig(_) => "invalid_config",
+        RhetError::RealizeFailed(_) => "realize_failed",
+        RhetError::AddressNotMapped(_) => "address_not_mapped",
+        RhetError::PermissionDenied(_) => "permission_denied",
+        RhetError::TargetOff(_) => "target_off",
+        RhetError::NotSupported(_) => "not_supported",
+        _ => "error",
+    }
 }
 
 #[derive(Clone)]
@@ -946,6 +981,15 @@ fn atomic_op_name(op: AtomicOp) -> &'static str {
         AtomicOp::Max => "max",
         AtomicOp::MinU => "minu",
         AtomicOp::MaxU => "maxu",
+    }
+}
+
+fn atomic_width_mask(access_size: u32) -> u64 {
+    let bits = access_size.saturating_mul(8);
+    if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
     }
 }
 
@@ -1107,9 +1151,11 @@ impl ExternalInner {
             }
         };
         self.metrics.bump("faults");
+        let canonical = kind.canonical_detail().to_string();
         self.fault = Some(ExternalFault {
             kind,
             message: message.clone(),
+            canonical: canonical.clone(),
         });
         self.client = None;
         self.clear_event_results();
@@ -1123,12 +1169,17 @@ impl ExternalInner {
                 "external_fault"
             },
             0,
-            message.clone(),
+            canonical.clone(),
         );
         self.timeline_event(
             self.time_ns,
             "boundary.ext.fault",
-            format!("boundary={} epoch={} fault={message}", self.id, self.epoch),
+            format!(
+                "boundary={} epoch={} fault_kind={} fault={canonical}",
+                self.id,
+                self.epoch,
+                kind.name()
+            ),
         );
         match kind {
             ExternalFaultKind::Timeout => RhetError::Timeout(message),
@@ -1274,6 +1325,7 @@ impl ExternalInner {
                 self.id
             )));
         }
+        let rearm_from_quiesced = self.state == BoundaryState::Quiesced;
         if let Some(missing) = self.irqs.iter().find(|irq| irq.irq_line.is_none()) {
             return Err(RhetError::RealizeFailed(format!(
                 "boundary '{}': external irq '{}' sink line is not bound",
@@ -1291,11 +1343,26 @@ impl ExternalInner {
                     self.timeline_event(
                         self.time_ns,
                         "boundary.ext.arm_failed",
-                        format!("boundary={} epoch={} error={error}", self.id, self.epoch),
+                        format!(
+                            "boundary={} epoch={} error={}",
+                            self.id,
+                            self.epoch,
+                            canonical_error_label(&error)
+                        ),
                     );
                     return Err(error);
                 }
             }
+        }
+        if rearm_from_quiesced {
+            self.epoch = match self.epoch.checked_add(1) {
+                Some(epoch) => epoch,
+                None => {
+                    let error =
+                        RhetError::ProtocolError("external handshake epoch overflow".into());
+                    return Err(self.record_fault(error));
+                }
+            };
         }
         let mut hello = self.hello.clone();
         hello.epoch = self.epoch;
@@ -1364,7 +1431,12 @@ impl ExternalInner {
                 self.timeline_event(
                     self.time_ns,
                     "boundary.ext.arm_failed",
-                    format!("boundary={} epoch={} error={error}", self.id, self.epoch),
+                    format!(
+                        "boundary={} epoch={} error={}",
+                        self.id,
+                        self.epoch,
+                        canonical_error_label(&error)
+                    ),
                 );
                 Err(error)
             }
@@ -1833,7 +1905,7 @@ impl ExternalInner {
                         status: ResponseStatus::Ok,
                         detail: None,
                         data: None,
-                        old: Some(old),
+                        old: Some(old & atomic_width_mask(access_size.unwrap_or(0))),
                     },
                     Err(error) => {
                         let status = event_error_status(&error);
@@ -2066,9 +2138,6 @@ impl ExternalInner {
     }
 
     fn host_bulk_write(&mut self, window: u32, offset: u64, data: &[u8]) -> RhetResult<()> {
-        if data.is_empty() {
-            return Ok(());
-        }
         if data.len() > MAX_EXTERNAL_WRITE_BYTES {
             return Err(RhetError::NotSupported(
                 "external chunked write exceeds MAX_EXTERNAL_WRITE_BYTES",
@@ -2076,6 +2145,9 @@ impl ExternalInner {
         }
         self.ensure_armed()?;
         self.check_host_window(window, offset, data.len() as u64)?;
+        if data.is_empty() {
+            return Ok(());
+        }
         if data.len() <= EXTERNAL_MAX_MEM_BYTES {
             return self.host_mem_write(window, offset, data);
         }
@@ -2221,7 +2293,7 @@ impl ExternalInner {
                 self.id, self.epoch
             ),
         );
-        Ok(old)
+        Ok(old & atomic_width_mask(access_size))
     }
 }
 
@@ -2298,7 +2370,8 @@ impl ExternalBoundaryShared {
             "epoch": inner.epoch,
             "state": inner.state.name(),
             "faulted": inner.fault.is_some(),
-            "fault": inner.fault.as_ref().map(|fault| fault.message.clone()),
+            "fault_kind": inner.fault.as_ref().map(|fault| fault.kind.name()),
+            "fault": inner.fault.as_ref().map(|fault| fault.canonical.clone()),
             "windows": inner
                 .windows
                 .iter()
@@ -2479,16 +2552,12 @@ impl MemTarget for ExternalWindowView {
     }
 
     fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
+        let mut inner = self.shared.inner.lock_or_recover();
+        inner.ensure_armed()?;
+        inner.check_host_window(self.window_id, offset, buf.len() as u64)?;
         if buf.is_empty() {
             return Ok(());
         }
-        let end = offset
-            .checked_add(buf.len() as u64)
-            .ok_or(RhetError::AddressNotMapped(offset))?;
-        if end > self.window_size {
-            return Err(RhetError::AddressNotMapped(offset));
-        }
-        let mut inner = self.shared.inner.lock_or_recover();
         let mut done = 0usize;
         while done < buf.len() {
             let chunk = (buf.len() - done).min(EXTERNAL_MAX_MEM_BYTES);
@@ -2500,15 +2569,6 @@ impl MemTarget for ExternalWindowView {
     }
 
     fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
-        if buf.is_empty() {
-            return Ok(());
-        }
-        let end = offset
-            .checked_add(buf.len() as u64)
-            .ok_or(RhetError::AddressNotMapped(offset))?;
-        if end > self.window_size {
-            return Err(RhetError::AddressNotMapped(offset));
-        }
         let mut inner = self.shared.inner.lock_or_recover();
         inner.host_bulk_write(self.window_id, offset, buf)
     }
@@ -2822,6 +2882,7 @@ mod next_event_tests {
         inner.fault = Some(ExternalFault {
             kind: ExternalFaultKind::ProtocolError,
             message: "injected".into(),
+            canonical: "external protocol error".into(),
         });
         assert_eq!(inner.next_event_deadline(), None, "fault hides deadline");
     }
