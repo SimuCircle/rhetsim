@@ -14,7 +14,7 @@
 //! stored with `observed = true` and are excluded from the canonical digest;
 //! replaying the same input must therefore produce the same digest.
 
-use crate::digest::{canonical_json, JsonValue};
+use crate::digest::{canonical_json, fnv1a64_update, JsonValue, FNV1A64_OFFSET_BASIS};
 use crate::error::{RhetError, RhetResult};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -251,7 +251,13 @@ pub struct TimelineSummary {
     pub end_ns: u64,
     /// FNV-1a digest over the seed and canonical events.
     pub digest: u64,
+    /// Events dropped after the retention cap was reached.
+    pub truncated: u64,
 }
+
+/// Default maximum retained timeline events; further events are counted as
+/// truncated instead of growing memory without bound.
+pub const DEFAULT_TIMELINE_MAX_EVENTS: usize = 65_536;
 
 /// Deterministic, ordered event timeline.
 #[derive(Debug)]
@@ -259,6 +265,8 @@ pub struct Timeline {
     seed: u64,
     step: u64,
     next_id: EventId,
+    max_events: usize,
+    truncated: u64,
     events: Vec<TimelineEvent>,
     last_domain_time: std::collections::HashMap<&'static str, u64>,
     last_time_ns: u64,
@@ -284,14 +292,31 @@ impl Default for Timeline {
 impl Timeline {
     /// Create a timeline with a replay seed.
     pub fn new(seed: u64) -> Self {
+        Self::with_max_events(seed, DEFAULT_TIMELINE_MAX_EVENTS)
+    }
+
+    /// Create a timeline with an explicit retained-event cap.
+    pub fn with_max_events(seed: u64, max_events: usize) -> Self {
         Self {
             seed,
             step: 0,
             next_id: 1,
+            max_events: max_events.max(1),
+            truncated: 0,
             events: Vec::new(),
             last_domain_time: std::collections::HashMap::new(),
             last_time_ns: 0,
         }
+    }
+
+    /// Configured maximum number of retained events.
+    pub fn max_events(&self) -> usize {
+        self.max_events
+    }
+
+    /// Number of events dropped after the retention cap was reached.
+    pub fn truncated(&self) -> u64 {
+        self.truncated
     }
 
     /// The replay seed recorded with this timeline.
@@ -513,11 +538,10 @@ impl Timeline {
 
     /// FNV-1a digest over the seed and canonical (non-observed) events.
     pub fn canonical_digest(&self) -> u64 {
-        let mut hash = FNV_OFFSET;
-        hash = fnv_mix(hash, &self.seed.to_le_bytes());
+        let mut hash = fnv1a64_update(FNV1A64_OFFSET_BASIS, &self.seed.to_le_bytes());
         for event in self.events.iter().filter(|event| !event.observed) {
-            hash = fnv_mix(hash, event.canonical_line().as_bytes());
-            hash = fnv_mix(hash, b"\n");
+            hash = fnv1a64_update(hash, event.canonical_line().as_bytes());
+            hash = fnv1a64_update(hash, b"\n");
         }
         hash
     }
@@ -574,6 +598,7 @@ impl Timeline {
             start_ns: self.events.first().map(|event| event.time_ns).unwrap_or(0),
             end_ns: self.events.last().map(|event| event.time_ns).unwrap_or(0),
             digest: self.canonical_digest(),
+            truncated: self.truncated,
         }
     }
 
@@ -586,9 +611,12 @@ impl Timeline {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "{{\"timeline\":1,\"schema_version\":1,\"seed\":{},\"digest\":\"{:016x}\",\
+            "{{\"timeline\":1,\"schema_version\":1,\"seed\":{},\"max_events\":{},\
+             \"truncated\":{},\"digest\":\"{:016x}\",\
              \"digest_alg\":\"sha256\",\"canonical_digest\":\"{}\"}}",
             self.seed,
+            self.max_events,
+            self.truncated,
             self.canonical_digest(),
             self.canonical_sha256()
         );
@@ -627,6 +655,10 @@ impl Timeline {
             .entry(domain.name())
             .and_modify(|last| *last = (*last).max(domain_time_ns))
             .or_insert(domain_time_ns);
+        if self.events.len() >= self.max_events {
+            self.truncated = self.truncated.saturating_add(1);
+            return id;
+        }
         self.events.push(TimelineEvent {
             id,
             step,
@@ -644,22 +676,28 @@ impl Timeline {
 
     fn push_caused(&mut self, cause: EventId, fields: EventFields<'_>) -> RhetResult<EventId> {
         let time_ns = fields.time_ns;
-        let Some(cause_event) = self.events.get(cause.saturating_sub(1) as usize) else {
+        if cause == 0 || cause >= self.next_id {
             return Err(RhetError::Internal(format!(
                 "timeline cause {cause} does not exist"
             )));
-        };
-        if cause_event.id != cause {
-            return Err(RhetError::Internal(format!(
-                "timeline cause {cause} does not match event {}",
-                cause_event.id
-            )));
         }
-        if time_ns < cause_event.time_ns {
-            return Err(RhetError::Internal(format!(
-                "timeline event at {time_ns} ns precedes its cause {cause} at {} ns",
-                cause_event.time_ns
-            )));
+        // Events behind the retention cap (or after saturation) are still
+        // assigned IDs but no longer stored; retain their causal link as the
+        // order was already fixed by the caller when the cause was recorded.
+        if cause <= self.events.len() as u64 {
+            let cause_event = &self.events[cause as usize - 1];
+            if cause_event.id != cause {
+                return Err(RhetError::Internal(format!(
+                    "timeline cause {cause} does not match event {}",
+                    cause_event.id
+                )));
+            }
+            if time_ns < cause_event.time_ns {
+                return Err(RhetError::Internal(format!(
+                    "timeline event at {time_ns} ns precedes its cause {cause} at {} ns",
+                    cause_event.time_ns
+                )));
+            }
         }
         Ok(self.push(EventFields {
             cause: Some(cause),
@@ -686,14 +724,3 @@ impl Timeline {
 
 /// Thread-safe timeline handle.
 pub type TimelineHandle = Arc<Mutex<Timeline>>;
-
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-fn fnv_mix(mut hash: u64, bytes: &[u8]) -> u64 {
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
-    hash
-}

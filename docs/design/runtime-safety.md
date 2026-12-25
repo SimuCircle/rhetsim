@@ -145,3 +145,25 @@ let value = exclusive.get_mut_or_recover();
   显式列出 KVM skip；x86 KVM smoke 及 `cli-x86_kvm`/`cli-monitor`/x86 组件
   集成测试在具备 `/dev/kvm` 的本地或受管主机以 `RHETSIM_REQUIRE_KVM=1`
   运行。ARM64 资产测试同理通过 `RHETSIM_REQUIRE_ARM64=1` 强制失败。
+
+## 5. 环境变量、诊断与后台线程边界
+
+- 集中登记：`rhetsim-core::diag::env` 列出全部有文档的 `RHETSIM_*` 开关与
+  测试变量。运行时组件不再在热路径逐次查环境变量或直接 `eprintln!`；设备
+  诊断统一走 `tracing` target（`rhetsim::virtio::*`、`rhetsim::pci`、
+  `rhetsim::x86`、`rhetsim::slirp`、`rhetsim::jit`）。
+- 旧调试开关兼容：`RHETSIM_VIRTIO_DEBUG`/`RHETSIM_X86_DEBUG`/
+  `RHETSIM_INTX_DEBUG`/`RHETSIM_IOMMU_DEBUG`/`RHETSIM_SLIRP_DEBUG`/
+  `RHETSIM_JIT_STATS` 由 CLI 启动时一次性映射为对应 tracing target 的
+  DEBUG 过滤（`cli::logging::legacy_debug_targets_from`）；也可直接用
+  `--log-level debug` / `--trace`。运行时库本身不读这些环境变量。
+- 执行/时序开关：`RHETSIM_JIT_HOT` 保留为 `--jit-hot-threshold` 的兼容
+  fallback（使用时会告警）；`RHETSIM_RVV_CENSUS` 是显式诊断文件输出。
+  影响执行、时序或诊断输出的 `RHETSIM_*` 变量若被设置，会以规范化值
+  （路径类只记 `set`，不写宿主绝对路径）进入 evidence `replay.env`。
+- 后台线程生命周期：UART/console stdin reader、virtio-net socket/TAP
+  reader/writer、slirp worker、x86 serial reader 等由组件或进程生命周期
+  管理，使用 stop latch/有界队列在 Drop 或 shutdown 时停止；部分线程为
+  detached/进程生命周期内回收（不阻塞 Drop join）。需要显式 join 的长期
+  运行/嵌入场景按调用方 drop/shutdown 顺序保证；完整可 join 生命周期改造
+  留待后续评审，不把未 join 线程视为数据丢失。

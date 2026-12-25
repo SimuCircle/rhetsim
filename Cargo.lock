@@ -1105,6 +1105,7 @@ name = "rhetsim-pci"
 version = "0.1.0"
 dependencies = [
  "rhetsim-core",
+ "tracing",
 ]
 
 [[package]]
@@ -1293,6 +1294,7 @@ dependencies = [
  "rhetsim-virtio-api",
  "serde",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]
@@ -1336,6 +1338,7 @@ dependencies = [
  "rhetsim-virtio-api",
  "serde",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]

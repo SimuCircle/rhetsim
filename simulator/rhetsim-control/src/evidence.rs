@@ -85,6 +85,9 @@ impl EvidenceMetadata {
             simulator_pin.to_string(),
         );
         metadata
+            .env
+            .extend(rhetsim_core::diag::env::evidence_vars());
+        metadata
     }
 }
 
@@ -149,6 +152,8 @@ pub struct TimelineEvidence {
     pub observed: usize,
     /// SHA-256 digest over canonical events (`sha256:<hex>`).
     pub digest: String,
+    /// Events dropped after the retention cap was reached.
+    pub truncated: u64,
 }
 
 /// Snapshot of session state handed to the evidence writer.
@@ -427,13 +432,17 @@ pub fn evidence_json_with_observed(
         });
     }
     if let Some(timeline) = input.timeline {
-        document["timeline"] = json!({
+        let mut summary = json!({
             "path": "timeline.jsonl",
             "digest": timeline.digest,
             "events": timeline.events,
             "canonical": timeline.canonical,
             "observed": timeline.observed,
         });
+        if timeline.truncated > 0 {
+            summary["truncated"] = json!(timeline.truncated);
+        }
+        document["timeline"] = summary;
     }
     if let Some(ips) = &input.ips {
         document["ips"] = ips.clone();

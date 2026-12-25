@@ -5,25 +5,25 @@ use super::*;
 use rhetsim_core::irq::{IrqProvider, TimerSource};
 
 pub struct BusSet {
-    pub mem_buses: HashMap<String, Arc<MemBus>>,
-    pub irq_buses: HashMap<String, IrqBus>,
-    pub data_buses: HashMap<String, DataBus>,
-    pub sync_buses: HashMap<String, SyncBus>,
-    pub reset_buses: HashMap<String, ResetBus>,
-    pub power_buses: HashMap<String, PowerBus>,
-    pub interconnect_buses: HashMap<String, InterconnectBus>,
+    pub mem_buses: BTreeMap<String, Arc<MemBus>>,
+    pub irq_buses: BTreeMap<String, IrqBus>,
+    pub data_buses: BTreeMap<String, DataBus>,
+    pub sync_buses: BTreeMap<String, SyncBus>,
+    pub reset_buses: BTreeMap<String, ResetBus>,
+    pub power_buses: BTreeMap<String, PowerBus>,
+    pub interconnect_buses: BTreeMap<String, InterconnectBus>,
 }
 
 impl BusSet {
     pub fn new() -> Self {
         Self {
-            mem_buses: HashMap::new(),
-            irq_buses: HashMap::new(),
-            data_buses: HashMap::new(),
-            sync_buses: HashMap::new(),
-            reset_buses: HashMap::new(),
-            power_buses: HashMap::new(),
-            interconnect_buses: HashMap::new(),
+            mem_buses: BTreeMap::new(),
+            irq_buses: BTreeMap::new(),
+            data_buses: BTreeMap::new(),
+            sync_buses: BTreeMap::new(),
+            reset_buses: BTreeMap::new(),
+            power_buses: BTreeMap::new(),
+            interconnect_buses: BTreeMap::new(),
         }
     }
 }

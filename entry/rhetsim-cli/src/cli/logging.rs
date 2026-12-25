@@ -13,6 +13,7 @@ use std::fs::File;
 use std::io::{self, IsTerminal};
 use std::sync::Arc;
 
+use rhetsim_core::diag::env as env_names;
 use rhetsim_core::diag::{LogLevel, TraceCategory};
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::fmt;
@@ -113,6 +114,24 @@ fn level_filter(level: LogLevel) -> LevelFilter {
     }
 }
 
+/// Legacy debug environment switches mapped to stable `tracing` targets.
+pub fn legacy_debug_targets_from<F>(mut is_set: F) -> Vec<&'static str>
+where
+    F: FnMut(&str) -> bool,
+{
+    let mut targets = Vec::new();
+    for &(flag, names) in env_names::DEBUG_TRACING_TARGETS {
+        if is_set(flag) {
+            for &name in names {
+                if !targets.contains(&name) {
+                    targets.push(name);
+                }
+            }
+        }
+    }
+    targets
+}
+
 fn install(opts: &Options) -> Result<(), String> {
     // Log layer: only RhetSim's own messages. Third-party crates (Cranelift,
     // for example) write their own logs at INFO/DEBUG and must not pollute
@@ -130,6 +149,10 @@ fn install(opts: &Options) -> Result<(), String> {
     let mut trace_targets = Targets::new();
     for category in &opts.trace {
         trace_targets = trace_targets.with_target(category.target(), LevelFilter::TRACE);
+    }
+
+    for target in legacy_debug_targets_from(env_names::is_set) {
+        log_targets = log_targets.with_target(target, LevelFilter::DEBUG);
     }
 
     let log_writer = make_writer(opts.log_file.as_deref())?;

@@ -502,12 +502,16 @@ unsafe extern "C" fn send_packet(buf: *const c_void, len: usize, opaque: *mut c_
 }
 
 unsafe extern "C" fn guest_error(msg: *const c_char, _opaque: *mut c_void) {
-    if msg.is_null() || std::env::var_os("RHETSIM_SLIRP_DEBUG").is_none() {
+    if msg.is_null() {
         return;
     }
     // SAFETY: libslirp passes a NUL-terminated message.
     let message = unsafe { CStr::from_ptr(msg) };
-    eprintln!("slirp: {}", message.to_string_lossy());
+    tracing::debug!(
+        target: "rhetsim::slirp",
+        message = %message.to_string_lossy(),
+        "slirp guest error"
+    );
 }
 
 unsafe extern "C" fn clock_get_ns(opaque: *mut c_void) -> i64 {

@@ -94,9 +94,13 @@ pub struct MttcgTuning {
 
 impl MttcgTuning {
     /// Convert guest timer ticks to nanoseconds on this timebase.
+    ///
+    /// Uses a `u128` intermediate so non-divisible timebases do not truncate
+    /// the nanosecond-per-tick ratio before multiplication.
     pub fn ticks_to_ns(&self, ticks: u64) -> u64 {
-        let hz = self.timebase_hz.max(1);
-        ticks.saturating_mul(1_000_000_000 / hz)
+        let hz = u128::from(self.timebase_hz.max(1));
+        let ns = u128::from(ticks).saturating_mul(1_000_000_000) / hz;
+        ns.min(u128::from(u64::MAX)) as u64
     }
 
     fn sleep_ticks(&self, ticks: u64) {

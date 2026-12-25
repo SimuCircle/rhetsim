@@ -46,12 +46,13 @@ impl IoPortDevice for PmTimerPort {
             8 => self.state.pm_ticks(),
             _ => 0,
         };
-        if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
-            eprintln!(
-                "pm read port={port:#x} value={value:#x} enabled={}",
-                self.state.acpi_enabled()
-            );
-        }
+        tracing::debug!(
+            target: "rhetsim::x86",
+            port,
+            value,
+            enabled = self.state.acpi_enabled(),
+            "x86 PM timer read"
+        );
         let bytes = value.to_le_bytes();
         for (index, byte) in data.iter_mut().enumerate() {
             *byte = bytes.get(index).copied().unwrap_or(0);
@@ -159,9 +160,7 @@ impl IoPortDevice for SmiPort {
             return false;
         }
         if let Some(&value) = data.first() {
-            if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
-                eprintln!("pm write port={port:#x} value={value:#x}");
-            }
+            tracing::debug!(target: "rhetsim::x86", port, value, "x86 PM write");
             match value {
                 0xf1 => self.state.set_acpi_enabled(true),
                 0xf0 => self.state.set_acpi_enabled(false),
@@ -270,13 +269,9 @@ impl IoPortDevice for S5Port {
         let len = data.len().min(4);
         bytes[..len].copy_from_slice(&data[..len]);
         let value = u32::from_le_bytes(bytes);
-        if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
-            eprintln!("pm write port={port:#x} value={value:#x}");
-        }
+        tracing::debug!(target: "rhetsim::x86", port, value, "x86 PM write");
         if value & (1 << 13) != 0 && (value >> 10) & 0x7 == 0 {
-            if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
-                eprintln!("x86 guest shutdown requested via port {port:#x}");
-            }
+            tracing::debug!(target: "rhetsim::x86", port, "x86 guest shutdown requested");
             self.state.request_power(PioPowerAction::PowerOff);
             self.exit.request(ExitKind::PowerOff);
         }
@@ -387,9 +382,7 @@ pub(crate) struct ResetPort {
 
 impl ResetPort {
     fn trigger(&self, port: u16) {
-        if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
-            eprintln!("x86 guest reset requested via port {port:#x}");
-        }
+        tracing::debug!(target: "rhetsim::x86", port, "x86 guest reset requested");
         self.state.request_power(PioPowerAction::Reset);
         self.exit.request(ExitKind::Reset);
     }

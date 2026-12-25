@@ -11,7 +11,12 @@ impl KvmCpu {
         let mut ports = self.debug_ports.lock_or_recover();
         let count = ports.entry(port).or_insert(0);
         if *count < 3 {
-            eprintln!("x86 io {} port={port:#x}", if out { "out" } else { "in" });
+            tracing::debug!(
+                target: "rhetsim::x86",
+                port,
+                direction = if out { "out" } else { "in" },
+                "x86 KVM I/O port"
+            );
         }
         *count += 1;
     }
@@ -24,7 +29,7 @@ impl KvmCpu {
         let mut ports: Vec<_> = ports.iter().collect();
         ports.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
         for (port, count) in ports.into_iter().take(12) {
-            eprintln!("x86 io port {port:#x}: {count}");
+            tracing::debug!(target: "rhetsim::x86", port, count, "x86 KVM I/O count");
         }
     }
 
@@ -69,7 +74,7 @@ impl KvmCpu {
                 self.dump_io_ports();
                 if self.debug_io {
                     if let Ok(regs) = vcpu.get_regs() {
-                        eprintln!(
+                        tracing::debug!(target: "rhetsim::x86",
                             "x86 max-exits rip={:#x} rflags={:#x}",
                             regs.rip, regs.rflags
                         );
@@ -77,27 +82,27 @@ impl KvmCpu {
                             let base = FIRMWARE_TOP - fw.size() as u64;
                             if regs.rip >= base && regs.rip < FIRMWARE_TOP {
                                 if let Ok(bytes) = fw.read(regs.rip - base, 16) {
-                                    eprintln!("x86 firmware bytes at rip: {bytes:02x?}");
+                                    tracing::debug!(target: "rhetsim::x86", "x86 firmware bytes at rip: {bytes:02x?}");
                                 }
                             }
                         }
                         let start = regs.rip.saturating_sub(16);
                         if let Ok(bytes) = self.mem.read(start, 48) {
-                            eprintln!("x86 DRAM @ {start:#x}: {bytes:02x?}");
+                            tracing::debug!(target: "rhetsim::x86", "x86 DRAM @ {start:#x}: {bytes:02x?}");
                         }
-                        eprintln!("x86 rsp={:#x}", regs.rsp);
+                        tracing::debug!(target: "rhetsim::x86", "x86 rsp={:#x}", regs.rsp);
                         if let Ok(stack) = self.mem.read(regs.rsp, 48) {
-                            eprintln!("x86 stack @ {:#x}: {stack:02x?}", regs.rsp);
+                            tracing::debug!(target: "rhetsim::x86", "x86 stack @ {:#x}: {stack:02x?}", regs.rsp);
                             let ret = u64::from_le_bytes(stack[..8].try_into().unwrap_or_default());
-                            eprintln!("x86 return address: {ret:#x}");
+                            tracing::debug!(target: "rhetsim::x86", "x86 return address: {ret:#x}");
                             let start = ret.saturating_sub(24);
                             if let Ok(code) = self.mem.read(start, 64) {
-                                eprintln!("x86 caller @ {start:#x}: {code:02x?}");
+                                tracing::debug!(target: "rhetsim::x86", "x86 caller @ {start:#x}: {code:02x?}");
                             }
                         }
                     }
                     if let Ok(sregs) = vcpu.get_sregs() {
-                        eprintln!(
+                        tracing::debug!(target: "rhetsim::x86",
                             "x86 max-exits cr0={:#x} cr3={:#x} cr4={:#x} efer={:#x} cs={:#x} base={:#x} l={}",
                             sregs.cr0,
                             sregs.cr3,
@@ -145,9 +150,11 @@ impl KvmCpu {
                     }
                     self.flush_console();
                     if self.host.take_power_request().is_some() {
-                        if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
-                            eprintln!("x86 guest shutdown requested via port {port:#x}");
-                        }
+                        tracing::debug!(
+                            target: "rhetsim::x86",
+                            port,
+                            "x86 guest shutdown requested"
+                        );
                         self.halted = true;
                         if self.console {
                             let _ = std::io::stdout().flush();

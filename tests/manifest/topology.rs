@@ -563,6 +563,14 @@ fn quick_presets_are_declarative_data() {
     ] {
         assert!(presets.device(key).is_some(), "missing device {key}");
     }
+    let error = presets
+        .require_device("missing-device")
+        .expect_err("unknown template must fail");
+    assert!(matches!(
+        error,
+        rhetsim_core::error::RhetError::InvalidConfig(_)
+    ));
+    assert!(error.to_string().contains("missing-device"), "{error}");
     let blk = presets.device("virtio-blk").expect("virtio-blk template");
     assert!(blk.pci && blk.repeatable);
     assert_eq!(blk.config.get("backend").map(String::as_str), Some("file"));

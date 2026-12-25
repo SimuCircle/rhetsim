@@ -571,6 +571,15 @@ fn path_text(path: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+fn preset_device<'a>(
+    presets: &'a rhetsim_manifest::quick_presets::QuickPresets,
+    key: &str,
+) -> Result<&'a rhetsim_manifest::quick_presets::QuickDeviceTemplate, String> {
+    presets
+        .require_device(key)
+        .map_err(|error| error.to_string())
+}
+
 pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manifest, String> {
     let x86 = overrides
         .x86
@@ -699,7 +708,7 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
     let dpu_inner = x86.riscv_soc_virtio_inner || dpu_vdpa;
     let dpu_blk = x86.riscv_soc_virtio_blk || dpu_inner;
     let dpu_iommu = x86.riscv_soc_iommu || dpu_vdpa;
-    let iommu_template = presets.require_device("virtio-iommu");
+    let iommu_template = preset_device(presets, "virtio-iommu")?;
     let iommu_id = if x86.virtio_iommu || dpu_iommu {
         Some(iommu_template.id.clone())
     } else {
@@ -707,7 +716,7 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
     };
     let mut connections: Vec<IrqConnectionDesc> = Vec::new();
     let mut next_gsi = u32::from(rhetsim_pci::ROOT_PORT_GSI_BASE);
-    let blk_template = presets.require_device("virtio-blk");
+    let blk_template = preset_device(presets, "virtio-blk")?;
     for (index, path) in disks.iter().enumerate() {
         add_x86_pci_unit(
             &mut manifest,
@@ -734,7 +743,7 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
         None
     };
     if x86.virtio_console {
-        let template = presets.require_device("virtio-console");
+        let template = preset_device(presets, "virtio-console")?;
         add_x86_pci_unit(
             &mut manifest,
             &mut connections,
@@ -745,7 +754,7 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
         );
     }
     if x86.virtio_rng {
-        let template = presets.require_device("virtio-rng");
+        let template = preset_device(presets, "virtio-rng")?;
         add_x86_pci_unit(
             &mut manifest,
             &mut connections,
@@ -757,7 +766,7 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
     }
     if x86.virtio_net {
         let backend = x86.net_backend.as_deref().unwrap_or("null");
-        let template = presets.require_device("virtio-net");
+        let template = preset_device(presets, "virtio-net")?;
         add_x86_pci_unit(
             &mut manifest,
             &mut connections,
@@ -796,7 +805,7 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
         if let Some(vf_net) = x86.riscv_soc_vf_net.as_deref() {
             entries.push(("vf_net", json!(vf_net)));
         }
-        let template = presets.require_device("dpu");
+        let template = preset_device(presets, "dpu")?;
         manifest.units.push(unit(
             &template.id,
             &template.kind,

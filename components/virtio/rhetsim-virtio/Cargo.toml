@@ -2,8 +2,10 @@
 name = "rhetsim-virtio"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.88"
 
 [dependencies]
+tracing = { workspace = true }
 rhetsim-kit = { workspace = true }
 rhetsim-pci = { workspace = true }
 rhetsim-virtio-api = { workspace = true }

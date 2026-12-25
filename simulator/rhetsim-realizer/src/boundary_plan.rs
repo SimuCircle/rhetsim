@@ -836,7 +836,7 @@ impl BoundarySet {
     pub(crate) fn attach_external_buses_for_domain(
         &mut self,
         path: &DomainPath,
-        buses: &std::collections::HashMap<String, Arc<MemBus>>,
+        buses: &std::collections::BTreeMap<String, Arc<MemBus>>,
     ) -> RhetResult<()> {
         let bindings: Vec<(String, String)> = self
             .external_bus_bindings

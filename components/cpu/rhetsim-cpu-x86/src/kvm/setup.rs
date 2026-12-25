@@ -262,7 +262,7 @@ impl KvmCpu {
             serial_input: false,
             serial_stop: Arc::new(AtomicBool::new(false)),
             serial_thread: None,
-            debug_io: std::env::var_os("RHETSIM_X86_DEBUG").is_some(),
+            debug_io: tracing::enabled!(target: "rhetsim::x86", tracing::Level::DEBUG),
             debug_ports: Mutex::new(std::collections::HashMap::new()),
             console: false,
             mode,

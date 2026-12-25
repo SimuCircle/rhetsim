@@ -469,9 +469,13 @@ impl VirtioPci {
         let Some(gsi) = self.intx_gsi else {
             return;
         };
-        if std::env::var_os("RHETSIM_INTX_DEBUG").is_some() {
-            eprintln!("virtio-intx assert bdf={:?} pin={pin} gsi={gsi}", self.bdf);
-        }
+        tracing::debug!(
+            target: "rhetsim::virtio::pci",
+            bdf = ?self.bdf,
+            pin,
+            gsi,
+            "virtio INTx assert"
+        );
         if pin == 0 {
             return;
         }
@@ -487,9 +491,12 @@ impl VirtioPci {
             return;
         }
         if let Some(gsi) = self.intx_line.take() {
-            if std::env::var_os("RHETSIM_INTX_DEBUG").is_some() {
-                eprintln!("virtio-intx clear bdf={:?} gsi={gsi}", self.bdf);
-            }
+            tracing::debug!(
+                target: "rhetsim::virtio::pci",
+                bdf = ?self.bdf,
+                gsi,
+                "virtio INTx clear"
+            );
             let _ = self.msi.set_irq_line(gsi, false);
         }
     }

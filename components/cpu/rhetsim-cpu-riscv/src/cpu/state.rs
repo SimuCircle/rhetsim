@@ -51,7 +51,7 @@ pub struct RiscvCpu {
     pub(crate) dram_host_ptr: Option<(usize, u64, u64)>,
     /// Page fault raised by a JIT data-access helper, delivered on block exit.
     pub(crate) jit_fault: Option<(u64, u64)>,
-    // Diagnostic counters, printed when RHETSIM_JIT_STATS is set.
+    // Diagnostic counters emitted at DEBUG under the `rhetsim::jit` target.
     pub(crate) slow_loads: u64,
     pub(crate) slow_stores: u64,
     pub(crate) sfence_count: u64,

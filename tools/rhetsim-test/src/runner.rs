@@ -146,7 +146,7 @@ fn parse_args(args: &[String]) -> Result<Options, i32> {
 }
 
 fn default_manifest_path() -> Result<PathBuf, i32> {
-    if let Ok(src) = std::env::var("RHETSIM_SRC") {
+    if let Ok(src) = std::env::var(rhetsim_core::diag::env::SRC) {
         let candidate = PathBuf::from(src).join("Cargo.toml");
         if candidate.is_file() {
             return Ok(candidate);

@@ -10,6 +10,7 @@
 use crate::execute::BuiltPlatform;
 use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::unit::BootSide;
+use rhetsim_kit::unit::{MachineCoreControlCapability, Unit};
 use rhetsim_kit::{
     BoundaryProbe, BoundarySideId, DomainPath, DomainPowerState, ExecutionScopeState, PowerAction,
 };
@@ -369,5 +370,24 @@ impl BootBackend for PlatformBootBackend<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// Apply explicit JIT enable/threshold controls to executable units.
+pub fn apply_jit_controls(
+    units: &mut [Box<dyn Unit>],
+    jit_disabled: bool,
+    hot_threshold: Option<u32>,
+) {
+    for unit in units {
+        let Some(c) = unit.capability_mut::<MachineCoreControlCapability>() else {
+            continue;
+        };
+        if jit_disabled {
+            c.set_jit_enabled(false);
+        }
+        if let Some(t) = hot_threshold {
+            c.set_jit_hot_threshold(t);
+        }
     }
 }

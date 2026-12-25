@@ -382,16 +382,13 @@ impl PciHost {
         let Some((bdf, register)) = self.decode_ecam(addr, data.len()) else {
             return false;
         };
-        let debug = std::env::var_os("RHETSIM_X86_DEBUG").is_some();
-        if debug {
-            eprintln!(
-                "pci ecam_read {:02x}:{:02x}.{} reg={register:#x} size={}",
-                bdf.0,
-                bdf.1,
-                bdf.2,
-                data.len()
-            );
-        }
+        tracing::debug!(
+            target: "rhetsim::pci",
+            bdf = ?bdf,
+            register,
+            size = data.len(),
+            "pci ecam read"
+        );
         let mut offset = 0;
         while offset < data.len() {
             let size = (data.len() - offset).min(4);
@@ -409,9 +406,7 @@ impl PciHost {
             }
             offset += size;
         }
-        if debug {
-            eprintln!("  -> data={data:02x?}");
-        }
+        tracing::debug!(target: "rhetsim::pci", data = ?data, "pci ecam read result");
         true
     }
 
@@ -420,13 +415,13 @@ impl PciHost {
         let Some((bdf, register)) = self.decode_ecam(addr, data.len()) else {
             return false;
         };
-        let debug = std::env::var_os("RHETSIM_X86_DEBUG").is_some();
-        if debug {
-            eprintln!(
-                "pci ecam_write {:02x}:{:02x}.{} reg={register:#x} data={data:02x?}",
-                bdf.0, bdf.1, bdf.2
-            );
-        }
+        tracing::debug!(
+            target: "rhetsim::pci",
+            bdf = ?bdf,
+            register,
+            data = ?data,
+            "pci ecam write"
+        );
         let mut offset = 0;
         while offset < data.len() {
             let size = (data.len() - offset).min(4);
@@ -477,14 +472,13 @@ impl PciHost {
         if data.is_empty() {
             return true;
         }
-        let debug = std::env::var_os("RHETSIM_X86_DEBUG").is_some();
-        if debug {
-            eprintln!(
-                "pci io_read port={port:#x} size={} addr={:#010x}",
-                data.len(),
-                self.config_address
-            );
-        }
+        tracing::debug!(
+            target: "rhetsim::pci",
+            port,
+            size = data.len(),
+            address = self.config_address,
+            "pci io read"
+        );
         let mut offset = 0usize;
         while offset < data.len() {
             let current = usize::from(port) + offset;
@@ -516,9 +510,7 @@ impl PciHost {
             }
             offset += len;
         }
-        if debug {
-            eprintln!("  -> data={data:02x?}");
-        }
+        tracing::debug!(target: "rhetsim::pci", data = ?data, "pci io read result");
         true
     }
 
@@ -531,10 +523,12 @@ impl PciHost {
         if data.is_empty() {
             return true;
         }
-        let debug = std::env::var_os("RHETSIM_X86_DEBUG").is_some();
-        if debug {
-            eprintln!("pci io_write port={port:#x} data={data:02x?}");
-        }
+        tracing::debug!(
+            target: "rhetsim::pci",
+            port,
+            data = ?data,
+            "pci io write"
+        );
         const ADDRESS_MASK: u32 = 0x80ff_fffc;
         let mut offset = 0usize;
         while offset < data.len() {
@@ -549,9 +543,11 @@ impl PciHost {
                     self.config_address = (self.config_address & !mask) | (byte << shift);
                 }
                 self.config_address &= ADDRESS_MASK;
-                if debug {
-                    eprintln!("  config_address -> {:#010x}", self.config_address);
-                }
+                tracing::debug!(
+                    target: "rhetsim::pci",
+                    address = self.config_address,
+                    "pci config address"
+                );
                 offset += len;
                 continue;
             }

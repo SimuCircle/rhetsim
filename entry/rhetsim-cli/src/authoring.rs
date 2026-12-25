@@ -43,7 +43,7 @@ fn validate_component_name(name: &str) -> Result<(), CliError> {
 
 fn simulator_root() -> Option<PathBuf> {
     let valid = |path: &Path| path.join("foundation/rhetsim-kit/Cargo.toml").is_file();
-    if let Some(path) = std::env::var_os("RHETSIM_SRC") {
+    if let Some(path) = std::env::var_os(rhetsim_core::diag::env::SRC) {
         let path = PathBuf::from(path);
         if valid(&path) {
             return Some(path);
@@ -262,7 +262,7 @@ pub(crate) fn conformance_command(parsed: &ParsedArgs) -> Result<(), CliError> {
             dir.display()
         )));
     }
-    let (report_dir, temporary) = match std::env::var_os("RHETSIM_CONFORMANCE_DIR") {
+    let (report_dir, temporary) = match std::env::var_os(rhetsim_core::diag::env::CONFORMANCE_DIR) {
         Some(path) => (PathBuf::from(path), false),
         None => {
             let pid = std::process::id();

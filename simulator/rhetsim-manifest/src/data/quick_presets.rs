@@ -1,5 +1,6 @@
 //! Declarative quick-mode role identifiers and device templates.
 
+use rhetsim_core::error::{RhetError, RhetResult};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -55,9 +56,13 @@ impl QuickPresets {
     }
 
     /// Look up a required quick device template.
-    pub fn require_device(&self, key: &str) -> &QuickDeviceTemplate {
-        self.device(key)
-            .unwrap_or_else(|| panic!("missing quick device template '{key}'"))
+    ///
+    /// Embedded preset data missing a required template is a structured
+    /// configuration error, never a panic on the production path.
+    pub fn require_device(&self, key: &str) -> RhetResult<&QuickDeviceTemplate> {
+        self.device(key).ok_or_else(|| {
+            RhetError::InvalidConfig(format!("missing quick device template '{key}'"))
+        })
     }
 }
 

@@ -225,7 +225,7 @@ pub struct KvmCpu {
     /// Stop latch and join handle for the optional COM1 stdin reader.
     serial_stop: Arc<AtomicBool>,
     serial_thread: Option<std::thread::JoinHandle<()>>,
-    /// Debug: count I/O port accesses when RHETSIM_X86_DEBUG is set.
+    /// Debug: count I/O port accesses when the `rhetsim::x86` DEBUG target is enabled.
     debug_io: bool,
     debug_ports: Mutex<std::collections::HashMap<u16, u64>>,
     /// Mirror COM1 bytes to stdout while the guest runs (CLI manifest mode).

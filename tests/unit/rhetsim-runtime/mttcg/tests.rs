@@ -990,3 +990,15 @@ fn div_clock_excludes_parked_harts_from_active_count() {
         "parked sibling must not be counted as active: {seen:?}"
     );
 }
+
+#[test]
+fn ticks_to_ns_uses_exact_u128_math_for_non_divisible_timebases() {
+    let mut tuning = tuning();
+    tuning.timebase_hz = 3_333_333;
+    // The old integer ratio (1e9 / hz = 300) produced 999_999_900 here.
+    assert_eq!(tuning.ticks_to_ns(3_333_333), 1_000_000_000);
+    assert_eq!(tuning.ticks_to_ns(1), 300);
+    tuning.timebase_hz = 24_000_000;
+    assert_eq!(tuning.ticks_to_ns(24_000_000), 1_000_000_000);
+    assert_eq!(tuning.ticks_to_ns(u64::MAX), u64::MAX);
+}

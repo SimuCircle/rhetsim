@@ -3,7 +3,7 @@
 use crate::error::{RhetError, RhetResult};
 use crate::irq::{IrqLine, IrqSink};
 use crate::unit::UnitId;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// 预留的中断连接记录；保留源端信息供后续动态重连和查询使用。
@@ -50,17 +50,17 @@ impl IrqBus {
 
 /// 全局中断路由器：集中管理所有 IrqBus 的中断连接
 pub struct IrqRouter {
-    buses: HashMap<String, IrqBus>,
+    buses: BTreeMap<String, IrqBus>,
     /// (unit_id, port_name) → IrqLine
-    lines: HashMap<(String, String), IrqLine>,
+    lines: BTreeMap<(String, String), IrqLine>,
 }
 
 impl IrqRouter {
     /// 创建空的中断路由器
     pub fn new() -> Self {
         Self {
-            buses: HashMap::new(),
-            lines: HashMap::new(),
+            buses: BTreeMap::new(),
+            lines: BTreeMap::new(),
         }
     }
 

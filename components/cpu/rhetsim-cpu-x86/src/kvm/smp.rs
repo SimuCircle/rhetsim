@@ -106,34 +106,46 @@ fn set_smp_error(shared: &SmpShared, message: String) {
     shared.stop.request();
 }
 
-/// Print a vCPU's architectural state when `RHETSIM_X86_DEBUG` is set.
+/// Emit a vCPU's architectural state at debug level under `rhetsim::x86`.
 fn dump_vcpu_state(vcpu: &VcpuFd, index: usize) {
-    if std::env::var_os("RHETSIM_X86_DEBUG").is_none() {
-        return;
-    }
     if let Ok(regs) = vcpu.get_regs() {
-        eprintln!(
-            "vcpu{index}: rip={:#x} rsp={:#x} rflags={:#x} rax={:#x} rbx={:#x} rcx={:#x} rdx={:#x}",
-            regs.rip, regs.rsp, regs.rflags, regs.rax, regs.rbx, regs.rcx, regs.rdx
+        tracing::debug!(
+            target: "rhetsim::x86",
+            index,
+            rip = regs.rip,
+            rsp = regs.rsp,
+            rflags = regs.rflags,
+            rax = regs.rax,
+            rbx = regs.rbx,
+            rcx = regs.rcx,
+            rdx = regs.rdx,
+            "x86 vCPU registers"
         );
     }
     if let Ok(sregs) = vcpu.get_sregs() {
-        eprintln!(
-            "vcpu{index}: cr0={:#x} cr3={:#x} cr4={:#x} efer={:#x}",
-            sregs.cr0, sregs.cr3, sregs.cr4, sregs.efer
+        tracing::debug!(
+            target: "rhetsim::x86",
+            index,
+            cr0 = sregs.cr0,
+            cr3 = sregs.cr3,
+            cr4 = sregs.cr4,
+            efer = sregs.efer,
+            "x86 vCPU control registers"
         );
     }
     if let Ok(mp) = vcpu.get_mp_state() {
-        eprintln!("vcpu{index}: mp_state={}", mp.mp_state);
+        tracing::debug!(target: "rhetsim::x86", index, state = ?mp.mp_state, "x86 vCPU MP state");
     }
     if let Ok(lapic) = vcpu.get_lapic() {
         let pending = |range: std::ops::Range<usize>| {
             lapic.regs[range].iter().filter(|&&byte| byte != 0).count()
         };
-        eprintln!(
-            "vcpu{index}: lapic isr_bytes={} irr_bytes={}",
-            pending(0x100..0x110),
-            pending(0x200..0x210)
+        tracing::debug!(
+            target: "rhetsim::x86",
+            index,
+            isr_bytes = pending(0x100..0x110),
+            irr_bytes = pending(0x200..0x210),
+            "x86 vCPU LAPIC pending bytes"
         );
     }
 }
@@ -180,9 +192,12 @@ fn run_vcpu_loop(shared: &SmpShared, vcpu: &mut VcpuFd, index: usize) {
                     }
                 }
                 if shared.host.take_power_request().is_some() {
-                    if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
-                        eprintln!("x86 vCPU{index}: shutdown requested via port {port:#x}");
-                    }
+                    tracing::debug!(
+                        target: "rhetsim::x86",
+                        index,
+                        port,
+                        "x86 vCPU shutdown requested"
+                    );
                     shared.halted.store(true, Ordering::Relaxed);
                     shared.stop.request();
                     break;
@@ -337,7 +352,10 @@ impl KvmCpu {
             })
             .collect();
 
-        let deadline = Instant::now() + timeout;
+        let now = Instant::now();
+        let deadline = now
+            .checked_add(timeout.min(Duration::from_secs(24 * 3600)))
+            .unwrap_or(now);
         // Drain soon enough that short scheduler quanta are not stretched.
         let poll = Duration::from_millis(5)
             .min(timeout / 8)

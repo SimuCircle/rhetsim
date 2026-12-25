@@ -1344,6 +1344,15 @@ fn external_boundary_determinism_and_multi_instance_isolation() {
     assert!(jsonl_a.contains("boundary.ext.irq"));
     assert!(jsonl_a.contains("boundary.ext.local_mem"));
 
+    // Observed and regular external-boundary events share the Timeline
+    // retention cap instead of growing without bound.
+    let capped = Arc::new(Mutex::new(Timeline::with_max_events(7, 2)));
+    assert_eq!(run(Arc::clone(&capped), 0x11), [0x11, 0x11]);
+    let guard = capped.lock().unwrap();
+    assert_eq!(guard.len(), 2);
+    assert!(guard.truncated() > 0);
+    assert!(guard.to_jsonl().contains("\"truncated\":"));
+
     // Multi-instance isolation: two boundaries have independent adapter state.
     let build_one = build_external(
         vec![external_window(0, WindowSide::A, 0x1000, 0x1000, 0x2000)],

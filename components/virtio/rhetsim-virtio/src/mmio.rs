@@ -108,18 +108,13 @@ impl VirtioMmio {
         }
     }
 
-    fn debug_enabled() -> bool {
-        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ENABLED.get_or_init(|| std::env::var_os("RHETSIM_VIRTIO_DEBUG").is_some())
-    }
-
     fn queue(state: &State) -> Option<&Queue> {
         state.queues.get(state.queue_select as usize)
     }
 
     fn read_word(&self, state: &State, offset: u64) -> u32 {
-        if Self::debug_enabled() && offset < CONFIG_SPACE {
-            eprintln!("virtio-mmio: rd {offset:#05x}");
+        if offset < CONFIG_SPACE {
+            tracing::trace!(target: "rhetsim::virtio::mmio", offset, "virtio-mmio read");
         }
         let queue = Self::queue(state);
         match offset {
@@ -167,9 +162,12 @@ impl VirtioMmio {
                 for index in 0..4 {
                     word |= u32::from(backend.config_read(base + index)) << (index * 8);
                 }
-                if Self::debug_enabled() {
-                    eprintln!("virtio-mmio: config read +{base:#x} -> {word:#010x}");
-                }
+                tracing::trace!(
+                    target: "rhetsim::virtio::mmio",
+                    base,
+                    word,
+                    "virtio-mmio config read"
+                );
                 word
             }
             _ => 0,
@@ -209,9 +207,7 @@ impl VirtioMmio {
     }
 
     fn write_word(&self, offset: u64, value: u32) {
-        if Self::debug_enabled() {
-            eprintln!("virtio-mmio: wr {offset:#05x} <- {value:#x}");
-        }
+        tracing::trace!(target: "rhetsim::virtio::mmio", offset, value, "virtio-mmio write");
         match offset {
             0x050 => {
                 self.notify_queue(value as u16);
@@ -357,16 +353,17 @@ impl VirtioMmio {
         if interrupt {
             let _ = self.irq.raise();
         }
-        if Self::debug_enabled() {
-            eprintln!("virtio-mmio: notify queue {index} processed={processed}");
-        }
+        tracing::debug!(
+            target: "rhetsim::virtio::mmio",
+            index,
+            processed,
+            "virtio-mmio notify"
+        );
     }
 
     fn write_status(&self, requested: u8) {
         let _notify = self.notify_lock.lock_or_recover();
-        if Self::debug_enabled() {
-            eprintln!("virtio-mmio: status write {requested:#x}");
-        }
+        tracing::debug!(target: "rhetsim::virtio::mmio", requested, "virtio-mmio status write");
         if requested == 0 {
             {
                 let mut state = self.state.lock_or_recover();

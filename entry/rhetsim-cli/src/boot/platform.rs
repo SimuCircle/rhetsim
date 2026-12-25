@@ -73,6 +73,7 @@ pub(crate) struct PreparedBoot {
     pub(crate) mttcg: MttcgConfig,
     pub(crate) mttcg_active: bool,
     pub(crate) jit_disabled: bool,
+    pub(crate) jit_hot_threshold: Option<u32>,
     pub(crate) big_core: Option<BigCoreImage>,
     pub(crate) local_core_view: bool,
     pub(crate) max_steps: u64,

@@ -51,10 +51,11 @@ pub(crate) fn finish(output: &TimelineOutput) {
             let summary = timeline.summary();
             info!(
                 target: "timeline",
-                "timeline: {} events ({} observed) -> {} (seed={}, digest={:016x}, \
+                "timeline: {} events ({} observed, {} truncated) -> {} (seed={}, digest={:016x}, \
                  span={}..{} ns)",
                 summary.events,
                 summary.observed,
+                summary.truncated,
                 output.path.display(),
                 timeline.seed(),
                 summary.digest,

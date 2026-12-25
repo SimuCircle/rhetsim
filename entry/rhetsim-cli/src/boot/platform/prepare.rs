@@ -346,6 +346,7 @@ impl PreparedBoot {
         let trace_jit_disabled = diag.trace_enabled(rhetsim_core::diag::TraceCategory::Exec)
             || diag.trace_enabled(rhetsim_core::diag::TraceCategory::Cpu);
         let no_jit = parsed.flag("--no-jit");
+        let jit_hot_threshold = crate::jit::hot_threshold(parsed)?;
         let jit_disabled = trace_jit_disabled || no_jit;
         let no_init_early_stop = parsed.flag("--no-init-early-stop");
 
@@ -407,6 +408,7 @@ impl PreparedBoot {
             mttcg,
             mttcg_active,
             jit_disabled,
+            jit_hot_threshold,
             big_core,
             local_core_view,
             max_steps,

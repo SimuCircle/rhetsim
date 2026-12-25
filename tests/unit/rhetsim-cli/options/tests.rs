@@ -694,3 +694,21 @@ fn parsed_args_reject_unknown_missing_and_flag_values() {
         .expect_err("flag value accepted");
     assert!(error.contains("--no-jit"), "{error}");
 }
+
+#[test]
+fn non_divisible_timebase_uses_exact_u128_conversion() {
+    // 3.333333 MHz: 1000 ms is exactly 3_333_333 ticks, not 3_333 * 1000.
+    assert_eq!(
+        rhetsim_cli::timebase::millis_to_ticks(1000, 3_333_333),
+        3_333_333
+    );
+    assert_eq!(rhetsim_cli::timebase::millis_to_ticks(3, 3_333_333), 9_999);
+    assert_eq!(
+        rhetsim_cli::timebase::millis_to_ticks(1000, 24_000_000),
+        24_000_000
+    );
+    assert_eq!(
+        rhetsim_cli::timebase::millis_to_ticks(u64::MAX, u64::MAX),
+        u64::MAX
+    );
+}

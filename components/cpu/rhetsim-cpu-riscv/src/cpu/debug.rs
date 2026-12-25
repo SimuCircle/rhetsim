@@ -211,7 +211,7 @@ impl DebugBackend for RiscvCpu {
 
 impl Drop for RiscvCpu {
     fn drop(&mut self) {
-        if std::env::var_os("RHETSIM_JIT_STATS").is_none() {
+        if !tracing::enabled!(target: "rhetsim::jit", tracing::Level::DEBUG) {
             return;
         }
         let (compiles, executions, invalidations) =
@@ -232,24 +232,23 @@ impl Drop for RiscvCpu {
             .map(|jit| jit.hot_threshold())
             .unwrap_or(0);
         let tier_skips = self.jit.as_ref().map(|jit| jit.tier_skips()).unwrap_or(0);
-        eprintln!(
-            "jit-stats hart={} execs={} compiles={} invalidations={} \
-             compile_ms={:.1} avg_compile_us={:.1} fast_hits={} fast_misses={} \
-             hot={} tier_skips={} slow_loads={} slow_stores={} sfence={} satp={}",
-            self.csr.mhartid,
-            executions,
+        tracing::debug!(
+            target: "rhetsim::jit",
+            hart = self.csr.mhartid,
+            execs = executions,
             compiles,
             invalidations,
-            compile_ns as f64 / 1_000_000.0,
-            compile_ns as f64 / compiles.max(1) as f64 / 1_000.0,
+            compile_ms = compile_ns as f64 / 1_000_000.0,
+            avg_compile_us = compile_ns as f64 / compiles.max(1) as f64 / 1_000.0,
             fast_hits,
             fast_misses,
-            hot_threshold,
+            hot = hot_threshold,
             tier_skips,
-            self.slow_loads,
-            self.slow_stores,
-            self.sfence_count,
-            self.satp_writes
+            slow_loads = self.slow_loads,
+            slow_stores = self.slow_stores,
+            sfence = self.sfence_count,
+            satp = self.satp_writes,
+            "jit-stats"
         );
     }
 }

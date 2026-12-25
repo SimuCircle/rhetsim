@@ -25,10 +25,6 @@ pub const VIRTQ_DESC_F_WRITE: u16 = 2;
 /// Per-descriptor and per-request cap for guest-supplied virtio-iommu data.
 const MAX_REQUEST_LEN: usize = 1 << 20;
 
-fn iommu_debug() -> bool {
-    std::env::var_os("RHETSIM_IOMMU_DEBUG").is_some()
-}
-
 pub struct VirtioIommu {
     program: Arc<dyn IommuProgram>,
     /// Endpoints attached through this device; reset detaches only these.
@@ -73,9 +69,12 @@ impl VirtioIommu {
                 }
                 let domain = u32::from_le_bytes(request[4..8].try_into().unwrap());
                 let endpoint = u32::from_le_bytes(request[8..12].try_into().unwrap());
-                if iommu_debug() {
-                    eprintln!("iommu: attach endpoint {endpoint} domain {domain}");
-                }
+                tracing::debug!(
+                    target: "rhetsim::virtio::iommu",
+                    endpoint,
+                    domain,
+                    "iommu attach"
+                );
                 {
                     let attached = self.attached_endpoints.lock_or_recover();
                     if !attached.contains(&endpoint)
@@ -100,9 +99,7 @@ impl VirtioIommu {
                     return VIRTIO_IOMMU_S_INVAL;
                 }
                 let endpoint = u32::from_le_bytes(request[8..12].try_into().unwrap());
-                if iommu_debug() {
-                    eprintln!("iommu: detach endpoint {endpoint}");
-                }
+                tracing::debug!(target: "rhetsim::virtio::iommu", endpoint, "iommu detach");
                 if self.program.detach(endpoint).is_err() {
                     return VIRTIO_IOMMU_S_INVAL;
                 }
@@ -131,11 +128,15 @@ impl VirtioIommu {
                     read: flags & VIRTIO_IOMMU_MAP_F_READ != 0,
                     write: flags & VIRTIO_IOMMU_MAP_F_WRITE != 0,
                 };
-                if iommu_debug() {
-                    eprintln!(
-                        "iommu: map domain {domain} virt {virt_start:#x}..{virt_end:#x} phys {phys_start:#x} flags={flags:#x}"
-                    );
-                }
+                tracing::debug!(
+                    target: "rhetsim::virtio::iommu",
+                    domain,
+                    virt_start,
+                    virt_end,
+                    phys_start,
+                    flags,
+                    "iommu map"
+                );
                 if self
                     .program
                     .map(DomainId(domain), virt_start, virt_end, phys_start, perms)

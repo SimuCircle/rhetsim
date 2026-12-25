@@ -153,12 +153,14 @@ pub(crate) fn prepare_console(
              instantiated when its output is captured)",
         ));
     }
-    let uart_input_at = parsed
-        .num_checked("--uart-input-delay-ms", 0)?
-        .saturating_mul(timebase_hz / 1000);
-    let aux_input_at = parsed
-        .num_checked("--aux-uart-input-delay-ms", 0)?
-        .saturating_mul(timebase_hz / 1000);
+    let uart_input_at = crate::timebase::millis_to_ticks(
+        parsed.num_checked("--uart-input-delay-ms", 0)?,
+        timebase_hz,
+    );
+    let aux_input_at = crate::timebase::millis_to_ticks(
+        parsed.num_checked("--aux-uart-input-delay-ms", 0)?,
+        timebase_hz,
+    );
     let timed_uart_inputs = parse_timed_uart_inputs(parsed, "--uart-input-at", timebase_hz)?;
     let timed_aux_inputs = parse_timed_uart_inputs(parsed, "--aux-uart-input-at", timebase_hz)?;
     let child_uart_inputs = parse_child_uart_inputs(parsed, timebase_hz, active_children)
@@ -177,7 +179,7 @@ pub(crate) fn prepare_console(
                 .trim()
                 .parse()
                 .map_err(|_| cli::CliError::usage(format!("invalid --dump-mem-at-ms '{value}'")))?;
-            Some(millis.saturating_mul(timebase_hz / 1000))
+            Some(crate::timebase::millis_to_ticks(millis, timebase_hz))
         }
         None => None,
     };
@@ -356,7 +358,7 @@ pub fn parse_child_uart_inputs(
         })?;
         specs.push(ChildUartInputSpec {
             child,
-            at_ticks: millis.saturating_mul(timebase_hz / 1000),
+            at_ticks: crate::timebase::millis_to_ticks(millis, timebase_hz),
             path: std::path::PathBuf::from(path),
         });
     }
@@ -410,7 +412,7 @@ fn parse_timed_uart_inputs(
             let data = std::fs::read(path).map_err(|e| {
                 cli::CliError::runtime(format!("Failed to read UART input '{path}': {e}"))
             })?;
-            Ok((millis.saturating_mul(timebase_hz / 1000), data))
+            Ok((crate::timebase::millis_to_ticks(millis, timebase_hz), data))
         })
         .collect()
 }

@@ -12,6 +12,7 @@ mod dev_monitor;
 pub mod frontend;
 pub mod inspect;
 mod ip;
+mod jit;
 mod launcher;
 mod memory_dump;
 pub mod monitor;
@@ -28,6 +29,7 @@ pub mod report;
 mod run_document;
 mod signals;
 mod subcommands;
+pub use rhetsim_control::timebase;
 
 pub use boot::console::{parse_child_stop_markers, parse_child_uart_inputs, ChildUartInputSpec};
 pub use boot::plan::boot_plan;

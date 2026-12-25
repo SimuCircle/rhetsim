@@ -151,3 +151,27 @@ fn events_sort_by_step_then_sequence() {
     assert_eq!(ordered, vec!["first.step", "second.step"]);
     assert_eq!(timeline.last_time_ns(), 20);
 }
+
+#[test]
+fn timeline_caps_events_and_counts_truncation() {
+    let mut timeline = Timeline::with_max_events(11, 3);
+    assert_eq!(timeline.max_events(), 3);
+    for index in 0..3u64 {
+        timeline.record(index, ClockDomain::Sim, "event", format!("n={index}"));
+    }
+    let last = timeline.record(3, ClockDomain::Sim, "event", "n=3");
+    let child = timeline
+        .record_caused(last, 4, ClockDomain::Sim, "child", "from-dropped")
+        .expect("causal event after cap");
+    assert_eq!(last, 4);
+    assert_eq!(child, 5);
+    assert_eq!(timeline.len(), 3);
+    assert_eq!(timeline.truncated(), 2);
+    let summary = timeline.summary();
+    assert_eq!(summary.events, 3);
+    assert_eq!(summary.truncated, 2);
+    let jsonl = timeline.to_jsonl();
+    assert!(jsonl.contains("\"max_events\":3"), "{jsonl}");
+    assert!(jsonl.contains("\"truncated\":2"), "{jsonl}");
+    assert_eq!(timeline.last_time_ns(), 4);
+}

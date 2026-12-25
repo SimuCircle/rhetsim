@@ -104,15 +104,11 @@ pub(super) fn attach_children(
         if child_cpus.is_empty() {
             return Err(format!("child '{}' has no CPU", child_path.as_str()));
         }
-        if prep.jit_disabled {
-            for unit in &mut child_cpus {
-                if let Some(control) =
-                    unit.capability_mut::<rhetsim_kit::unit::MachineCoreControlCapability>()
-                {
-                    control.set_jit_enabled(false);
-                }
-            }
-        }
+        rhetsim_control::apply_jit_controls(
+            &mut child_cpus,
+            prep.jit_disabled,
+            prep.jit_hot_threshold,
+        );
         let child_multi = child_cpus.len() > 1;
         if is_shared && prep.local_core_view {
             for (hart, unit) in child_cpus.iter_mut().enumerate() {

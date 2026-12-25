@@ -467,6 +467,13 @@ help_section = "debug"
 help = "Disable the JIT (interpreter only; useful for debugging)"
 
 [[option]]
+name = "--jit-hot-threshold"
+arg = "<n>"
+audience = "user"
+help_section = "debug"
+help = "Compile a JIT block after this many executions (default: 64)"
+
+[[option]]
 name = "--mttcg"
 audience = "user"
 help_section = "debug"

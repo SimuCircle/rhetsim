@@ -171,9 +171,11 @@ fn socket_writer_loop(frames: Receiver<Vec<u8>>, writer: SharedWriter, running: 
                 let mut packet = Vec::with_capacity(4 + frame.len());
                 packet.extend_from_slice(&(frame.len() as u32).to_be_bytes());
                 packet.extend_from_slice(&frame);
-                if std::env::var_os("RHETSIM_VIRTIO_DEBUG").is_some() {
-                    eprintln!("virtio-net socket-tx: {} bytes", frame.len());
-                }
+                tracing::debug!(
+                    target: "rhetsim::virtio::net",
+                    bytes = frame.len(),
+                    "virtio-net socket TX"
+                );
                 if stream.write_all(&packet).is_err() {
                     let mut guard = writer.lock_or_recover();
                     *guard = None;
@@ -266,9 +268,10 @@ impl SocketBackend {
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_nodelay(true);
                 let _ = stream.set_write_timeout(Some(SOCKET_WRITE_TIMEOUT));
-                if std::env::var_os("RHETSIM_VIRTIO_DEBUG").is_some() {
-                    eprintln!("virtio-net socket-listen: accepted connection");
-                }
+                tracing::debug!(
+                    target: "rhetsim::virtio::net",
+                    "virtio-net socket listener accepted connection"
+                );
                 let Ok(mut reader_stream) = stream.try_clone() else {
                     continue;
                 };
@@ -279,9 +282,11 @@ impl SocketBackend {
                 while thread_running.load(Ordering::Relaxed) {
                     match read_frame(&mut reader_stream) {
                         Ok(Some(frame)) => {
-                            if std::env::var_os("RHETSIM_VIRTIO_DEBUG").is_some() {
-                                eprintln!("virtio-net socket-rx: {} bytes", frame.len());
-                            }
+                            tracing::debug!(
+                                target: "rhetsim::virtio::net",
+                                bytes = frame.len(),
+                                "virtio-net socket RX"
+                            );
                             push_frame(&thread_frames, frame);
                             kicker.kick();
                         }
@@ -564,13 +569,12 @@ impl VirtioNet {
             let bytes = mem.read_guest(desc.addr, len)?;
             packet.extend_from_slice(&bytes);
         }
-        if std::env::var_os("RHETSIM_VIRTIO_DEBUG").is_some() {
-            eprintln!(
-                "virtio-net tx: {} bytes (hdr first={:?})",
-                packet.len(),
-                &packet[..packet.len().min(16)]
-            );
-        }
+        tracing::debug!(
+            target: "rhetsim::virtio::net",
+            bytes = packet.len(),
+            header = ?&packet[..packet.len().min(16)],
+            "virtio-net TX"
+        );
         if packet.len() > VIRTIO_NET_HDR_LEN && packet[1] == 0 {
             let frame = &packet[VIRTIO_NET_HDR_LEN..];
             self.backend.transmit(frame);
@@ -587,9 +591,11 @@ impl VirtioNet {
         let Some(frame) = self.pending_rx.take().or_else(|| self.backend.receive()) else {
             return Ok(None);
         };
-        if std::env::var_os("RHETSIM_VIRTIO_DEBUG").is_some() {
-            eprintln!("virtio-net rx: {} bytes", frame.len());
-        }
+        tracing::debug!(
+            target: "rhetsim::virtio::net",
+            bytes = frame.len(),
+            "virtio-net RX"
+        );
         let capacity: usize = chain
             .iter()
             .filter(|desc| desc.flags & VIRTQ_DESC_F_WRITE != 0)

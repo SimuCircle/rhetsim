@@ -208,7 +208,7 @@ pub fn write_evidence_to(report: &ConformanceReport, dir: &Path) -> std::io::Res
 
 /// Write deterministic evidence when `RHETSIM_CONFORMANCE_DIR` is set.
 pub fn write_evidence_if_requested(report: &ConformanceReport) -> Option<PathBuf> {
-    let dir = std::env::var_os("RHETSIM_CONFORMANCE_DIR")?;
+    let dir = std::env::var_os(rhetsim_kit::diag::env::CONFORMANCE_DIR)?;
     let dir = Path::new(&dir);
     match write_evidence_to(report, dir) {
         Ok(path) => Some(path),

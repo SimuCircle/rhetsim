@@ -37,7 +37,7 @@ fn census() -> Option<&'static Mutex<Census>> {
     static CENSUS: OnceLock<Option<Mutex<Census>>> = OnceLock::new();
     CENSUS
         .get_or_init(|| {
-            let path = std::env::var_os("RHETSIM_RVV_CENSUS")?;
+            let path = std::env::var_os(rhetsim_kit::diag::env::RVV_CENSUS)?;
             if path.is_empty() {
                 return None;
             }

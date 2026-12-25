@@ -308,7 +308,7 @@ pub(super) fn domain_worlds(
 /// 找到某个 unit 的 MemBus：优先显式 initiator，其次目标映射，最后单总线回退。
 pub(super) fn find_bus_for_initiator(
     unit_id: &str,
-    buses: &HashMap<String, Arc<MemBus>>,
+    buses: &std::collections::BTreeMap<String, Arc<MemBus>>,
     bus_descs: &[BusDesc],
 ) -> Option<Arc<MemBus>> {
     for desc in bus_descs {

@@ -36,6 +36,149 @@ pub mod trace {
     pub const LOADER: &str = "rhetsim::trace::loader";
 }
 
+/// Central registry of `RHETSIM_*` environment variables.
+///
+/// Runtime code should not scatter raw environment lookups or `eprintln!`
+/// debug gates across hot paths. Component diagnostics emit `tracing` events
+/// with the targets in [`super::trace`] or the stable component targets
+/// (`rhetsim::virtio::*`, `rhetsim::pci`, `rhetsim::x86`, `rhetsim::slirp`,
+/// `rhetsim::jit`); `rhetsim-cli` maps the legacy debug variables below to
+/// those tracing targets once at startup. Variables that affect execution,
+/// timing or diagnostic output are recorded in evidence metadata when set.
+pub mod env {
+    use std::collections::BTreeMap;
+
+    /// Enable legacy virtio/virtio-net debug traces.
+    pub const VIRTIO_DEBUG: &str = "RHETSIM_VIRTIO_DEBUG";
+    /// Enable legacy x86 KVM/PCI debug traces.
+    pub const X86_DEBUG: &str = "RHETSIM_X86_DEBUG";
+    /// Enable legacy virtio INTx debug traces.
+    pub const INTX_DEBUG: &str = "RHETSIM_INTX_DEBUG";
+    /// Enable legacy virtio-IOMMU debug traces.
+    pub const IOMMU_DEBUG: &str = "RHETSIM_IOMMU_DEBUG";
+    /// Enable legacy slirp debug traces.
+    pub const SLIRP_DEBUG: &str = "RHETSIM_SLIRP_DEBUG";
+    /// Legacy JIT tiering threshold override (prefer `--jit-hot-threshold`).
+    pub const JIT_HOT: &str = "RHETSIM_JIT_HOT";
+    /// Legacy JIT statistics-on-drop switch.
+    pub const JIT_STATS: &str = "RHETSIM_JIT_STATS";
+    /// RVV encoding census output path (diagnostic file).
+    pub const RVV_CENSUS: &str = "RHETSIM_RVV_CENSUS";
+
+    /// Legacy MTTCG enable flag (prefer `--mttcg`).
+    pub const MTTCG: &str = "RHETSIM_MTTCG";
+    /// Legacy MTTCG mode flag (prefer `--mttcg-mode`).
+    pub const MTTCG_MODE: &str = "RHETSIM_MTTCG_MODE";
+    /// Legacy MTTCG slice flag (prefer `--mttcg-slice`).
+    pub const MTTCG_SLICE: &str = "RHETSIM_MTTCG_SLICE";
+    /// Legacy MTTCG clock flag (prefer `--mttcg-clock`).
+    pub const MTTCG_CLOCK: &str = "RHETSIM_MTTCG_CLOCK";
+
+    /// Scenario search path list.
+    pub const SCENARIOS: &str = "RHETSIM_SCENARIOS";
+    /// Local IP library directory.
+    pub const IP_DIR: &str = "RHETSIM_IP_DIR";
+    /// Bare-metal inner SoC firmware path.
+    pub const RISCV_SOC_FIRMWARE: &str = "RHETSIM_RISCV_SOC_FIRMWARE";
+    /// Conformance evidence output directory.
+    pub const CONFORMANCE_DIR: &str = "RHETSIM_CONFORMANCE_DIR";
+    /// Source-tree locator used by authoring and the test frontend.
+    pub const SRC: &str = "RHETSIM_SRC";
+    /// Legacy builder/pin provenance variables.
+    pub const BUILD_VERSION: &str = "RHETSIM_BUILD_VERSION";
+    /// Legacy builder commit provenance.
+    pub const BUILD_COMMIT: &str = "RHETSIM_BUILD_COMMIT";
+    /// Legacy simulator pin provenance.
+    pub const SIMULATOR_PIN: &str = "RHETSIM_SIMULATOR_PIN";
+
+    /// Test skip report path.
+    pub const SKIP_REPORT: &str = "RHETSIM_SKIP_REPORT";
+    /// Test skip allowlist.
+    pub const SKIP_ALLOW: &str = "RHETSIM_SKIP_ALLOW";
+    /// Require `/dev/kvm` in mandatory test gates.
+    pub const REQUIRE_KVM: &str = "RHETSIM_REQUIRE_KVM";
+    /// Require ARM64 boot assets in mandatory test gates.
+    pub const REQUIRE_ARM64: &str = "RHETSIM_REQUIRE_ARM64";
+    /// Forbid every test skip in mandatory gates.
+    pub const REQUIRE_ALL: &str = "RHETSIM_REQUIRE_ALL";
+
+    /// Legacy debug switches mapped to tracing targets at CLI startup.
+    pub const DEBUG_VARIABLES: &[&str] = &[
+        VIRTIO_DEBUG,
+        X86_DEBUG,
+        INTX_DEBUG,
+        IOMMU_DEBUG,
+        SLIRP_DEBUG,
+    ];
+
+    /// Legacy debug switches mapped to stable tracing targets at CLI startup.
+    pub const DEBUG_TRACING_TARGETS: &[(&str, &[&str])] = &[
+        (
+            VIRTIO_DEBUG,
+            &["rhetsim::virtio::net", "rhetsim::virtio::mmio"],
+        ),
+        (X86_DEBUG, &["rhetsim::x86", "rhetsim::pci"]),
+        (INTX_DEBUG, &["rhetsim::virtio::pci"]),
+        (IOMMU_DEBUG, &["rhetsim::virtio::iommu"]),
+        (SLIRP_DEBUG, &["rhetsim::slirp"]),
+        (JIT_STATS, &["rhetsim::jit"]),
+    ];
+
+    /// Environment variables that affect execution, timing or diagnostics.
+    ///
+    /// Path-valued variables are normalized to `"set"` in evidence so absolute
+    /// host paths are not embedded in canonical evidence.
+    pub const EVIDENCE_VARIABLES: &[&str] = &[
+        VIRTIO_DEBUG,
+        X86_DEBUG,
+        INTX_DEBUG,
+        IOMMU_DEBUG,
+        SLIRP_DEBUG,
+        JIT_HOT,
+        JIT_STATS,
+        RVV_CENSUS,
+        MTTCG,
+        MTTCG_MODE,
+        MTTCG_SLICE,
+        MTTCG_CLOCK,
+        SCENARIOS,
+        IP_DIR,
+        RISCV_SOC_FIRMWARE,
+    ];
+
+    const PATH_VARIABLES: &[&str] = &[RVV_CENSUS, SCENARIOS, IP_DIR, RISCV_SOC_FIRMWARE];
+
+    /// Whether `name` is present in the process environment.
+    pub fn is_set(name: &str) -> bool {
+        std::env::var_os(name).is_some()
+    }
+
+    /// Collect set execution/timing/diagnostic switches for evidence metadata.
+    pub fn evidence_vars_from<F>(mut get: F) -> BTreeMap<String, String>
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        let mut out = BTreeMap::new();
+        for &name in EVIDENCE_VARIABLES {
+            let Some(value) = get(name) else {
+                continue;
+            };
+            let recorded = if PATH_VARIABLES.contains(&name) || value.is_empty() {
+                "set".to_string()
+            } else {
+                value
+            };
+            out.insert(name.to_string(), recorded);
+        }
+        out
+    }
+
+    /// Collect set execution/timing/diagnostic switches from the process env.
+    pub fn evidence_vars() -> BTreeMap<String, String> {
+        evidence_vars_from(|name| std::env::var(name).ok())
+    }
+}
+
 /// One selectable execution-trace category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TraceCategory {

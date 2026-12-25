@@ -64,3 +64,15 @@ fn rejects_missing_or_bad_values() {
     ]))
     .is_err());
 }
+
+#[test]
+fn legacy_debug_env_maps_to_tracing_targets() {
+    let targets = legacy_debug_targets_from(|name| {
+        matches!(name, "RHETSIM_VIRTIO_DEBUG" | "RHETSIM_JIT_STATS")
+    });
+    assert!(targets.contains(&"rhetsim::virtio::net"));
+    assert!(targets.contains(&"rhetsim::virtio::mmio"));
+    assert!(targets.contains(&"rhetsim::jit"));
+    assert!(!targets.contains(&"rhetsim::x86"));
+    assert!(legacy_debug_targets_from(|_| false).is_empty());
+}

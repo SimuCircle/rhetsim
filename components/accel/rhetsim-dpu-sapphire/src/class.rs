@@ -149,7 +149,7 @@ fn boot_assets_json(config: &DpuConfig) -> RhetResult<serde_json::Value> {
         }));
     }
     let firmware = config.firmware.clone().or_else(|| {
-        std::env::var_os("RHETSIM_RISCV_SOC_FIRMWARE")
+        std::env::var_os(rhetsim_kit::diag::env::RISCV_SOC_FIRMWARE)
             .map(|p| PathBuf::from(p).to_string_lossy().into_owned())
     });
     match firmware {

@@ -22,6 +22,7 @@ pub mod scenario;
 pub mod session;
 mod slot_commands;
 pub mod stdin_raw;
+pub mod timebase;
 
 pub use checker::{
     cross_model_summary, cross_model_violations, CheckerBundle, CrossModelChecker,
@@ -52,7 +53,8 @@ pub use machine_provider::{MachineProvider, MachineRegistry};
 pub use manifest_overrides::{apply_boot_overrides, expanded_manifest_digest, BootOverrides};
 pub use metrics::{MetricsBundle, UnitModelInfo};
 pub use platform_boot::{
-    initialize_scope_power, sync_domain_scope, PlatformBootBackend, PlatformBootOps,
+    apply_jit_controls, initialize_scope_power, sync_domain_scope, PlatformBootBackend,
+    PlatformBootOps,
 };
 pub use qos_timing::{
     drain_qos_completions, record_qos_completion, BoundarySyncPoller, FabricQosClock,

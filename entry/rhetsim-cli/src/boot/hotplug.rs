@@ -65,7 +65,7 @@ pub fn parse_slot_actions(
             }
         };
         actions.push(BootSlotAction {
-            at_ticks: millis.saturating_mul(timebase_hz / 1000),
+            at_ticks: crate::timebase::millis_to_ticks(millis, timebase_hz),
             slot: slot.to_string(),
             action,
             request_id: index as u64 + 1,

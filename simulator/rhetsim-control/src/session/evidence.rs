@@ -62,6 +62,7 @@ impl Session {
             canonical: summary.canonical,
             observed: summary.observed,
             digest,
+            truncated: summary.truncated,
         })
     }
 

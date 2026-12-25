@@ -110,7 +110,10 @@ impl ExecutionBackend for KvmCpu {
             ));
         }
         let mut vcpu = self.vcpus.pop().expect("single vCPU");
-        let deadline = Instant::now() + Duration::from_nanos(budget_ns);
+        let now = Instant::now();
+        let deadline = now
+            .checked_add(Duration::from_nanos(budget_ns))
+            .unwrap_or(now);
         let expired = Arc::new(WakeLatch::new());
         self.host
             .ensure_stop_signal()

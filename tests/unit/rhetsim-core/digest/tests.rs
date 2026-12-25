@@ -23,3 +23,14 @@ fn prefix_is_stable() {
         "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
 }
+
+#[test]
+fn fnv1a64_matches_reference_values() {
+    assert_eq!(rhetsim_core::digest::fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
+    assert_eq!(rhetsim_core::digest::fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
+    let split = rhetsim_core::digest::fnv1a64_update(
+        rhetsim_core::digest::fnv1a64_update(rhetsim_core::digest::FNV1A64_OFFSET_BASIS, b"hello "),
+        b"world",
+    );
+    assert_eq!(split, rhetsim_core::digest::fnv1a64(b"hello world"));
+}

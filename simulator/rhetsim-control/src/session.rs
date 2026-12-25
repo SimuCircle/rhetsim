@@ -224,7 +224,7 @@ pub struct Session {
     next_request_id: u64,
     registry: Arc<CommandRegistry>,
     queue: VecDeque<PendingCommand>,
-    events: Vec<SessionEvent>,
+    events: VecDeque<SessionEvent>,
     events_dropped: u64,
     event_seq: u64,
     runtime: Option<Box<dyn SessionRuntime>>,
@@ -274,7 +274,7 @@ impl Session {
             next_request_id: 0,
             registry: Arc::new(registry),
             queue: VecDeque::new(),
-            events: Vec::new(),
+            events: VecDeque::new(),
             events_dropped: 0,
             event_seq: 0,
             runtime: None,
@@ -810,11 +810,11 @@ impl Session {
 
     /// Drain control events.
     pub fn take_events(&mut self) -> Vec<SessionEvent> {
-        std::mem::take(&mut self.events)
+        self.events.drain(..).collect()
     }
 
     /// Borrow control events.
-    pub fn events(&self) -> &[SessionEvent] {
+    pub fn events(&self) -> &VecDeque<SessionEvent> {
         &self.events
     }
 
@@ -1124,10 +1124,10 @@ impl Session {
     ) {
         self.event_seq += 1;
         if self.events.len() >= MAX_SESSION_EVENTS {
-            self.events.remove(0);
+            self.events.pop_front();
             self.events_dropped = self.events_dropped.saturating_add(1);
         }
-        self.events.push(SessionEvent {
+        self.events.push_back(SessionEvent {
             seq: self.event_seq,
             step: self.step,
             audience,

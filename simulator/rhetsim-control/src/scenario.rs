@@ -184,7 +184,7 @@ impl ScenarioProvider {
         }
         let mut searched = Vec::new();
         let mut directories = Vec::new();
-        if let Some(paths) = std::env::var_os("RHETSIM_SCENARIOS") {
+        if let Some(paths) = std::env::var_os(rhetsim_core::diag::env::SCENARIOS) {
             directories.extend(std::env::split_paths(&paths));
         }
         directories.push(PathBuf::from("scenarios"));

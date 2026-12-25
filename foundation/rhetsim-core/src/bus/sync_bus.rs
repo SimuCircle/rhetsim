@@ -11,7 +11,7 @@ use crate::mem::{MemAccessKind, MemAccessSize};
 use crate::sync::MutexExt;
 use crate::time::{ClockDomain, TimelineHandle};
 use crate::unit::{Unit, UnitId};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 /// 参与全局时序同步的 Unit
@@ -31,7 +31,7 @@ pub struct SyncBus {
     current_time_ns: u64,
     /// Deterministic participant order: insertion order of bind/add.
     order: Vec<UnitId>,
-    bindings: HashMap<UnitId, Arc<Mutex<Box<dyn Unit>>>>,
+    bindings: BTreeMap<UnitId, Arc<Mutex<Box<dyn Unit>>>>,
     timeline: Option<TimelineHandle>,
     checker: Option<Arc<dyn Checker>>,
 }
@@ -45,7 +45,7 @@ impl SyncBus {
             time_quantum_ns,
             current_time_ns: 0,
             order: Vec::new(),
-            bindings: HashMap::new(),
+            bindings: BTreeMap::new(),
             timeline: None,
             checker: None,
         }

@@ -19,6 +19,8 @@ pub const MAX_TB_ENTRIES: usize = 32768;
 /// Default maximum number of finalized functions in one host JIT module.
 /// Reaching it also rebuilds the module so finalized code is reclaimed.
 pub const MAX_JIT_FUNCTIONS: usize = 32768;
+/// Default JIT tiering threshold (interpreter visits before compilation).
+pub const DEFAULT_HOT_THRESHOLD: u32 = 64;
 
 #[derive(Clone, Copy)]
 struct FastTbEntry<K: Copy, B: Copy> {
@@ -144,7 +146,7 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
             executions: 0,
             invalidations: 0,
             fallbacks: 0,
-            hot_threshold: hot_threshold_from_env(),
+            hot_threshold: DEFAULT_HOT_THRESHOLD,
             tier_skips: 0,
             max_tb_entries: MAX_TB_ENTRIES,
             max_jit_functions: MAX_JIT_FUNCTIONS,
@@ -385,14 +387,4 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
         self.frontend.execute(&block, state, context);
         true
     }
-}
-
-/// Tiering threshold from `RHETSIM_JIT_HOT`. The default of 64 interprets
-/// cold blocks until they are hot; set 1 for compile-on-first-execution
-/// (used by tests that assert compilation).
-fn hot_threshold_from_env() -> u32 {
-    std::env::var("RHETSIM_JIT_HOT")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(64)
 }

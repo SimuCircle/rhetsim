@@ -326,15 +326,11 @@ pub(super) fn attach_root(
     if !root_ids.is_empty() {
         remove_unit_from_built(built, &root_ids);
         let mut root_cpus = take_executable_units(built, &root_path, &root_ids)?;
-        if prep.jit_disabled {
-            for unit in &mut root_cpus {
-                if let Some(control) =
-                    unit.capability_mut::<rhetsim_kit::unit::MachineCoreControlCapability>()
-                {
-                    control.set_jit_enabled(false);
-                }
-            }
-        }
+        rhetsim_control::apply_jit_controls(
+            &mut root_cpus,
+            prep.jit_disabled,
+            prep.jit_hot_threshold,
+        );
         let mttcg_mode = if prep.mttcg_active {
             prep.mttcg.effective_mode(!prep.jit_disabled)
         } else {
