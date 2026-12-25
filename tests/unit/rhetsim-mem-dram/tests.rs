@@ -343,3 +343,26 @@ fn dram_transaction_rejects_out_of_range_and_overflowing_addresses() {
         ));
     }
 }
+
+#[test]
+fn host_info_pointer_remains_valid_across_locked_accesses() {
+    let mut dram = Dram::with_base("dram", 4096, 0x8000_0000);
+    let (ptr, base, size) = dram.host_info();
+    assert_eq!((base, size), (0x8000_0000, 4096));
+    assert!(!ptr.is_null());
+
+    // Write through the direct pointer, observe through the locked API.
+    unsafe { ptr.write(0x5A) };
+    assert_eq!(dram.read(0, MemAccessSize::U8).unwrap(), 0x5A);
+
+    // Locked writes and reset must not invalidate the published pointer.
+    dram.write(8, MemAccessSize::U64, 0x1122_3344_5566_7788)
+        .unwrap();
+    let raw = unsafe { ptr.add(8).cast::<u64>().read_unaligned() };
+    assert_eq!(raw, 0x1122_3344_5566_7788);
+    dram.write_bulk(16, &[1, 2, 3, 4]).unwrap();
+    assert_eq!(unsafe { *ptr.add(16) }, 1);
+    dram.reset().unwrap();
+    assert_eq!(unsafe { *ptr.add(8) }, 0);
+    assert_eq!(unsafe { *ptr.add(16) }, 0);
+}

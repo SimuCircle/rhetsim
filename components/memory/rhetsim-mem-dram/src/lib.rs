@@ -16,51 +16,83 @@ use rhetsim_kit::mem::{
 };
 use rhetsim_kit::sync::RwLockExt;
 use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
+use std::cell::UnsafeCell;
 use std::sync::{Arc, RwLock};
 
-fn decode(data: &[u8], off: usize, size: MemAccessSize) -> u64 {
+/// Decode a scalar through a raw pointer without forming Rust references to
+/// the backing allocation.
+///
+/// # Safety
+/// `off + size` must be within the allocation behind `ptr`.
+unsafe fn decode_ptr(ptr: *const u8, off: usize, size: MemAccessSize) -> u64 {
     match size {
-        MemAccessSize::U8 => data[off] as u64,
-        MemAccessSize::U16 => {
-            let mut buf = [0u8; 2];
-            buf.copy_from_slice(&data[off..off + 2]);
-            u16::from_le_bytes(buf) as u64
-        }
-        MemAccessSize::U32 => {
-            let mut buf = [0u8; 4];
-            buf.copy_from_slice(&data[off..off + 4]);
-            u32::from_le_bytes(buf) as u64
-        }
-        MemAccessSize::U64 => {
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(&data[off..off + 8]);
-            u64::from_le_bytes(buf)
-        }
+        MemAccessSize::U8 => unsafe { *ptr.add(off) as u64 },
+        MemAccessSize::U16 => unsafe { ptr.add(off).cast::<u16>().read_unaligned() as u64 },
+        MemAccessSize::U32 => unsafe { ptr.add(off).cast::<u32>().read_unaligned() as u64 },
+        MemAccessSize::U64 => unsafe { ptr.add(off).cast::<u64>().read_unaligned() },
         MemAccessSize::U128 => unreachable!("128-bit access rejected before decode"),
     }
 }
 
-fn encode(data: &mut [u8], off: usize, size: MemAccessSize, val: u64) {
+/// Encode a scalar through a raw pointer without forming Rust references to
+/// the backing allocation.
+///
+/// # Safety
+/// `off + size` must be within the allocation behind `ptr`.
+unsafe fn encode_ptr(ptr: *mut u8, off: usize, size: MemAccessSize, val: u64) {
     match size {
-        MemAccessSize::U8 => data[off] = val as u8,
-        MemAccessSize::U16 => data[off..off + 2].copy_from_slice(&(val as u16).to_le_bytes()),
-        MemAccessSize::U32 => data[off..off + 4].copy_from_slice(&(val as u32).to_le_bytes()),
-        MemAccessSize::U64 => data[off..off + 8].copy_from_slice(&val.to_le_bytes()),
+        MemAccessSize::U8 => unsafe { *ptr.add(off) = val as u8 },
+        MemAccessSize::U16 => unsafe { ptr.add(off).cast::<u16>().write_unaligned(val as u16) },
+        MemAccessSize::U32 => unsafe { ptr.add(off).cast::<u32>().write_unaligned(val as u32) },
+        MemAccessSize::U64 => unsafe { ptr.add(off).cast::<u64>().write_unaligned(val) },
         MemAccessSize::U128 => unreachable!("128-bit access rejected before encode"),
     }
 }
 
-/// Validate a guest `offset` plus `nbytes` against a backing buffer length.
-fn checked_range(offset: u64, nbytes: usize, len: usize) -> Option<(usize, usize)> {
-    let start = usize::try_from(offset).ok()?;
-    let end = start.checked_add(nbytes)?;
-    (end <= len).then_some((start, end))
+/// Stable backing allocation for DRAM.
+///
+/// The `Vec` owns the heap allocation, but once constructed the allocation is
+/// never resized or exposed through `&mut Vec` / `&mut [u8]` again. All
+/// accesses go through the stored raw pointer under the `Dram` access lock so
+/// a pointer handed to the JIT fast-TLB path stays valid for the lifetime of
+/// the `Dram`.
+struct DramStorage {
+    ptr: *mut u8,
+    len: usize,
+    _buffer: UnsafeCell<Vec<u8>>,
+}
+
+// SAFETY: `ptr` addresses the fixed, never-resized allocation owned by
+// `_buffer` for the lifetime of this value; `Dram` serializes every access
+// through its `RwLock`.
+unsafe impl Send for DramStorage {}
+unsafe impl Sync for DramStorage {}
+
+impl DramStorage {
+    fn new(size: usize) -> Self {
+        let mut buffer = vec![0u8; size];
+        let ptr = buffer.as_mut_ptr();
+        let len = buffer.len();
+        Self {
+            ptr,
+            len,
+            _buffer: UnsafeCell::new(buffer),
+        }
+    }
+
+    fn range(&self, offset: u64, len: usize) -> Option<usize> {
+        let start = usize::try_from(offset).ok()?;
+        let end = start.checked_add(len)?;
+        (end <= self.len).then_some(start)
+    }
 }
 
 pub struct Dram {
     id: UnitId,
     base: u64,
-    data: RwLock<Vec<u8>>,
+    data: DramStorage,
+    /// Synchronizes host/DMA accesses to the raw backing pointer.
+    access: RwLock<()>,
     /// Optional analytical timing parameters (L1/L2 modeling).
     timing: Option<MemoryTiming>,
 }
@@ -70,7 +102,8 @@ impl Dram {
         Self {
             id: UnitId::new(id),
             base: 0,
-            data: RwLock::new(vec![0u8; size]),
+            data: DramStorage::new(size),
+            access: RwLock::new(()),
             timing: None,
         }
     }
@@ -79,7 +112,8 @@ impl Dram {
         Self {
             id: UnitId::new(id),
             base,
-            data: RwLock::new(vec![0u8; size]),
+            data: DramStorage::new(size),
+            access: RwLock::new(()),
             timing: None,
         }
     }
@@ -89,7 +123,8 @@ impl Dram {
         Self {
             id: UnitId::new(id),
             base,
-            data: RwLock::new(vec![0u8; size]),
+            data: DramStorage::new(size),
+            access: RwLock::new(()),
             timing: Some(timing),
         }
     }
@@ -105,41 +140,40 @@ impl Dram {
     }
 
     pub fn host_info(&self) -> (*mut u8, u64, u64) {
-        let data = self.data.read_or_recover();
-        (data.as_ptr() as *mut u8, self.base, data.len() as u64)
+        (self.data.ptr, self.base, self.data.len as u64)
     }
 
     /// Copy `out.len()` bytes starting at guest physical `offset`.
     pub fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
-        let data = self.data.read_or_recover();
-        let start = usize::try_from(offset)
-            .ok()
-            .filter(|start| {
-                start
-                    .checked_add(out.len())
-                    .is_some_and(|end| end <= data.len())
-            })
+        let _guard = self.access.read_or_recover();
+        let start = self
+            .data
+            .range(offset, out.len())
             .ok_or(RhetError::AddressNotMapped(
                 self.base.saturating_add(offset),
             ))?;
-        out.copy_from_slice(&data[start..start + out.len()]);
+        // SAFETY: `start..start+len` was bounds-checked against the fixed
+        // allocation and the lock keeps other host accesses out.
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.data.ptr.add(start), out.as_mut_ptr(), out.len());
+        }
         Ok(())
     }
 
     /// Write bytes starting at guest physical `offset`.
     pub fn write_bytes(&self, offset: u64, bytes: &[u8]) -> RhetResult<()> {
-        let mut data = self.data.write_or_recover();
-        let start = usize::try_from(offset)
-            .ok()
-            .filter(|start| {
-                start
-                    .checked_add(bytes.len())
-                    .is_some_and(|end| end <= data.len())
-            })
+        let _guard = self.access.write_or_recover();
+        let start = self
+            .data
+            .range(offset, bytes.len())
             .ok_or(RhetError::AddressNotMapped(
                 self.base.saturating_add(offset),
             ))?;
-        data[start..start + bytes.len()].copy_from_slice(bytes);
+        // SAFETY: `start..start+len` was bounds-checked against the fixed
+        // allocation and the write lock keeps other host accesses out.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.ptr.add(start), bytes.len());
+        }
         Ok(())
     }
 
@@ -170,8 +204,12 @@ impl Unit for Dram {
     }
 
     fn reset(&mut self) -> RhetResult<()> {
-        let mut data = self.data.write_or_recover();
-        data.fill(0);
+        let _guard = self.access.write_or_recover();
+        // SAFETY: the pointer owns `len` zero-initializable bytes and the
+        // write lock excludes concurrent host accesses.
+        unsafe {
+            std::ptr::write_bytes(self.data.ptr, 0, self.data.len);
+        }
         Ok(())
     }
 }
@@ -193,29 +231,33 @@ impl MemTarget for Dram {
     }
 
     fn size(&self) -> u64 {
-        self.data.read_or_recover().len() as u64
+        self.data.len as u64
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         validate_access_size(size)?;
-        let data = self.data.read_or_recover();
-        let Some((off, _)) = checked_range(offset, size as usize, data.len()) else {
-            return Err(RhetError::AddressNotMapped(
+        let _guard = self.access.read_or_recover();
+        let off = self
+            .data
+            .range(offset, size as usize)
+            .ok_or(RhetError::AddressNotMapped(
                 self.base.saturating_add(offset),
-            ));
-        };
-        Ok(decode(&data, off, size))
+            ))?;
+        // SAFETY: the range was bounds-checked against the fixed allocation.
+        Ok(unsafe { decode_ptr(self.data.ptr, off, size) })
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         validate_access_size(size)?;
-        let mut data = self.data.write_or_recover();
-        let Some((off, _)) = checked_range(offset, size as usize, data.len()) else {
-            return Err(RhetError::AddressNotMapped(
+        let _guard = self.access.write_or_recover();
+        let off = self
+            .data
+            .range(offset, size as usize)
+            .ok_or(RhetError::AddressNotMapped(
                 self.base.saturating_add(offset),
-            ));
-        };
-        encode(&mut data, off, size, val);
+            ))?;
+        // SAFETY: the range was bounds-checked and the write lock is held.
+        unsafe { encode_ptr(self.data.ptr, off, size, val) };
         Ok(())
     }
 
@@ -232,15 +274,24 @@ impl MemTarget for Dram {
         src: u64,
     ) -> RhetResult<u64> {
         validate_access_size(size)?;
-        let mut data = self.data.write_or_recover();
-        let Some((off, _)) = checked_range(offset, size as usize, data.len()) else {
-            return Err(RhetError::AddressNotMapped(
+        let _guard = self.access.write_or_recover();
+        let off = self
+            .data
+            .range(offset, size as usize)
+            .ok_or(RhetError::AddressNotMapped(
                 self.base.saturating_add(offset),
-            ));
-        };
-        let old = decode(&data, off, size);
-        encode(&mut data, off, size, apply_atomic_op(old, src, size, op));
-        Ok(old)
+            ))?;
+        // SAFETY: the range was bounds-checked and the write lock is held.
+        unsafe {
+            let old = decode_ptr(self.data.ptr, off, size);
+            encode_ptr(
+                self.data.ptr,
+                off,
+                size,
+                apply_atomic_op(old, src, size, op),
+            );
+            Ok(old)
+        }
     }
 
     fn atomic_cas(
@@ -251,39 +302,29 @@ impl MemTarget for Dram {
         new: u64,
     ) -> RhetResult<u64> {
         validate_access_size(size)?;
-        let mut data = self.data.write_or_recover();
-        let Some((off, _)) = checked_range(offset, size as usize, data.len()) else {
-            return Err(RhetError::AddressNotMapped(
+        let _guard = self.access.write_or_recover();
+        let off = self
+            .data
+            .range(offset, size as usize)
+            .ok_or(RhetError::AddressNotMapped(
                 self.base.saturating_add(offset),
-            ));
-        };
-        let old = decode(&data, off, size);
-        if old == (expected & access_mask(size)) {
-            encode(&mut data, off, size, new);
+            ))?;
+        // SAFETY: the range was bounds-checked and the write lock is held.
+        unsafe {
+            let old = decode_ptr(self.data.ptr, off, size);
+            if old == (expected & access_mask(size)) {
+                encode_ptr(self.data.ptr, off, size, new);
+            }
+            Ok(old)
         }
-        Ok(old)
     }
 
     fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
-        let data = self.data.read_or_recover();
-        let Some((off, end)) = checked_range(offset, buf.len(), data.len()) else {
-            return Err(RhetError::AddressNotMapped(
-                self.base.saturating_add(offset),
-            ));
-        };
-        buf.copy_from_slice(&data[off..end]);
-        Ok(())
+        self.read_bytes(offset, buf)
     }
 
     fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
-        let mut data = self.data.write_or_recover();
-        let Some((off, end)) = checked_range(offset, buf.len(), data.len()) else {
-            return Err(RhetError::AddressNotMapped(
-                self.base.saturating_add(offset),
-            ));
-        };
-        data[off..end].copy_from_slice(buf);
-        Ok(())
+        self.write_bytes(offset, buf)
     }
 }
 
