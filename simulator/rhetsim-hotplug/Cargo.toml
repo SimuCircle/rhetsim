@@ -2,6 +2,7 @@
 name = "rhetsim-hotplug"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.88"
 description = "Deterministic container-owned slot lifecycle and hotplug controller for RhetSim"
 
 [dependencies]

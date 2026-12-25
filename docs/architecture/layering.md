@@ -36,11 +36,12 @@ rhetsim/
 - **simulator**：模拟器产品机制；设备组件**不可依赖**。
 - **components**：IP / 设备模型。
 - **entry**：入口/组合根，负责 argv、Request、链接具体组件。
-- **tests**：单元/集成测试与 fixtures 主体放在根 `tests/` 包
-  `rhetsim-tests`；允许少量 crate 内 `tests/` 接缝契约测试
-  （`rhetsim-tcg`、`rhetsim-cpu-riscv`、`rhetsim-cpu-arm`）与 inline
-  `#[cfg(test)]` 单元测试（如 `rhetsim-core::capability`、
-  `rhetsim-hotplug::ready`）。生产构建不启用测试模块或 test hooks。
+- **tests**：所有 workspace 单元/集成测试与 fixtures 都在根 `tests/` 包
+  `rhetsim-tests`，通过公开 API / 受控契约测试生产 crate；workspace 生产
+  crate 禁止 crate-local `tests/` 目录与 inline `#[cfg(test)]`（严格零例外，
+  由 `scripts/check-arch-contracts.py` 的 `LAYOUT-001`/`LAYOUT-002` 门禁）。
+  `tests/` 包、`tests/fixtures/` 与独立 `templates/` 模板属于测试资产，不在
+  此禁令范围；生产构建不启用测试模块或 test hooks。
 - **tools**：测试/CI 前端（`rhetsim-test`）与 KPU VM 运行工具
   （`rhetsim-kpu-vm-run`）。
 - **platforms**：声明式 TOML 数据，不是 Rust crate。
@@ -120,6 +121,13 @@ foundation/
   查询 trait，不改 `Unit` 本体；`check-arch-contracts.py` 的
   `UNIT-001`/`UNIT-002` 棘轮门禁锁定 `Unit` 方法集合并禁止 `impl Unit` 内
   旧能力方法回归，插件 ABI v1 二进制契约保持不变。
+- **实验/未接线契约**：`rhetsim-core::bus` 中运行期接线的是 Memory / IRQ /
+  Sync 总线；`DataBus`、`ResetBus`、`PowerBus`、`InterconnectBus` 与
+  `coherence` / `network` / `dataflow` 契约、manifest 的
+  `data`/`reset`/`power`/`interconnect` 总线均为 experimental/unimplemented
+  声明占位，不接入 Realizer 数据面；内存 `MemoryTiming`/`Dram::with_timing`
+  与 `DramTransaction` 是未接入 `MemBus` 访问路径的 accounting/test-double
+  声明，不作为访存延迟交付。代码删除或接线评估留待后续批次。
 - `rhetsim-tcg` 只留公共 IR/优化/codegen；per-arch frontend（RISC-V/ARM/
   AArch64）在各自 CPU 组件。
 - CPU profile 表归 CPU 组件所有：RISC-V 在
@@ -188,7 +196,11 @@ simulator/
   view；只负责声明数据，不依赖 realizer 或其他 simulator 实现，也不依赖
   `rhetsim-fdt`。`embedded_platforms.rs` 保留在 manifest loader 中，作为
   编译期内嵌 `platforms/cpu`/`platforms/device` TOML 的声明数据，不承载
-  执行策略。
+  执行策略。`lib.rs` 同时 re-export 运行时契约类型（`Boundary*`、
+  `DomainPowerState`、`PowerAction`/`PowerGrant`、`ExecutionScope*`、
+  `ScopeId`、`Slot*`、`QosArbitration` 等），来源分别是 `rhetsim-core` /
+  `rhetsim-kit`；这些类型是声明面与运行时共用的契约词汇，不表示 manifest
+  层依赖或控制运行时代码。
 - `rhetsim-realizer`：已落地的当前 realizer 实现，expanded manifest →
   units/buses/boundaries/domains/power，以及 boot 资产规划
   （`boot_plan`/`BootPlan`/`plan_boot_assets`/`domain_dram`）、boot 资产
@@ -260,8 +272,9 @@ simulator/
   provider 实现模块；平台通用路径由 `scripts/check-arch-contracts.py` 静态
   门禁检查（`ARCH-001..006` / `FOUND-001/002` / `UNIT-001/002`，带 `--self-test` 与棘轮基线）。
   `ARCH-001` 覆盖全部组件 kind 前缀，roots 包含 `simulator`、
-  `entry/rhetsim-cli`、`entry/rhetsim-builtin` 与 `tools`（machine preset
-  模板和 pipeline report id 显式排除）。
+  `entry/rhetsim-cli`、`entry/rhetsim-builtin` 与 `tools`；声明式
+  `quick_presets.toml` 也纳入扫描，仅允许显式 allowlist 中的预设 kind，
+  新增 preset kind 必须同步更新门禁。
 - 依赖：manifest、runtime、hotplug、ip、foundation 与 PCI host/slot 契约。
 
 ### 4.6 ip
@@ -382,6 +395,8 @@ entry/
 - 未来 monitor/GDB 前端也放 entry。
 - `tools/rhetsim-test` 是测试/CI 前端，共享 `rhetsim-control` 与
   frontend 库；独立交互调试器未交付，`DebugBackend` 契约保留在 core。
+- `tools/rhetsim-kpu-vm-run` 是 KPU VM 运行维护工具，依赖 foundation/
+  simulator/components 的公开契约。
 
 ## 7. tests
 
@@ -389,7 +404,7 @@ entry/
 
 | 等级 | 内容 | 位置 |
 |---|---|---|
-| L0 unit | 单 crate 逻辑 | 主体在根 `tests/unit/`（`<package>/<module>/tests.rs`）；允许少量 crate 内 inline/接缝测试 |
+| L0 unit | 单 crate 逻辑（公开 API / 受控契约） | 根 `tests/unit/`（`<package>/<module>/tests.rs`） |
 | 集成测试 | manifest/runtime/fdt/cli/components/ip/plugin | 根 `tests/` 包 `rhetsim-tests` |
 | L3 system | 启动/closeout/bench | Rust 驱动在 `tests/`；脚本在 dev-platform `scripts/tests/` |
 
@@ -446,7 +461,7 @@ tests/
 | LAYER-SIMULATOR | manifest、realizer、runtime、hotplug、dtb、control、ip、component-conformance、qemu-adapter |
 | LAYER-COMPONENTS | CPU（riscv/arm/x86）+ 设备目录 + model API/perf model crates；disk-image 共享支持库 |
 | LAYER-ENTRY | cli、builtin |
-| LAYER-TESTS | 单元/集成测试主体在根 tests/（rhetsim-tests）；允许少量 crate 内 tests/ 接缝测试与 inline `#[cfg(test)]` 单元测试 |
+| LAYER-TESTS | 所有测试只在根 tests/（rhetsim-tests）；生产 crate 禁止 crate-local tests/ 与 inline `#[cfg(test)]`（LAYOUT-001/002 门禁）；tests/、tests/fixtures/ 与独立 templates/ 为测试资产 |
 | LAYER-FIXTURES | tests/fixtures（mock_cpu、plugin-timer、hotplug-virtio-pci）横切；组件 conformance harness 在 simulator/rhetsim-component-conformance（纯报告/类检查在 foundation/rhetsim-kit::conformance） |
 | LAYER-REMOVED | exec-* 不建；platform→realizer；cpu-mock→tests/fixtures；component-test→rhetsim-component-conformance |
 | LAYER-OPEN | 第 8 节后续扩展 |

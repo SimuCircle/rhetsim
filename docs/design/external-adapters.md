@@ -180,13 +180,13 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
 | `mem_write_chunk` | `write_id`, `chunk_offset`(u64), `data`(hex) | `ok`（校验偏移/长度） |
 | `mem_write_commit` | `write_id` | `ok`（一次性原子提交） |
 | `mem_write_abort` | `write_id` | `ok`（丢弃缓冲） |
-| `mem_atomic` | `window`, `offset`, `access_size`(1/2/4/8), `op`(见下), `src`/`expected`/`new_value` | `ok` + `old`(u64)；或 `not_supported` 等 |
+| `mem_atomic` | `window`, `offset`, `access_size`(1/2/4/8), `atomic_op`(见下，非请求分派 `op`), `src`/`expected`/`new_value` | `ok` + `old`(u64)；或 `not_supported` 等 |
 | `sync` | `time_ns` | `ok` + `events` + `next_event_ns` |
 | `quiesce` | — | `ok`（adapter 停止接受新工作，保持状态） |
 | `reset` | `epoch` | `ok`（adapter 清空域内状态/队列，§10） |
 | `shutdown` | — | `ok`（adapter 准备退出） |
 
-- 原子操作 `op` 与 `foundation/rhetsim-core` 的 `AtomicOp` 对齐：
+- `mem_atomic` 的原子操作名在线上字段为 `atomic_op`（与请求分派字段 `op = "mem_atomic"` 区分；设计早期稿写过 `op`，现按实现保留 `atomic_op` 兼容），取值与 `foundation/rhetsim-core` 的 `AtomicOp` 对齐：
   `swap`、`add`、`xor`、`and`、`or`、`min`、`max`、`minu`、`maxu`，以及
   `cas`（字段 `expected`/`new_value`）；请求字段为 `src`（cas 除外）与
   `access_size`；响应 `old` 为旧值。未实现某原子操作时 adapter MUST 返回
@@ -202,8 +202,8 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
     归入同一个 boundary 事务（一次 begin、连续 chunk、一次 commit），后续
     分块失败时 abort，不产生部分提交。
 - `events` 数组元素（外部 → 本地，见下）：
-  - `local_mem`：`{id, time_ns, seq, kind:"local_mem", window, offset, op:"read"|"write"|"atomic", len, data/src/...}`
-    —— 外部经 side-b 窗口访问本地地址空间；RhetSim 应用后把结果放入下一次
+  - `local_mem`：`{id, time_ns, seq, kind:"local_mem", window, offset, op:"read"|"write"|"atomic", len, data/src/atomic_op/...}`
+    —— 外部经 side-b 窗口访问本地地址空间；其中 `op` 是读写/原子类别，原子操作名使用 `atomic_op`（与 `mem_atomic` 请求一致）；RhetSim 应用后把结果放入下一次
     请求的 `event_results`（`{event_id, status, data|old}`）；
   - `irq`：`{id, time_ns, seq, kind:"irq", irq_id, action:"raise"|"lower"|"pulse"}`
     —— 驱动声明在 `external.irqs` 中的本地 IRQ line（§8）。
@@ -484,27 +484,27 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
 
 ## 14. 分层落点与实现阶段
 
-| 层 / crate | 内容 |
+| 层 / crate | 实际内容（与实现对齐） |
 |---|---|
-| `foundation/rhetsim-core` | 如需要的最小错误/事件/时钟辅助（`TargetOff`/`ProtocolError` 映射）；不引入进程 I/O |
-| `foundation/rhetsim-kit` | `ExternalDomain` 类型/能力推导、窗口/IRQ 公开描述；`ExternalTransport` 契约演进 |
-| `simulator/rhetsim-external`（新 crate，建议） | 帧编解码（RHEX+JSON strict）、消息 schema、长度/上限校验、Unix/stdio/inproc transport、子进程监督与超时、握手状态机；依赖 foundation，可独立单测 |
-| `simulator/rhetsim-manifest` | `ExternalDomainDesc` 字段、side bus、validation 规则与错误信息 |
-| `simulator/rhetsim-realizer` | `ExternalDomainBoundary` 运行时：握手/生命周期、窗口 `MemTarget` 视图、事件应用与 `event_results`、IRQ sink 绑定、故障状态、metrics/timeline/checker 接入 |
-| `simulator/rhetsim-runtime` / control | 同步点（quantum/step 边界与空闲推进前）调用 armed 外部 boundary；`next_event_ns` 参与空闲推进上界 |
+| `foundation/rhetsim-core` | 共享 `RhetError`（含 `TargetOff`/`ProtocolError` 语义）、timeline/checker/qos 与时钟契约；不引入进程 I/O |
+| `foundation/rhetsim-kit` | `Boundary`/`BoundaryKind`/`BoundaryCapabilities`/`BoundaryState` 与 domain/power 契约、`ExternalDomain` 边界能力的声明面；不定义 RHEX 线协议类型 |
+| `simulator/rhetsim-external` | **已落地 crate**：RHEX 帧编解码、strict JSON schema（`message.rs`）、`ExternalClient` 握手/状态机、Unix/stdio/inproc `Transport`、子进程监督与超时、`TestDoubleTransport` 与 `run_conformance`；依赖 foundation（`rhetsim-core`）+ serde/serde_json/libc；测试已迁至根 `tests/unit/rhetsim-external/` |
+| `simulator/rhetsim-manifest` | `ExternalDomainDesc` / `ExternalWindowDesc` / `ExternalIrqDesc` 与 expanded schema、adapter/endpoint/timeout/window validation |
+| `simulator/rhetsim-realizer` | `ExternalDomainBoundary` / `ExternalBoundaryShared`（当前位于 `boundary_ext.rs`，按 kind 拆分归 B10b）：握手/生命周期、窗口 `MemTarget` 视图、事件应用与 `event_results`、IRQ sink 绑定、故障状态、metrics/timeline/checker 接入 |
+| `simulator/rhetsim-runtime` / control | 同步点（quantum/step 边界与空闲推进前）调用 armed 外部 boundary；`next_event_ns` 参与空闲推进上界；`rhetsim-control/src/boundary_report.rs` 做 CLI 发现面报告 |
 | `entry/rhetsim-cli` | `validate`/`inspect --list-boundaries`/`--json`/monitor 展示 adapter、endpoint scheme、command、windows、irqs、协议版本与运行时握手状态 |
-| `tests/` | 帧/schema 负向单测、mock 外部进程（unix + stdio）协议测试、`test_double` 数据面集成、确定性 digest、多实例、故障/超时/shutdown 清理；门禁脚本与 `./run.sh test external-adapters` |
+| `tests/` | 根 `rhetsim-tests` 包内的帧/schema 负向单测、mock 外部进程（unix + stdio）协议测试、`test_double` 数据面集成、确定性 digest、多实例、故障/超时/shutdown 清理；`tests/fixtures/external/mock_adapter.py`；门禁脚本与 `./run.sh test external-adapters` |
 
-实现阶段（工作包，按依赖顺序，可分批评审落地）：
+实现阶段（工作包；EXT-1/EXT-2 已按 B2–B4 落地，EXT-3 的 QEMU/SystemC/RTL bridge 实现按 §16 留在外部仓）：
 
-1. **EXT-1（协议/传输与握手）**：新协议 crate + 帧/消息 schema 与限制、
+1. **EXT-1（协议/传输与握手，已落地）**：新协议 crate + 帧/消息 schema 与限制、
    Unix/stdio/inproc transport、`command` 拉起与监督、握手协商、manifest/
    validation 更新、`test_double` 进程内实现、mock 外部进程测试、CLI 展示。
-2. **EXT-2（窗口/IRQ/时间同步与生命周期）**：side-a 窗口 `MemTarget`
+2. **EXT-2（窗口/IRQ/时间同步与生命周期，已落地）**：side-a 窗口 `MemTarget`
    转发与分块写提交、side-b 外部访问事件与 `event_results`、`external.irqs`
    与事件应用、平台同步点/`next_event_ns`、reset/quiesce/power/故障、
    checker/metrics/timeline/evidence、确定性/多实例/并发测试。
-3. **EXT-3（适配器 profile 与收口）**：adapter 协议一致性测试套件与
+3. **EXT-3（适配器 profile 与收口；bridge 实现 defer）**：adapter 协议一致性测试套件与
    `test_double` 参考实现完善、QEMU/SystemC/RTL bridge 对照验证（bridge
    实现可在后续/外部仓）、coverage/文档收口与 `./run.sh test external-adapters`
    固化。

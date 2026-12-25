@@ -6,7 +6,7 @@
  * empty. Host-side Rust conversions (`RhStr::to_str`/`to_string_lossy`)
  * copy into owned values, so no reference outlives the host call; the
  * plugin must keep the pointed-to bytes valid until the call returns.
- * an empty string. Host callbacks only write an `RhErrorV1` in place when
+ * Host callbacks only write an `RhErrorV1` in place when
  * the pointer is the host-owned buffer for the active call; arbitrary error
  * pointers are never dereferenced and only the return code is authoritative.
  * `RhHostUnitV1.userdata` is an opaque host-owned token resolved through the

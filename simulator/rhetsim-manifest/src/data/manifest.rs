@@ -123,9 +123,16 @@ pub enum CountSpec {
     Range { from: u32, to: u32 },
 }
 
+/// Declarative bus description.
+///
+/// `Mem`, `Irq` and `Sync` are wired by the Realizer. `Data`, `Reset`,
+/// `Power` and `Interconnect` are experimental/unimplemented declaration-only
+/// schema variants: validation records them, but the runtime builds no data
+/// path for them yet.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BusDesc {
+    /// Memory bus (wired into `MemBus`).
     Mem {
         id: String,
         #[serde(default)]
@@ -133,29 +140,35 @@ pub enum BusDesc {
         initiators: Vec<String>,
         targets: Vec<MemTargetDesc>,
     },
+    /// IRQ route bus (wired into `IrqRouter`).
     Irq {
         id: String,
         connections: Vec<IrqConnectionDesc>,
     },
+    /// Experimental data-stream bus declaration (unimplemented runtime path).
     Data {
         id: String,
         producers: Vec<String>,
         consumers: Vec<String>,
     },
+    /// Timing-sync bus (wired into `SyncBus`).
     Sync {
         id: String,
         participants: Vec<String>,
         #[serde(default = "default_quantum")]
         time_quantum_ns: u64,
     },
+    /// Experimental reset-bus declaration (unimplemented runtime path).
     Reset {
         id: String,
         connections: Vec<ResetConnectionDesc>,
     },
+    /// Experimental power-bus declaration (unimplemented runtime path).
     Power {
         id: String,
         connections: Vec<PowerConnectionDesc>,
     },
+    /// Experimental interconnect-bus declaration (unimplemented runtime path).
     Interconnect {
         id: String,
         addr_mode: String,

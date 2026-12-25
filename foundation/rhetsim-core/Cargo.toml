@@ -2,6 +2,7 @@
 name = "rhetsim-core"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.88"
 description = "RhetSim core interfaces — L1+L2 abstractions, zero business dependencies"
 
 [features]

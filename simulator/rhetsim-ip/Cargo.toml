@@ -2,6 +2,7 @@
 name = "rhetsim-ip"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.88"
 description = "Local IP package format, library store and conformance gate for RhetSim"
 
 [dependencies]

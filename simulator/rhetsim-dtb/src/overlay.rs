@@ -12,16 +12,11 @@ use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{CellValue, PhandleRef, PropValue, SystemDescSink};
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::common::{
+    bind_node_key, bind_unit_key, node_at, node_at_mut, phandle_key, plain_property,
+    property_with_cells, PendingProperty,
+};
 use crate::DtbError;
-
-struct PendingProperty {
-    path: String,
-    name: String,
-    value: PropValue,
-    /// The property already existed on a board node before this overlay;
-    /// only overwrite it if a symbolic reference relocated to a new node.
-    preserve_existing: bool,
-}
 
 /// Overlay sink backed by an existing FDT tree.
 pub struct DtbOverlay {
@@ -140,40 +135,13 @@ impl DtbOverlay {
     }
 
     fn resolve_property(&mut self, name: &str, value: &PropValue) -> Result<Property, DtbError> {
-        let property = match value {
-            PropValue::Empty => Property::empty(name),
-            PropValue::Cells(cells) => Property::cells(name, cells),
+        match value {
             PropValue::CellRefs(cells) => {
-                let mut values = Vec::with_capacity(cells.len());
-                for cell in cells {
-                    match cell {
-                        CellValue::Cell(value) => values.push(*value),
-                        CellValue::Phandle(reference) => {
-                            values.push(self.resolve_phandle(reference)?);
-                        }
-                    }
-                }
-                Property::cells(name, &values)
+                property_with_cells(name, cells, |reference| self.resolve_phandle(reference))
             }
-            PropValue::String(value) => Property::string(name, value),
-            PropValue::Strings(values) => {
-                let mut bytes = Vec::new();
-                for value in values {
-                    bytes.extend_from_slice(value.as_bytes());
-                    bytes.push(0);
-                }
-                Property::new(name, bytes, rhetsim_fdt::PropertyKind::Strings)
-            }
-            PropValue::Bytes(bytes) => Property::bytes(name, bytes.clone()),
-        };
-        Ok(property)
-    }
-}
-
-fn phandle_key(reference: &PhandleRef) -> String {
-    match reference {
-        PhandleRef::Unit(unit) => format!("unit:{unit}"),
-        PhandleRef::Node { unit, name } => format!("node:{unit}/{name}"),
+            other => plain_property(name, other)
+                .ok_or_else(|| DtbError::invalid(format!("unsupported property '{name}'"))),
+        }
     }
 }
 
@@ -244,28 +212,11 @@ impl SystemDescSink for DtbOverlay {
             return Ok(());
         }
         let property = match &value {
-            PropValue::Empty => Property::empty(name),
-            PropValue::Cells(cells) => Property::cells(name, cells),
-            PropValue::CellRefs(cells) => {
-                let values: Vec<u32> = cells
-                    .iter()
-                    .map(|cell| match cell {
-                        CellValue::Cell(value) => *value,
-                        CellValue::Phandle(_) => 0,
-                    })
-                    .collect();
-                Property::cells(name, &values)
-            }
-            PropValue::String(value) => Property::string(name, value),
-            PropValue::Strings(values) => {
-                let mut bytes = Vec::new();
-                for value in values {
-                    bytes.extend_from_slice(value.as_bytes());
-                    bytes.push(0);
-                }
-                Property::new(name, bytes, rhetsim_fdt::PropertyKind::Strings)
-            }
-            PropValue::Bytes(bytes) => Property::bytes(name, bytes.clone()),
+            PropValue::CellRefs(cells) => property_with_cells(name, cells, |_| Ok(0))
+                .map_err(|error| RhetError::InvalidConfig(format!("DTB overlay: {error}")))?,
+            other => plain_property(name, other).ok_or_else(|| {
+                RhetError::InvalidConfig(format!("DTB overlay: unsupported '{name}'"))
+            })?,
         };
         let node = node_at_mut(&mut self.root, path)
             .map_err(|error| RhetError::InvalidConfig(format!("DTB overlay: {error}")))?;
@@ -281,33 +232,13 @@ impl SystemDescSink for DtbOverlay {
 
     fn bind_unit(&mut self, unit_id: &str, path: &str) {
         self.bindings
-            .insert(format!("unit:{unit_id}"), path.to_string());
+            .insert(bind_unit_key(unit_id), path.to_string());
     }
 
     fn bind_node(&mut self, unit_id: &str, name: &str, path: &str) {
         self.bindings
-            .insert(format!("node:{unit_id}/{name}"), path.to_string());
+            .insert(bind_node_key(unit_id, name), path.to_string());
     }
-}
-
-fn node_at<'a>(root: &'a Node, path: &str) -> Result<&'a Node, DtbError> {
-    let mut node = root;
-    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
-        node = node
-            .child(segment)
-            .ok_or_else(|| DtbError::invalid(format!("unknown node '{path}'")))?;
-    }
-    Ok(node)
-}
-
-fn node_at_mut<'a>(root: &'a mut Node, path: &str) -> Result<&'a mut Node, DtbError> {
-    let mut node = root;
-    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
-        node = node
-            .child_mut(segment)
-            .ok_or_else(|| DtbError::invalid(format!("unknown node '{path}'")))?;
-    }
-    Ok(node)
 }
 
 fn max_phandle(node: &Node, mut max: u32) -> u32 {

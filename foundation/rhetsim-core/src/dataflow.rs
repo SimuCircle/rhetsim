@@ -2,6 +2,9 @@
 //!
 //! 用于 NPU/DPU 等加速器与内存之间的大块数据传输，
 //! 与 MemBus 分离以避免 MMIO 路径的开销。
+//!
+//! Experimental / unimplemented placeholder: no runtime scheduler or data
+//! path consumes these descriptors yet.
 
 use crate::error::RhetResult;
 

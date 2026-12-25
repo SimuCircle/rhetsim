@@ -1,4 +1,8 @@
 //! 缓存一致性域（P2 接口占位）
+//!
+//! Experimental / unimplemented placeholder. The runtime `Boundary`/`Cxl`
+//! declaration path does not consume this module; no snoop or coherence
+//! directory is wired to memory accesses yet.
 use crate::error::RhetResult;
 use crate::unit::UnitId;
 

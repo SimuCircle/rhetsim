@@ -2,6 +2,7 @@
 name = "rhetsim-tcg"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.88"
 
 [dependencies]
 cranelift-codegen = { version = "0.138", features = ["x86", "arm64"] }

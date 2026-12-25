@@ -5,7 +5,7 @@
 # RhetSim
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.82%2B-orange.svg)](./Cargo.toml)
+[![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](./Cargo.toml)
 [![CI](https://github.com/hetworld/rhetsim/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/hetworld/rhetsim/actions/workflows/ci.yml)
 
 RhetSim is an open-source heterogeneous hardware simulation framework written in Rust. It enables mixed-ISA platform simulation through a declarative Manifest system, pluggable execution backends, and a QEMU-compatible interface layer.
@@ -15,7 +15,7 @@ RhetSim is an open-source heterogeneous hardware simulation framework written in
 - **Heterogeneous multi-ISA** — Simulate ARM, RISC-V, and x86 cores side by side in a single platform
 - **Declarative platform description** — Define complete hardware topologies in JSON/TOML Manifest files; no code changes required to swap components
 - **Pluggable execution backends** — Functional interpreter, Cranelift JIT, opt-in MTTCG and KVM acceleration today; Timing and RTL co-simulation interfaces are on the roadmap
-- **Eight bus types** — Memory, IRQ, PCIe, Sync, Data, Reset, Power, and Interconnect buses as first-class citizens
+- **Bus contracts** — Memory, IRQ, and Sync buses are wired at runtime; PCIe is implemented by the PCI host-bridge component; Data, Reset, Power, and Interconnect bus types are experimental declaration/API placeholders (not yet wired to the runtime)
 - **QEMU-style interface** — QEMU-compatible command line plus a minimal local QMP compatibility frontend; not yet a drop-in libvirt/virt-manager replacement
 - **Open and extensible** — Component crates self-register; adding a new hardware model requires no changes to the framework core
 
@@ -45,7 +45,7 @@ The `dev` line is exercised end to end by
 **Prerequisites**
 
 ```bash
-# Rust toolchain 1.82 or later
+# Rust toolchain 1.88 or later
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 rustup update stable
 ```

@@ -1307,6 +1307,47 @@ irq = 10
 }
 
 #[test]
+fn layered_duplicate_slot_points_at_later_declaring_layer() {
+    let dir = temp_dir("layered-duplicate-slot");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let layer = |tag: &str| {
+        format!(
+            r#"
+name = "{tag}"
+[[templates]]
+id = "endpoint"
+kind = "rhetsim-misc-hotplug-endpoint"
+[[slots]]
+id = "slot0"
+template = "endpoint"
+intx = 7
+[slots.bdf]
+bus = 1
+device = 0
+function = 0
+[slots.window]
+base = 0x10000000
+size = 0x1000
+"#
+        )
+    };
+    std::fs::write(dir.join("soc.toml"), layer("dup-soc")).expect("soc");
+    std::fs::write(dir.join("board.toml"), layer("dup-board")).expect("board");
+    std::fs::write(
+        dir.join("machine.toml"),
+        "name = \"dup-machine\"\nsoc = \"soc.toml\"\nboard = \"board.toml\"\n",
+    )
+    .expect("machine");
+    let error = load_from_file(&dir.join("machine.toml")).expect_err("duplicate slot");
+    let message = error.to_string();
+    assert!(
+        message.contains("board.toml:7:") && message.contains("duplicate slot id 'slot0'"),
+        "{message}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn layered_semantic_errors_include_source_file_and_line() {
     let dir = temp_dir("layered-semantic-line");
     std::fs::write(

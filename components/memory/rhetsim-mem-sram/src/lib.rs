@@ -280,7 +280,7 @@ pub fn sram_class() -> Result<ComponentClass, ComponentError> {
                 .guarantees(ModelGuarantees::ACCOUNTING)
                 .evidence(
                     ModelEvidence::analytical(
-                        "SRAM resource accounting profile; default latency/bandwidth parameters are architectural assumptions shared with MemoryTiming, not measurements",
+                        "SRAM accounting declaration only (not wired into the MemBus access path); default latency/bandwidth parameters are architectural assumptions shared with MemoryTiming, not measurements",
                     )
                     .reference(
                         "components/memory/rhetsim-mem-sram/src/lib.rs and foundation/rhetsim-core/src/mem.rs (MemoryTiming)",

@@ -157,8 +157,10 @@ pub fn load_layered_from_strs(
 ) -> RhetResult<Manifest> {
     let mut sources = SourceIndex::new();
     sources.push("machine layer", machine_toml);
-    sources.push("board layer", board_toml);
+    // Record sources in composition order (SoC before board) so diagnostics
+    // for duplicate declarations point at the later declaring layer.
     sources.push("SoC layer", soc_toml);
+    sources.push("board layer", board_toml);
     if let Some(profile) = profile_toml {
         sources.push("profile file", profile);
     }
@@ -359,7 +361,9 @@ fn resolve_machine_board(
         Some(LayerRef::Ref(name)) => {
             let candidate = resolve_path(base_dir, Path::new(name));
             if candidate.is_file() {
-                let board = load_layer(&candidate, sources)?;
+                let board_path = candidate.display().to_string();
+                let board_text = std::fs::read_to_string(&candidate)?;
+                let board = parse_layer(&board_text, &board_path)?;
                 let board_dir = parent_dir(&candidate);
                 let (board, soc) = match (&machine.soc, &board.soc) {
                     (Some(_), Some(_)) => return Err(both_named()),
@@ -386,6 +390,9 @@ fn resolve_machine_board(
                         (merged, base_soc)
                     }
                 };
+                // Push the board after its SoC so the source index follows
+                // composition order for layered duplicate diagnostics.
+                sources.push(board_path, &board_text);
                 Ok((board, soc, board_dir))
             } else if let Some(platform) = find_platform(name) {
                 validate_platform_arch(machine, arch, platform)?;

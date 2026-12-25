@@ -1,6 +1,10 @@
 //! InterconnectBus — 对等节点互联总线
 //!
 //! 覆盖：多卡 GPU 互联、NUMA 多路服务器、CXL 内存、片上 NoC。
+//!
+//! Experimental / unimplemented contract: no Realizer data path routes
+//! through `InterconnectBus`/`InterconnectBackend` yet; manifest
+//! `interconnect` buses are declaration-only placeholders.
 
 use crate::error::RhetResult;
 use crate::unit::UnitId;

@@ -73,7 +73,12 @@ impl SourceIndex {
     }
 
     fn locate(&self, message: &str) -> Option<(String, usize)> {
-        for file in &self.files {
+        // Sources are ordered from base to derived layer. Duplicate or
+        // conflicting identifiers may appear in more than one layer (for
+        // example the same slot declared in both SoC and board), so prefer
+        // the later declaring layer; single-file duplicates still resolve to
+        // their second occurrence inside `locate_in_lines`.
+        for file in self.files.iter().rev() {
             if let Some(line) = locate_in_lines(&file.lines, message) {
                 return Some((file.path.clone(), line));
             }

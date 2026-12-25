@@ -306,6 +306,10 @@ impl Dram {
     }
 
     /// Create a DRAM with analytical timing parameters.
+    ///
+    /// The parameters are an accounting declaration only; guest reads and
+    /// writes still take the functional `MemTarget` path. `service_ns` and
+    /// `DramTransaction` expose the modeled delay separately.
     pub fn with_timing(id: &str, size: usize, base: u64, timing: MemoryTiming) -> Self {
         Self::from_inner(id, Arc::new(DramInner::new(base, size)), Some(timing))
     }
@@ -316,6 +320,9 @@ impl Dram {
     }
 
     /// Modeled service time for a burst, if timing is configured.
+    ///
+    /// Accounting/diagnostic helper; the `MemTarget` access path does not add
+    /// this delay to simulation time.
     pub fn service_ns(&self, bytes: u64, queued: u32) -> Option<u64> {
         self.timing.map(|timing| timing.service_ns(bytes, queued))
     }
@@ -419,10 +426,12 @@ impl MemTarget for Dram {
     }
 }
 
-/// Transaction adapter that attaches analytical DRAM timing to a memory target.
+/// Opt-in transaction adapter that attaches analytical DRAM timing to a memory target.
 ///
-/// Functional data still moves through the target's fast path; the completion
-/// carries the modeled service time separately from the byte count.
+/// This adapter is not wired into the Realizer `MemBus` path; callers that
+/// submit transactions to it observe the modeled service time in the
+/// completion separately from the byte count. The default guest access path
+/// remains functional.
 pub struct DramTransaction {
     target: Arc<dyn MemTarget>,
     timing: MemoryTiming,
@@ -559,7 +568,7 @@ pub struct DramConfig {
 
 fn dram_evidence() -> ModelEvidence {
     ModelEvidence::analytical(
-        "DRAM/memory resource accounting: latency per queue-depth wave plus transfer time at the configured bandwidth; default parameters are architectural assumptions, not measured DRAM calibration",
+        "DRAM/memory accounting declaration only (not wired into the MemBus access path): latency per queue-depth wave plus transfer time at the configured bandwidth; default parameters are architectural assumptions, not measured DRAM calibration",
     )
     .reference(
         "foundation/rhetsim-core/src/mem.rs (MemoryTiming) and components/memory/rhetsim-mem-dram/src/lib.rs",

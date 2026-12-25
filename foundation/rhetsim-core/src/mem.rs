@@ -21,6 +21,9 @@ pub enum MemAccessSize {
 /// Analytical memory timing parameters.
 ///
 /// `bandwidth_gbps` is in GB/s; in this model 1 GB/s equals 1 byte/ns.
+/// These parameters are an accounting declaration only and are not wired into
+/// the `MemBus`/`MemTarget` access path; memory components expose modeled
+/// `service_ns` values or opt-in transaction adapters separately.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryTiming {
     /// Fixed access latency in nanoseconds.

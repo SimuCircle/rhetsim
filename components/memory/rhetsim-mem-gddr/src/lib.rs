@@ -45,6 +45,9 @@ impl Gddr {
         }
     }
 
+    /// Store experimental GDDR channel/bandwidth declarations.
+    ///
+    /// These parameters are not applied to the MemTarget access path yet.
     pub fn with_timing(mut self, channels: u32, bandwidth_gbps: u32) -> Self {
         self.channels = channels;
         self.bandwidth_gbps = bandwidth_gbps;

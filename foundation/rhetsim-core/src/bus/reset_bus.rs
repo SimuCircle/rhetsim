@@ -1,4 +1,8 @@
 //! ResetBus — 复位信号总线
+//!
+//! Experimental / unimplemented contract: domain reset currently uses the
+//! Unit/Domain lifecycle cascade, not `ResetBus`. Manifest `reset` buses are
+//! declaration-only placeholders and are not wired into the runtime.
 
 use crate::error::RhetResult;
 use crate::sync::{CondvarExt, MutexExt};

@@ -1,4 +1,8 @@
 //! PowerBus — 电源域管理总线
+//!
+//! Experimental / unimplemented contract: platform power transitions use
+//! `PowerManager` and `PowerGrant` grants, not `PowerBus`. Manifest `power`
+//! buses are declaration-only placeholders and are not wired into the runtime.
 
 use crate::error::RhetResult;
 use crate::unit::UnitId;

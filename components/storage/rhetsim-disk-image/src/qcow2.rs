@@ -325,21 +325,13 @@ const COW_HEADER_LEN: u64 = 64;
 /// header so an overlay cannot be paired with a different base of the same
 /// virtual size.
 fn base_fingerprint(base: &mut dyn BlockDevice) -> RhetResult<u64> {
-    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-    fn mix(hash: &mut u64, bytes: &[u8]) {
-        for &byte in bytes {
-            *hash ^= u64::from(byte);
-            *hash = hash.wrapping_mul(FNV_PRIME);
-        }
-    }
+    use rhetsim_core::digest::{fnv1a64_update, FNV1A64_OFFSET_BASIS};
     let sectors = base.sector_count();
-    let mut hash = FNV_OFFSET;
-    mix(&mut hash, &sectors.to_le_bytes());
+    let mut hash = fnv1a64_update(FNV1A64_OFFSET_BASIS, &sectors.to_le_bytes());
     let mut read_sector = |sector: u64, hash: &mut u64| -> RhetResult<()> {
         let mut buf = [0u8; SECTOR_SIZE];
         base.read_at(sector * SECTOR_SIZE as u64, &mut buf)?;
-        mix(hash, &buf);
+        *hash = fnv1a64_update(*hash, &buf);
         Ok(())
     };
     if sectors <= 256 {

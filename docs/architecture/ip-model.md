@@ -137,7 +137,10 @@ path = "lib/libacme_uart16550.so"
   （防止“声明高 fidelity 但无模型/无证据”的空壳进入注册表）；
 - 内置的解析/accounting 模型（GPGPU/NPU/KPU/AI2D/DRAM/SRAM）如实声明
   `analytical` + `low` confidence，并引用假设所在的源码/文档；它们不冒充
-  `calibrated`/`rtl_cosim`/`silicon`；
+  `calibrated`/`rtl_cosim`/`silicon`。其中内存类 accounting 声明
+  （`MemoryTiming`/`Dram::with_timing`/`DramTransaction`、SRAM analytical
+  描述、GDDR channels 参数）尚未接入 `MemBus`/`MemTarget` 访存路径，只作为
+  独立的解析/诊断或 opt-in transaction adapter，不能视为访存时序已交付；
 - 动态 ABI v1 描述符只携带 fidelity 位掩码，不携带 `ModelDesc`/evidence，
   因此 v1 动态插件只能声明 `Functional`；声明更高 fidelity 会在加载时被
   loader 直接拒绝（`rhetsim-plugin-host` 在 `convert_class` 返回

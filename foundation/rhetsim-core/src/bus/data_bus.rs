@@ -1,4 +1,8 @@
 //! DataBus — 高带宽数据流总线
+//!
+//! Experimental / unimplemented contract: `DataBus` stores producer and
+//! consumer endpoints and forwards `submit`, but no Realizer runtime path
+//! wires or schedules it yet. Keep it as a schema/API placeholder.
 
 use crate::dataflow::{DataDesc, DataEndpoint, DataToken};
 use crate::error::RhetResult;

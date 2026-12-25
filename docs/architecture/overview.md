@@ -57,6 +57,13 @@ platforms/      # 声明式平台数据（TOML）
   [`../design/cpu.md`](../design/cpu.md)。
 - **可观测与证据**：evidence bundle、timeline、digest、replay 与 checker
   契约见 [`../design/evidence.md`](../design/evidence.md)。
+- **实验/未接线声明（experimental/unimplemented）**：`DataBus` / `ResetBus` /
+  `PowerBus` / `InterconnectBus`、`coherence` / `network` / `dataflow` 公共
+  类型以及未接线内存时序（`MemoryTiming` / `Dram::with_timing` /
+  `DramTransaction`、GDDR channels 参数）目前只保留 schema/API 占位与
+  accounting 声明，不接入运行期数据面，不按已交付能力宣称；运行期实际
+  接线的是 Memory / IRQ / Sync 总线、PCIe host bridge、Domain/Boundary
+  lifecycle 与 PowerManager。
 
 ## 4. 子系统文档去向
 

@@ -105,11 +105,7 @@ impl ConformanceReport {
             "cases": cases,
         });
         let canonical = serde_json::to_string(&payload).expect("canonical json");
-        let mut digest = 0xCBF29CE484222325u64;
-        for byte in canonical.as_bytes() {
-            digest ^= u64::from(*byte);
-            digest = digest.wrapping_mul(0x100000001B3);
-        }
+        let digest = rhetsim_core::digest::fnv1a64(canonical.as_bytes());
         payload["digest"] = serde_json::Value::String(format!("fnv1a64:{digest:016x}"));
         serde_json::to_string_pretty(&payload).expect("report json") + "\n"
     }

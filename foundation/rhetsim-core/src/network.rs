@@ -1,4 +1,7 @@
 //! 外部网络接入接口（DPU nvme-of initiator、网络处理器等使用）
+//!
+//! Experimental / unimplemented placeholder: no runtime network backend is
+//! wired to this trait yet.
 use crate::error::RhetResult;
 
 /// 一个网络数据包

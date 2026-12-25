@@ -6,14 +6,19 @@
 //! resolution and FDT serialization. The generic FDT parser/serializer lives
 //! in `rhetsim-fdt`.
 
-use rhetsim_fdt::{Fdt, Node, Property, PropertyKind};
+use rhetsim_fdt::{Fdt, Node, Property};
 use rhetsim_kit::error::{RhetError, RhetResult};
-use rhetsim_kit::system_desc::{CellValue, PhandleRef, PropValue, SystemDescSink};
+use rhetsim_kit::system_desc::{CellValue, PropValue, SystemDescSink};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use thiserror::Error;
 
+mod common;
 mod overlay;
+use common::{
+    bind_node_key, bind_unit_key, node_at, node_at_mut, phandle_key, plain_property,
+    property_with_cells, PendingProperty,
+};
 pub use overlay::DtbOverlay;
 
 #[derive(Debug, Error)]
@@ -28,12 +33,6 @@ impl DtbError {
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::Invalid(message.into())
     }
-}
-
-struct PendingProperty {
-    path: String,
-    name: String,
-    value: PropValue,
 }
 
 /// Generic DTB sink backed by an in-memory FDT tree.
@@ -174,37 +173,21 @@ impl DtbWriter {
         for pending in &self.pending {
             let node = node_at_mut(&mut root, &pending.path)?;
             let property = match &pending.value {
-                PropValue::Empty => Property::empty(&pending.name),
-                PropValue::Cells(cells) => Property::cells(&pending.name, cells),
                 PropValue::CellRefs(cells) => {
-                    let mut values = Vec::with_capacity(cells.len());
-                    for cell in cells {
-                        match cell {
-                            CellValue::Cell(value) => values.push(*value),
-                            CellValue::Phandle(reference) => {
-                                let key = phandle_key(reference);
-                                let (_, number) = phandles.get(&key).ok_or_else(|| {
-                                    DtbError::invalid(format!(
-                                        "unresolved phandle reference '{key}' at {}:{}",
-                                        pending.path, pending.name
-                                    ))
-                                })?;
-                                values.push(*number);
-                            }
-                        }
-                    }
-                    Property::cells(&pending.name, &values)
+                    property_with_cells(&pending.name, cells, |reference| {
+                        let key = phandle_key(reference);
+                        let (_, number) = phandles.get(&key).ok_or_else(|| {
+                            DtbError::invalid(format!(
+                                "unresolved phandle reference '{key}' at {}:{}",
+                                pending.path, pending.name
+                            ))
+                        })?;
+                        Ok(*number)
+                    })?
                 }
-                PropValue::String(value) => Property::string(&pending.name, value),
-                PropValue::Strings(values) => {
-                    let mut bytes = Vec::new();
-                    for value in values {
-                        bytes.extend_from_slice(value.as_bytes());
-                        bytes.push(0);
-                    }
-                    Property::new(&pending.name, bytes, PropertyKind::Strings)
-                }
-                PropValue::Bytes(bytes) => Property::bytes(&pending.name, bytes.clone()),
+                other => plain_property(&pending.name, other).ok_or_else(|| {
+                    DtbError::invalid(format!("unsupported property '{}'", pending.name))
+                })?,
             };
             node.set_property(property);
         }
@@ -220,13 +203,6 @@ impl DtbWriter {
     /// Resolve and print the tree as DTS.
     pub fn build_dts(&self) -> Result<String, DtbError> {
         Ok(self.build_tree()?.to_dts())
-    }
-}
-
-fn phandle_key(reference: &PhandleRef) -> String {
-    match reference {
-        PhandleRef::Unit(unit) => format!("unit:{unit}"),
-        PhandleRef::Node { unit, name } => format!("node:{unit}/{name}"),
     }
 }
 
@@ -259,6 +235,7 @@ impl SystemDescSink for DtbWriter {
             path: path.to_string(),
             name: name.to_string(),
             value,
+            preserve_existing: false,
         });
         Ok(())
     }
@@ -271,33 +248,13 @@ impl SystemDescSink for DtbWriter {
 
     fn bind_unit(&mut self, unit_id: &str, path: &str) {
         self.bindings
-            .insert(format!("unit:{unit_id}"), path.to_string());
+            .insert(bind_unit_key(unit_id), path.to_string());
     }
 
     fn bind_node(&mut self, unit_id: &str, name: &str, path: &str) {
         self.bindings
-            .insert(format!("node:{unit_id}/{name}"), path.to_string());
+            .insert(bind_node_key(unit_id, name), path.to_string());
     }
-}
-
-fn node_at<'a>(root: &'a Node, path: &str) -> Result<&'a Node, DtbError> {
-    let mut node = root;
-    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
-        node = node
-            .child(segment)
-            .ok_or_else(|| DtbError::invalid(format!("unknown node '{path}'")))?;
-    }
-    Ok(node)
-}
-
-fn node_at_mut<'a>(root: &'a mut Node, path: &str) -> Result<&'a mut Node, DtbError> {
-    let mut node = root;
-    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
-        node = node
-            .child_mut(segment)
-            .ok_or_else(|| DtbError::invalid(format!("unknown node '{path}'")))?;
-    }
-    Ok(node)
 }
 
 /// Convenience for callers that have a DTB file rather than bytes.

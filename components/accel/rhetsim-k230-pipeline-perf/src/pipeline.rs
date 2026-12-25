@@ -84,14 +84,9 @@ pub fn summarize(inputs: &Inputs<'_>) -> Result<Summary, String> {
     Ok(Report::try_new(inputs)?.summary())
 }
 
-/// FNV-1a 64-bit digest.
+/// FNV-1a 64-bit digest (shared `rhetsim-core` implementation).
 fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
+    rhetsim_kit::rhetsim_core::digest::fnv1a64(bytes)
 }
 
 pub fn digest_of(payload: &serde_json::Value) -> u64 {

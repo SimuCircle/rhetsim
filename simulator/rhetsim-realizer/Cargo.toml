@@ -2,6 +2,7 @@
 name = "rhetsim-realizer"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.88"
 description = "Expanded manifest to runtime platform: realizer, platform, plans and boundary runtimes"
 
 [dependencies]
