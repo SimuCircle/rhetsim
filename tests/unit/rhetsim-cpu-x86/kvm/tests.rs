@@ -102,3 +102,20 @@ fn invalid_vcpu_count_is_a_controlled_error() {
         .expect("zero vCPUs must be rejected");
     assert!(matches!(error, RhetError::InvalidConfig(_)), "{error}");
 }
+
+#[test]
+fn guest_memory_is_send_sync_and_stable_under_host_access() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<GuestMemory>();
+
+    let memory = GuestMemory::new(4096).expect("guest memory");
+    let (ptr, _, _) = memory.host_info();
+    assert!(!ptr.is_null());
+    memory.write_bytes(0, &[0xAA; 64]).expect("write");
+    assert_eq!(unsafe { *ptr }, 0xAA);
+    let mut out = [0u8; 64];
+    memory.read_bytes(0, &mut out).expect("read");
+    assert_eq!(out, [0xAA; 64]);
+    unsafe { ptr.write(0x55) };
+    assert_eq!(memory.read(0, 1).expect("read ptr write"), vec![0x55]);
+}

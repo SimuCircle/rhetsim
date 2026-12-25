@@ -1,6 +1,8 @@
 //! Page-aligned guest RAM backing a KVM memory slot.
 
 use super::*;
+use std::sync::atomic::AtomicPtr;
+use std::sync::RwLock;
 
 /// Round a guest memory size up to a non-zero multiple of [`PAGE_SIZE`].
 ///
@@ -20,11 +22,16 @@ pub fn page_aligned_size(size: usize) -> RhetResult<usize> {
 
 /// Page-aligned, zeroed guest RAM backing one KVM memory slot.
 pub struct GuestMemory {
-    /// Stored as `usize` so the owner can be `Send + Sync` without a manual
-    /// unsafe impl; the allocation itself is still owned and freed in `Drop`.
-    ptr: usize,
+    /// Stable allocation pointer shared with KVM and host-side DMA paths.
+    /// `AtomicPtr` preserves pointer provenance and keeps `GuestMemory`
+    /// `Send + Sync` without a manual unsafe impl.
+    ptr: AtomicPtr<u8>,
     size: usize,
     layout: Layout,
+    /// Serializes host-side reads/writes (vCPU helpers, device DMA and host
+    /// diagnostics) so concurrent accesses never overlap unsynchronized
+    /// `copy_nonoverlapping` calls.
+    access: RwLock<()>,
 }
 
 impl GuestMemory {
@@ -40,14 +47,15 @@ impl GuestMemory {
             )));
         }
         Ok(Self {
-            ptr: ptr as usize,
+            ptr: AtomicPtr::new(ptr),
             size,
             layout,
+            access: RwLock::new(()),
         })
     }
 
     pub fn as_ptr(&self) -> *mut u8 {
-        self.ptr as *mut u8
+        self.ptr.load(Ordering::Relaxed)
     }
 
     pub fn size(&self) -> usize {
@@ -67,8 +75,10 @@ impl GuestMemory {
                 self.size
             )));
         }
-        // SAFETY: the range was bounds-checked above and the buffer is owned by
-        // this object, stable for its lifetime.
+        let _guard = self.access.write().unwrap_or_else(|err| err.into_inner());
+        // SAFETY: the range was bounds-checked above, the buffer is owned by
+        // this object and stable for its lifetime, and the write lock
+        // excludes other host-side accesses.
         unsafe {
             std::ptr::copy_nonoverlapping(data.as_ptr(), self.as_ptr().add(addr), data.len());
         }
@@ -89,8 +99,10 @@ impl GuestMemory {
             )));
         }
         let mut data = vec![0u8; len];
-        // SAFETY: the range was bounds-checked above and the buffer is owned by
-        // this object, stable for its lifetime.
+        let _guard = self.access.read().unwrap_or_else(|err| err.into_inner());
+        // SAFETY: the range was bounds-checked above, the buffer is owned by
+        // this object and stable for its lifetime, and the read lock excludes
+        // concurrent host-side writes.
         unsafe {
             std::ptr::copy_nonoverlapping(self.as_ptr().add(addr), data.as_mut_ptr(), len);
         }
@@ -101,7 +113,7 @@ impl GuestMemory {
 impl Drop for GuestMemory {
     fn drop(&mut self) {
         // SAFETY: the pointer and layout come from the matching `alloc_zeroed`.
-        unsafe { dealloc(self.ptr as *mut u8, self.layout) };
+        unsafe { dealloc(self.as_ptr(), self.layout) };
     }
 }
 

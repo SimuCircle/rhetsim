@@ -1,6 +1,6 @@
 //! Host attach services, IRQ sink, RX kick and deadlines for KVM.
 
-use super::smp::install_stop_signal;
+use super::smp::{install_stop_signal, StopSignalGuard};
 use super::*;
 use rhetsim_kit::pio::PioPowerAction;
 use rhetsim_kit::sync::{CondvarExt, MutexExt};
@@ -124,7 +124,6 @@ pub(super) struct DeadlineChecker {
 
 impl DeadlineChecker {
     pub(super) fn arm(deadline: Instant, wake: Arc<WakeLatch>) -> RhetResult<Self> {
-        install_stop_signal().map_err(RhetError::Internal)?;
         let cancel = Arc::new((Mutex::new(false), Condvar::new()));
         let thread_cancel = Arc::clone(&cancel);
         // SAFETY: pthread_self has no preconditions and identifies the live
@@ -259,6 +258,9 @@ pub(crate) struct KvmHostServices {
     pub(super) console_uart: Mutex<Option<Arc<Mutex<Serial8250>>>>,
     /// fw_cfg device registered by a FwCfg unit.
     pub(super) fw_cfg: Mutex<Option<Arc<Mutex<FwCfg>>>>,
+    /// VM-lifetime ownership of the shared SIGUSR1 stop-handler registration;
+    /// dropping the last VM restores the handler that was present before.
+    stop_signal: Mutex<Option<StopSignalGuard>>,
 }
 
 #[derive(Default)]
@@ -315,7 +317,18 @@ impl KvmHostServices {
             shared: Arc::new(KvmSharedState::new()),
             console_uart: Mutex::new(None),
             fw_cfg: Mutex::new(None),
+            stop_signal: Mutex::new(None),
         }
+    }
+
+    /// Install (or retain) this VM's SIGUSR1 stop-handler registration.
+    pub(super) fn ensure_stop_signal(&self) -> Result<(), String> {
+        let mut slot = self.stop_signal.lock_or_recover();
+        if slot.is_some() {
+            return Ok(());
+        }
+        *slot = Some(install_stop_signal()?);
+        Ok(())
     }
 
     pub(crate) fn irqchip(&self) -> bool {
@@ -503,7 +516,7 @@ impl PioHost for KvmHostServices {
 
 impl VirtioPciHost for KvmHostServices {
     fn prepare_host_io(&self) {
-        if let Err(error) = install_stop_signal() {
+        if let Err(error) = self.ensure_stop_signal() {
             tracing::warn!("x86 KVM: cannot install stop signal handler: {error}");
         }
     }

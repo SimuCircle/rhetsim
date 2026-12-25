@@ -19,35 +19,77 @@ struct SmpShared {
     done: Vec<AtomicBool>,
 }
 
-static STOP_SIGNAL_INIT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+struct StopSignalState {
+    refs: usize,
+    previous: libc::sigaction,
+}
+
+/// Process-wide SIGUSR1 handler is shared by all running VMs and restored when
+/// the last VM/guard releases it. Signal delivery itself is thread-directed
+/// (`pthread_kill` to each VM's own vCPU tids), so VMs do not wake each other.
+static STOP_SIGNAL_STATE: Mutex<Option<StopSignalState>> = Mutex::new(None);
 
 extern "C" fn stop_signal_handler(_signal: libc::c_int) {}
 
-pub(super) fn install_stop_signal() -> Result<(), String> {
-    STOP_SIGNAL_INIT
-        .get_or_init(|| {
-            // SAFETY: installing a no-op handler with no SA_RESTART so KVM_RUN
-            // returns EINTR when a vCPU thread is asked to stop.
-            unsafe {
-                let mut action: libc::sigaction = std::mem::zeroed();
-                action.sa_sigaction = stop_signal_handler as *const () as usize;
-                action.sa_flags = 0;
-                if libc::sigemptyset(&mut action.sa_mask) != 0 {
-                    return Err(format!(
-                        "sigemptyset for SIGUSR1 failed: {}",
-                        std::io::Error::last_os_error()
-                    ));
-                }
-                if libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()) != 0 {
-                    return Err(format!(
-                        "sigaction for SIGUSR1 failed: {}",
-                        std::io::Error::last_os_error()
-                    ));
+/// RAII registration for one VM's use of the SIGUSR1 stop handler.
+pub(super) struct StopSignalGuard {
+    _private: (),
+}
+
+impl Drop for StopSignalGuard {
+    fn drop(&mut self) {
+        let mut state = STOP_SIGNAL_STATE.lock_or_recover();
+        match state.as_mut() {
+            Some(current) if current.refs > 1 => {
+                current.refs -= 1;
+            }
+            Some(_) => {
+                // Keep the state lock across restoration so a concurrent
+                // installation cannot save our no-op handler as its previous
+                // disposition before we restore the original one.
+                if let Some(current) = state.take() {
+                    // SAFETY: restore the handler that was installed before
+                    // this process-wide registration took ownership of
+                    // SIGUSR1.
+                    unsafe {
+                        libc::sigaction(libc::SIGUSR1, &current.previous, std::ptr::null_mut());
+                    }
                 }
             }
-            Ok(())
-        })
-        .clone()
+            None => {}
+        }
+    }
+}
+
+pub(super) fn install_stop_signal() -> Result<StopSignalGuard, String> {
+    let mut state = STOP_SIGNAL_STATE.lock_or_recover();
+    if let Some(current) = state.as_mut() {
+        current.refs += 1;
+        return Ok(StopSignalGuard { _private: () });
+    }
+    // SAFETY: install a no-op handler with no SA_RESTART so KVM_RUN returns
+    // EINTR when this VM's vCPU threads are asked to stop, saving the previous
+    // disposition for restoration when the guard drops.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = stop_signal_handler as *const () as usize;
+        action.sa_flags = 0;
+        if libc::sigemptyset(&mut action.sa_mask) != 0 {
+            return Err(format!(
+                "sigemptyset for SIGUSR1 failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let mut previous: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGUSR1, &action, &mut previous) != 0 {
+            return Err(format!(
+                "sigaction for SIGUSR1 failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        *state = Some(StopSignalState { refs: 1, previous });
+    }
+    Ok(StopSignalGuard { _private: () })
 }
 
 fn smp_poll_rx(shared: &SmpShared) -> RhetResult<()> {
@@ -268,7 +310,9 @@ impl KvmCpu {
         if self.vcpus.is_empty() {
             return Err(RhetError::Internal("x86 VM has no vCPUs".into()));
         }
-        install_stop_signal().map_err(RhetError::Internal)?;
+        self.host
+            .ensure_stop_signal()
+            .map_err(RhetError::Internal)?;
         let shared = Arc::new(SmpShared {
             host: Arc::clone(&self.host),
             rx: Arc::clone(&self.rx),

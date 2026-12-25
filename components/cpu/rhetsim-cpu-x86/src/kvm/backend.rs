@@ -112,6 +112,9 @@ impl ExecutionBackend for KvmCpu {
         let mut vcpu = self.vcpus.pop().expect("single vCPU");
         let deadline = Instant::now() + Duration::from_nanos(budget_ns);
         let expired = Arc::new(WakeLatch::new());
+        self.host
+            .ensure_stop_signal()
+            .map_err(RhetError::Internal)?;
         let checker = DeadlineChecker::arm(deadline, Arc::clone(&expired))?;
         let result = self.run_one_inner(&mut vcpu, Some(deadline), Some(&expired));
         drop(checker);
