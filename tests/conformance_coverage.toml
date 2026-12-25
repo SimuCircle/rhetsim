@@ -48,6 +48,10 @@ kind = "rhetsim-io-dma"
 suite = "components/io-dma/conformance.rs"
 
 [[covered]]
+kind = "rhetsim-io-sdhci"
+suite = "components/io-sdhci/conformance.rs"
+
+[[covered]]
 kind = "rhetsim-io-uart"
 suite = "components/io-uart/conformance.rs"
 
@@ -153,10 +157,6 @@ reason = "baseline waiver: component unit/integration tests cover behavior; Conf
 
 [[waived]]
 kind = "rhetsim-io-rng"
-reason = "baseline waiver: component unit/integration tests cover behavior; Conformance suite pending"
-
-[[waived]]
-kind = "rhetsim-io-sdhci"
 reason = "baseline waiver: component unit/integration tests cover behavior; Conformance suite pending"
 
 [[waived]]

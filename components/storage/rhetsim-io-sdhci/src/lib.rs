@@ -471,13 +471,12 @@ impl Unit for Sdhci {
     }
 
     fn kind(&self) -> &'static str {
-        "sdhci"
+        "rhetsim-io-sdhci"
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
-        if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
-            self.set_irq_line(line);
-        }
+        let line = ctx.irq_router.get_line(self.id(), "irq")?;
+        self.set_irq_line(line);
         Ok(())
     }
 

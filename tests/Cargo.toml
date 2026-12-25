@@ -290,6 +290,10 @@ name = "components-io-dma-conformance"
 path = "components/io-dma/conformance.rs"
 
 [[test]]
+name = "components-io-sdhci-conformance"
+path = "components/io-sdhci/conformance.rs"
+
+[[test]]
 name = "components-io-uart-conformance"
 path = "components/io-uart/conformance.rs"
 
