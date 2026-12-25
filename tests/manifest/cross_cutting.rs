@@ -8,9 +8,9 @@ use rhetsim_kit::{BoundaryCapabilities, ComponentCatalog, ExecutionBinding};
 use rhetsim_manifest::{
     load_document_from_str, BoundaryDesc, BoundaryKind, BoundaryOwner, BoundarySideDesc,
     BoundarySideId, BoundarySync, BusDesc, DmaPortDesc, DomainDesc, ExpandedManifest, ExpandedUnit,
-    FabricPortDesc, FabricQosDesc, FabricRouteDesc, IrqDomainDesc, IrqRouteDesc, QosArbitration,
-    SecurityDomainDesc, StreamDesc, TranslationDomainDesc, TranslationMapDesc, Validator,
-    EXPANDED_SCHEMA_VERSION,
+    ExternalDomainDesc, ExternalWindowDesc, FabricPortDesc, FabricQosDesc, FabricRouteDesc,
+    IrqDomainDesc, IrqRouteDesc, QosArbitration, SecurityDomainDesc, StreamDesc,
+    TranslationDomainDesc, TranslationMapDesc, Validator, EXPANDED_SCHEMA_VERSION,
 };
 use rhetsim_realizer::Realizer;
 use std::path::Path;
@@ -485,4 +485,53 @@ fn dma_ports_require_exactly_one_translation_mode() {
     bad.dma_ports[0].identity = false;
     manifest.boundaries[0] = bad;
     assert!(errors(&manifest).contains("exactly one"));
+}
+
+#[test]
+fn viewless_boundaries_reject_side_views() {
+    let mut fabric = boundary("noc0", BoundaryKind::FabricPort);
+    fabric.sides[0].view = Some("bad-view".to_string());
+    let report = errors(&expanded(vec![fabric]));
+    assert!(
+        report.contains("viewless boundaries do not take side view 'bad-view'"),
+        "{report}"
+    );
+
+    let mut external = boundary("ext0", BoundaryKind::ExternalDomain);
+    external.sides[0].view = Some("bad-view".to_string());
+    external.external = Some(ExternalDomainDesc {
+        adapter: "test_double".to_string(),
+        ..Default::default()
+    });
+    let report = errors(&expanded(vec![external]));
+    assert!(report.contains("external_domain is viewless"), "{report}");
+}
+
+#[test]
+fn external_window_generated_views_join_conflict_checks() {
+    let mut manifest = expanded(Vec::new());
+    manifest.domains[0] = domain("root", None, vec![unit("ext0__extwin0", "test-dummy")]);
+    manifest.domains[0].buses.push(BusDesc::Mem {
+        id: "root-sys".to_string(),
+        overlap: false,
+        initiators: Vec::new(),
+        targets: Vec::new(),
+    });
+    let mut external = boundary("ext0", BoundaryKind::ExternalDomain);
+    external.external = Some(ExternalDomainDesc {
+        adapter: "test_double".to_string(),
+        windows: vec![ExternalWindowDesc {
+            side: BoundarySideId::A,
+            base: 0x1000,
+            size: 0x1000,
+            target_base: 0,
+        }],
+        ..Default::default()
+    });
+    manifest.boundaries.push(external);
+    let report = errors(&manifest);
+    assert!(
+        report.contains("generated view 'ext0__extwin0' collides with a unit"),
+        "{report}"
+    );
 }

@@ -230,10 +230,16 @@ fn realizes_channel_boundary_and_metadata() {
     assert!(caps.contains(BoundaryCapabilities::SHARED_STATE));
     assert!(caps.contains(BoundaryCapabilities::SYNC));
     assert_eq!(boundary.sides()[0].domain.as_str(), "root");
-    assert_eq!(boundary.sides()[0].view.as_str(), "mbox0");
+    assert_eq!(
+        boundary.sides()[0].view.as_ref().map(|view| view.as_str()),
+        Some("mbox0")
+    );
     assert_eq!(boundary.sides()[0].window_base, ROOT_WINDOW);
     assert_eq!(boundary.sides()[1].domain.as_str(), "dpu0");
-    assert_eq!(boundary.sides()[1].view.as_str(), "dpu0.mbox0");
+    assert_eq!(
+        boundary.sides()[1].view.as_ref().map(|view| view.as_str()),
+        Some("dpu0.mbox0")
+    );
     assert_eq!(boundary.sides()[1].window_base, CHILD_WINDOW);
     assert!(platform.boundary("missing").is_none());
 }
@@ -530,6 +536,8 @@ fn declarative_channel_realizes_sync_and_power_only() {
     assert!(!caps.contains(BoundaryCapabilities::DMA_PORT));
     assert_eq!(boundary.sides()[0].domain.as_str(), "little");
     assert_eq!(boundary.sides()[1].domain.as_str(), "big");
+    assert!(boundary.sides()[0].view.is_none());
+    assert!(boundary.sides()[1].view.is_none());
     // No side views are installed for a declarative channel: the domains
     // realize as empty passive scopes.
     for domain in ["little", "big"] {

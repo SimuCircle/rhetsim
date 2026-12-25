@@ -398,8 +398,8 @@ pub struct BoundarySide {
     pub id: BoundarySideId,
     /// Domain that hosts the side view.
     pub domain: DomainPath,
-    /// Qualified view unit id in that domain.
-    pub view: UnitId,
+    /// Qualified view unit id in that domain; `None` for viewless boundaries.
+    pub view: Option<UnitId>,
     /// Window base in the side domain.
     pub window_base: u64,
     /// Window size in bytes.

@@ -690,9 +690,27 @@ impl Default for BoundaryDesc {
 }
 
 impl BoundaryDesc {
-    /// Default local view unit id for a side.
-    pub fn view_id(&self, side: &BoundarySideDesc) -> String {
-        side.view.clone().unwrap_or_else(|| self.id.clone())
+    /// Whether this boundary kind owns a view unit on each side.
+    ///
+    /// Concrete channels and PCIe functions expose side views; declarative
+    /// channels and all other boundary kinds are explicitly viewless.
+    pub fn has_side_views(&self) -> bool {
+        match self.kind {
+            BoundaryKind::Channel => !self.declarative,
+            BoundaryKind::PcieFunction => true,
+            _ => false,
+        }
+    }
+
+    /// Declared or default side view id when this boundary owns side views.
+    pub fn side_view_id(&self, side: &BoundarySideDesc) -> Option<String> {
+        self.has_side_views()
+            .then(|| side.view.clone().unwrap_or_else(|| self.id.clone()))
+    }
+
+    /// Runtime view id generated for one side-A external window.
+    pub fn window_view_id(&self, window_index: usize) -> String {
+        format!("{}__extwin{}", self.id, window_index)
     }
 
     /// Effective capabilities: kind baseline plus declared routing blocks.
@@ -1110,7 +1128,8 @@ fn default_dma_target_side() -> BoundarySideId {
 pub struct BoundarySideDesc {
     /// Domain id that hosts this side (`root` or a child id).
     pub domain: String,
-    /// Domain-local view unit id; defaults to the boundary id.
+    /// Domain-local view unit id; defaults to the boundary id for boundaries
+    /// that own side views and is rejected for viewless boundaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<String>,
     /// Domain-local memory bus id; defaults to the domain's only memory bus.

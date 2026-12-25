@@ -334,22 +334,28 @@ pub struct ChannelBuild {
 
 impl ChannelBoundary {
     /// Build a Channel boundary and its two side views.
-    pub fn build(id: BoundaryId, sides: [BoundarySide; 2]) -> ChannelBuild {
+    pub fn build(id: BoundaryId, sides: [BoundarySide; 2]) -> RhetResult<ChannelBuild> {
         let shared = Arc::new(Mutex::new(ChannelShared::new()));
         let [side_a, side_b] = sides.clone();
+        let view_a_id = side_a.view.clone().ok_or_else(|| {
+            RhetError::InvalidConfig(format!("channel boundary '{id}' side a has no view id"))
+        })?;
+        let view_b_id = side_b.view.clone().ok_or_else(|| {
+            RhetError::InvalidConfig(format!("channel boundary '{id}' side b has no view id"))
+        })?;
         let view_a: Box<dyn Unit> = Box::new(ChannelView::new(
-            side_a.view.clone(),
+            view_a_id,
             BoundarySideId::A,
             side_a.window_size,
             Arc::clone(&shared),
         ));
         let view_b: Box<dyn Unit> = Box::new(ChannelView::new(
-            side_b.view.clone(),
+            view_b_id,
             BoundarySideId::B,
             side_b.window_size,
             Arc::clone(&shared),
         ));
-        ChannelBuild {
+        Ok(ChannelBuild {
             boundary: Self {
                 id,
                 sides,
@@ -357,7 +363,7 @@ impl ChannelBoundary {
                 state: BoundaryState::Created,
             },
             views: [view_a, view_b],
-        }
+        })
     }
 }
 

@@ -369,7 +369,10 @@ window_base = 0x0
     assert_eq!(boundary.sides[1].domain, "dpu0");
     assert_eq!(boundary.sides[0].window_size, 0x1000);
     assert_eq!(boundary.sides[0].view, None);
-    assert_eq!(boundary.view_id(&boundary.sides[0]), "mbox0");
+    assert_eq!(
+        boundary.side_view_id(&boundary.sides[0]).as_deref(),
+        Some("mbox0")
+    );
 
     let serialized = expanded.to_toml().expect("serialize");
     let reloaded = load_document_from_str(&serialized).expect("reload");

@@ -273,11 +273,9 @@ pub(crate) fn print_boundaries(
         );
         for (index, side) in boundary.sides.iter().enumerate() {
             let side_name = if index == 0 { "a" } else { "b" };
-            let view = if viewless {
-                "-".to_string()
-            } else {
-                boundary.view_id(side)
-            };
+            let view = boundary
+                .side_view_id(side)
+                .unwrap_or_else(|| "-".to_string());
             let bus = boundary_side_bus(plans, &side.domain, side.bus.as_deref());
             let irq = match (side.irq, side.irq_sink.as_deref()) {
                 (Some(line), Some(sink)) => format!("{line}->{sink}"),

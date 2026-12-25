@@ -33,7 +33,7 @@ fn side(id: BoundarySideId, domain: &str, view: &str) -> BoundarySide {
     BoundarySide {
         id,
         domain: DomainPath::new(domain),
-        view: rhetsim_core::unit::UnitId::new(view),
+        view: Some(rhetsim_core::unit::UnitId::new(view)),
         window_base: 0,
         window_size: 0x1000,
         irq: None,
@@ -458,7 +458,7 @@ fn cxl_and_chiplet_capabilities_follow_declarations() {
 
 #[test]
 fn channel_probe_reads_shared_data() {
-    let build = ChannelBoundary::build(BoundaryId::new("mhu0"), sides());
+    let build = ChannelBoundary::build(BoundaryId::new("mhu0"), sides()).expect("channel build");
     let mut boundary = build.boundary;
     boundary.arm().expect("arm");
     // The shared data register is written by the view; probing it here

@@ -141,6 +141,12 @@ pub(super) fn check_boundaries(
             }
 
             if boundary.kind == BoundaryKind::ExternalDomain {
+                if side.view.is_some() {
+                    report.errors.push(format!(
+                        "boundary '{}' side {side_name}: external_domain is viewless; declare external.windows instead of side view",
+                        boundary.id
+                    ));
+                }
                 if side.window_base != 0 || side.window_size != 0 {
                     report.errors.push(format!(
                         "boundary '{}' side {side_name}: external_domain sides must have window_base = 0 and window_size = 0",
@@ -189,6 +195,36 @@ pub(super) fn check_boundaries(
                         )),
                         None => {}
                     }
+                    if let Some(external) = &boundary.external {
+                        for (window_index, window) in external.windows.iter().enumerate() {
+                            if window.side != BoundarySideId::A {
+                                continue;
+                            }
+                            let view = boundary.window_view_id(window_index);
+                            if plan.domain.units.iter().any(|unit| unit.id == view) {
+                                report.errors.push(format!(
+                                    "boundary '{}' window {}: generated view '{}' collides with a unit in domain '{}'",
+                                    boundary.id,
+                                    window_index,
+                                    view,
+                                    plan.path.as_str()
+                                ));
+                            }
+                            if !seen_views
+                                .entry(plan.path.as_str().to_string())
+                                .or_default()
+                                .insert(view.clone())
+                            {
+                                report.errors.push(format!(
+                                    "boundary '{}' window {}: generated view '{}' is already used by another boundary in domain '{}'",
+                                    boundary.id,
+                                    window_index,
+                                    view,
+                                    plan.path.as_str()
+                                ));
+                            }
+                        }
+                    }
                 } else {
                     if plan.execution != ExecutionBinding::Passive {
                         report.errors.push(format!(
@@ -216,6 +252,14 @@ pub(super) fn check_boundaries(
                     | BoundaryKind::Chiplet
             );
             if viewless {
+                if side.view.is_some() {
+                    report.errors.push(format!(
+                        "boundary '{}' ({}) side {side_name}: viewless boundaries do not take side view '{}'",
+                        boundary.id,
+                        boundary.kind.name(),
+                        side.view.as_deref().unwrap_or_default()
+                    ));
+                }
                 if side.bus.is_some() || side.irq.is_some() || side.irq_sink.is_some() {
                     report.errors.push(format!(
                         "boundary '{}' ({}) sides do not take bus/irq/irq_sink",
@@ -245,7 +289,7 @@ pub(super) fn check_boundaries(
                         boundary.id
                     ));
                 }
-                let view = boundary.view_id(side);
+                let view = boundary.side_view_id(side).unwrap_or_default();
                 if view.is_empty() {
                     report.errors.push(format!(
                         "boundary '{}' side {side_name}: view id is empty",
@@ -257,12 +301,29 @@ pub(super) fn check_boundaries(
                         boundary.id,
                         plan.path.as_str()
                     ));
+                } else if !seen_views
+                    .entry(plan.path.as_str().to_string())
+                    .or_default()
+                    .insert(view.clone())
+                {
+                    report.errors.push(format!(
+                        "boundary '{}' side {side_name}: view '{}' is already used by another boundary in domain '{}'",
+                        boundary.id,
+                        view,
+                        plan.path.as_str()
+                    ));
                 }
                 // The PCIe data paths are declarative in F1.12: no
                 // window, bus or IRQ-line validation applies.
                 continue;
             }
             if boundary.declarative {
+                if side.view.is_some() {
+                    report.errors.push(format!(
+                        "boundary '{}' is declarative; sides do not take a view id",
+                        boundary.id
+                    ));
+                }
                 if side.bus.is_some() || side.irq.is_some() || side.irq_sink.is_some() {
                     report.errors.push(format!(
                         "boundary '{}' is declarative; sides do not take bus/irq/irq_sink (the adapter owns the data path)",
@@ -273,7 +334,7 @@ pub(super) fn check_boundaries(
                 continue;
             }
 
-            let view = boundary.view_id(side);
+            let view = boundary.side_view_id(side).unwrap_or_default();
             if view.is_empty() {
                 report.errors.push(format!(
                     "boundary '{}' side {side_name}: view id is empty",

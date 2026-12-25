@@ -296,17 +296,17 @@ impl BoundarySet {
                     let ChannelBuild { boundary, views } = ChannelBoundary::build(
                         BoundaryId::new(desc.id.clone()),
                         [side_a.clone(), side_b.clone()],
-                    );
+                    )?;
                     let [view_a, view_b] = views;
                     set.runtimes.push(Box::new(boundary));
                     set.bindings
                         .entry(side_a.domain.clone())
                         .or_default()
-                        .push(binding(desc.id.clone(), side_a, bus_a, view_a));
+                        .push(binding(desc.id.clone(), side_a, bus_a, view_a)?);
                     set.bindings
                         .entry(side_b.domain.clone())
                         .or_default()
-                        .push(binding(desc.id.clone(), side_b, bus_b, view_b));
+                        .push(binding(desc.id.clone(), side_b, bus_b, view_b)?);
                 }
                 BoundaryKind::PcieFunction => {
                     // Adapter-first: config/BAR/MSI/DMA stay in the host
@@ -514,9 +514,7 @@ impl BoundarySet {
                     let mut view_specs = Vec::new();
                     for (index, window) in external.windows.iter().enumerate() {
                         if window.side == BoundarySideId::A {
-                            let view_id = side_a_plan
-                                .path
-                                .qualify(&format!("{}__extwin{}", desc.id, index));
+                            let view_id = side_a_plan.path.qualify(&desc.window_view_id(index));
                             view_specs.push((view_id, index as u32));
                         }
                     }
@@ -628,24 +626,12 @@ impl BoundarySet {
                         )))
                     }
                 };
-                let view = if matches!(
-                    desc.kind,
-                    BoundaryKind::FabricPort
-                        | BoundaryKind::TranslationDomain
-                        | BoundaryKind::IrqDomain
-                        | BoundaryKind::SecurityDomain
-                        | BoundaryKind::ExternalDomain
-                        | BoundaryKind::Cxl
-                        | BoundaryKind::Chiplet
-                ) {
-                    String::new()
-                } else {
-                    desc.view_id(&desc.sides[requester_side])
-                };
                 let requester = DmaRequester {
                     side: port.requester_side,
                     domain: requester_plan.path.clone(),
-                    unit: (!view.is_empty()).then(|| requester_plan.path.qualify(&view)),
+                    unit: desc
+                        .side_view_id(&desc.sides[requester_side])
+                        .map(|view| requester_plan.path.qualify(&view)),
                     stream: port.stream_id,
                 };
                 let mut dma_port = DmaPort::new(port.id.clone(), requester, translation)
@@ -886,18 +872,25 @@ fn binding(
     side: BoundarySide,
     bus: String,
     unit: Box<dyn Unit>,
-) -> BoundaryViewBinding {
-    BoundaryViewBinding {
+) -> RhetResult<BoundaryViewBinding> {
+    let view_id = side.view.clone().ok_or_else(|| {
+        RhetError::RealizeFailed(format!(
+            "boundary '{}' side {} has no view id",
+            boundary_id,
+            side.id.name()
+        ))
+    })?;
+    Ok(BoundaryViewBinding {
         boundary_id,
         side: side.id,
-        view_id: side.view,
+        view_id,
         bus,
         window_base: side.window_base,
         window_size: side.window_size,
         irq: side.irq,
         irq_sink: side.irq_sink,
         unit: Some(Arc::new(Mutex::new(unit))),
-    }
+    })
 }
 
 fn plan_for<'p, 'm>(plans: &'p [DomainPlan<'m>], domain: &str) -> Option<&'p DomainPlan<'m>> {
@@ -921,7 +914,9 @@ fn resolve_side(
                 side.domain
             ))
         })?;
-    let view = plan.path.qualify(&boundary.view_id(side));
+    let view = boundary
+        .side_view_id(side)
+        .map(|view| plan.path.qualify(&view));
     let bus = resolve_mem_bus(boundary, side, &side_id, plan)?;
     let irq_sink = side.irq_sink.as_deref().map(|sink| plan.path.qualify(sink));
     let runtime = BoundarySide {
@@ -956,7 +951,9 @@ fn resolve_side_without_bus(
     Ok(BoundarySide {
         id: side_id,
         domain: plan.path.clone(),
-        view: plan.path.qualify(&boundary.view_id(side)),
+        view: boundary
+            .side_view_id(side)
+            .map(|view| plan.path.qualify(&view)),
         window_base: side.window_base,
         window_size: side.window_size,
         irq: side.irq,

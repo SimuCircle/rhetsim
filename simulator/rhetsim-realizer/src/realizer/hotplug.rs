@@ -139,7 +139,7 @@ impl Realizer {
         let side_a = BoundarySide {
             id: rhetsim_kit::BoundarySideId::A,
             domain: DomainPath::root(),
-            view: UnitId::new(format!("{boundary_id}.host")),
+            view: Some(UnitId::new(format!("{boundary_id}.host"))),
             window_base: ready.window_base,
             window_size: ready.window_size,
             irq: None,
@@ -148,7 +148,7 @@ impl Realizer {
         let side_b = BoundarySide {
             id: rhetsim_kit::BoundarySideId::B,
             domain: request.path.clone(),
-            view: view_id.clone(),
+            view: Some(view_id.clone()),
             window_base: ready.window_base,
             window_size: ready.window_size,
             irq: None,
@@ -157,7 +157,7 @@ impl Realizer {
         let ChannelBuild {
             mut boundary,
             views: [root_view, child_view],
-        } = ChannelBoundary::build(BoundaryId::new(boundary_id.clone()), [side_a, side_b]);
+        } = ChannelBoundary::build(BoundaryId::new(boundary_id.clone()), [side_a, side_b])?;
         boundary.arm()?;
         // The root-side view is platform-owned and deliberately never mapped
         // into the guest address space.

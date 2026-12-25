@@ -63,7 +63,7 @@ fn side(id: BoundarySideId, domain: &str, view: &str, irq_sink: Option<&str>) ->
     BoundarySide {
         id,
         domain: DomainPath::new(domain),
-        view: UnitId::new(view),
+        view: Some(UnitId::new(view)),
         window_base: 0,
         window_size: CHANNEL_WINDOW_SIZE,
         irq: irq_sink.map(|_| id.index() as u32 + 1),
@@ -95,7 +95,8 @@ fn realized() -> RealizedChannel {
             side(BoundarySideId::A, "root", "mbox0", Some("plic0")),
             side(BoundarySideId::B, "dpu0", "dpu0.mbox0", Some("plic1")),
         ],
-    );
+    )
+    .expect("channel build");
     let registry = UnitRegistry::new();
     for view in views.iter_mut() {
         let mut ctx = RealizeCtx {
@@ -412,7 +413,8 @@ fn lifecycle_transitions_are_enforced() {
             side(BoundarySideId::A, "root", "mbox0", None),
             side(BoundarySideId::B, "dpu0", "dpu0.mbox0", None),
         ],
-    );
+    )
+    .expect("channel build");
     assert_eq!(boundary.state(), BoundaryState::Created);
     assert!(boundary.quiesce().is_err());
     boundary.arm().expect("arm");
@@ -424,8 +426,14 @@ fn lifecycle_transitions_are_enforced() {
     boundary.arm().expect("re-arm");
     assert_eq!(boundary.kind(), BoundaryKind::Channel);
     assert_eq!(boundary.id().as_str(), "mbox0");
-    assert_eq!(boundary.sides()[0].view.as_str(), "mbox0");
-    assert_eq!(boundary.sides()[1].view.as_str(), "dpu0.mbox0");
+    assert_eq!(
+        boundary.sides()[0].view.as_ref().map(|view| view.as_str()),
+        Some("mbox0")
+    );
+    assert_eq!(
+        boundary.sides()[1].view.as_ref().map(|view| view.as_str()),
+        Some("dpu0.mbox0")
+    );
 }
 
 #[test]
