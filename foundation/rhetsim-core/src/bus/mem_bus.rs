@@ -9,7 +9,7 @@ use crate::mem::{
 use crate::memory_model::{FenceKind, MemoryModel};
 use crate::security::{MemSecurity, SecurityWorld};
 use crate::sync::RwLockExt;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// 地址映射重叠策略
@@ -56,9 +56,6 @@ pub struct MemBus {
     mappings: Vec<MemMapping>,
     /// Runtime-added mappings (hotplug slots and similar).
     dynamic_mappings: RwLock<Vec<MemMapping>>,
-    /// Number of dynamic mappings; lets the per-access lookup skip the lock
-    /// when no runtime mapping exists.
-    dynamic_count: AtomicUsize,
     /// 地址重叠策略：Strict 拒绝重叠，Shadow 允许后注册映射遮蔽前者。
     overlap_policy: OverlapPolicy,
     checker: RwLock<Option<Arc<dyn Checker>>>,
@@ -78,7 +75,6 @@ impl MemBus {
             id: id.into(),
             mappings: Vec::new(),
             dynamic_mappings: RwLock::new(Vec::new()),
-            dynamic_count: AtomicUsize::new(0),
             overlap_policy,
             checker: RwLock::new(None),
             checker_enabled: AtomicBool::new(false),
@@ -418,7 +414,6 @@ impl MemBus {
             attrs,
             visible_to,
         });
-        self.dynamic_count.store(dynamic.len(), Ordering::Release);
         Ok(())
     }
 
@@ -426,7 +421,6 @@ impl MemBus {
     pub fn unmap_dynamic(&self, base: u64) -> RhetResult<()> {
         let mut dynamic = self.dynamic_mappings.write_or_recover();
         dynamic.retain(|m| m.base != base);
-        self.dynamic_count.store(dynamic.len(), Ordering::Release);
         Ok(())
     }
 
@@ -731,12 +725,14 @@ impl MemBus {
                     None => true,
                 }
         };
-        if self.dynamic_count.load(Ordering::Acquire) != 0 {
-            let dynamic = self.dynamic_mappings.read_or_recover();
-            if let Some(mapping) = dynamic.iter().rev().find(matches) {
-                return Ok(mapping.clone());
-            }
+        // Always synchronize on the dynamic mapping table. A separate cached
+        // count allowed a reader to load 0 just before a concurrent
+        // `map_dynamic` published a mapping, silently missing it.
+        let dynamic = self.dynamic_mappings.read_or_recover();
+        if let Some(mapping) = dynamic.iter().rev().find(matches) {
+            return Ok(mapping.clone());
         }
+        drop(dynamic);
         self.mappings
             .iter()
             .rev()
