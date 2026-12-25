@@ -171,3 +171,94 @@ pub fn sha256_hex(data: &[u8]) -> String {
 pub fn sha256_prefixed(data: &[u8]) -> String {
     format!("sha256:{}", sha256_hex(data))
 }
+
+use std::collections::BTreeMap;
+
+/// Minimal JSON value tree used by the shared canonical JSON encoder.
+///
+/// The representation deliberately owns its object map (`BTreeMap`) so object
+/// keys are emitted in sorted order on every construction path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JsonValue {
+    /// JSON `null`.
+    Null,
+    /// JSON boolean.
+    Bool(bool),
+    /// JSON number encoded as its canonical decimal/scientific token.
+    Number(String),
+    /// JSON string (escaped during serialization).
+    String(String),
+    /// JSON array.
+    Array(Vec<JsonValue>),
+    /// JSON object with lexicographically sorted keys.
+    Object(BTreeMap<String, JsonValue>),
+}
+
+impl JsonValue {
+    /// Render deterministic compact canonical JSON with sorted object keys.
+    pub fn canonical_json(&self) -> String {
+        let mut out = String::new();
+        self.write_canonical(&mut out);
+        out
+    }
+
+    fn write_canonical(&self, out: &mut String) {
+        match self {
+            Self::Null => out.push_str("null"),
+            Self::Bool(true) => out.push_str("true"),
+            Self::Bool(false) => out.push_str("false"),
+            Self::Number(number) => out.push_str(number),
+            Self::String(text) => write_json_string(out, text),
+            Self::Array(items) => {
+                out.push('[');
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    item.write_canonical(out);
+                }
+                out.push(']');
+            }
+            Self::Object(map) => {
+                out.push('{');
+                for (index, (key, item)) in map.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    write_json_string(out, key);
+                    out.push(':');
+                    item.write_canonical(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+}
+
+/// Render deterministic compact canonical JSON with sorted object keys.
+pub fn canonical_json(value: &JsonValue) -> String {
+    value.canonical_json()
+}
+
+/// Escape a string using the same rules as `serde_json` (including `\b`/`\f`
+/// for U+0008/U+000C) so the timeline writer and evidence digests agree.
+fn write_json_string(out: &mut String, value: &str) {
+    use std::fmt::Write as _;
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{0c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            ch if (ch as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", ch as u32);
+            }
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+}

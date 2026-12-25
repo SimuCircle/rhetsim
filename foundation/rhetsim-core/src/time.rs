@@ -14,7 +14,9 @@
 //! stored with `observed = true` and are excluded from the canonical digest;
 //! replaying the same input must therefore produce the same digest.
 
+use crate::digest::{canonical_json, JsonValue};
 use crate::error::{RhetError, RhetResult};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -184,25 +186,37 @@ impl TimelineEvent {
     pub fn json_line(&self) -> String {
         let cause = self
             .cause
-            .map(|cause| cause.to_string())
-            .unwrap_or_else(|| "null".to_string());
-        let correlation = self
-            .correlation_id
-            .as_ref()
-            .map(|id| format!("\"{}\"", json_escape(id)))
-            .unwrap_or_else(|| "null".to_string());
-        format!(
-            "{{\"cause\":{cause},\"correlation_id\":{correlation},\"detail\":\"{}\",\"domain\":\"{}\",\"domain_time_ns\":{},\"id\":{},\"kind\":\"{}\",\"observed\":{},\"parent_id\":{cause},\"seq\":{},\"step\":{},\"time_ns\":{}}}",
-            json_escape(&self.detail),
-            self.domain.name(),
-            self.domain_time_ns,
-            self.id,
-            json_escape(&self.kind),
-            self.observed,
-            self.id,
-            self.step,
-            self.time_ns
-        )
+            .map(|cause| JsonValue::Number(cause.to_string()))
+            .unwrap_or(JsonValue::Null);
+        let mut fields = BTreeMap::new();
+        fields.insert("cause".to_string(), cause.clone());
+        fields.insert(
+            "correlation_id".to_string(),
+            self.correlation_id
+                .as_ref()
+                .map(|id| JsonValue::String(id.clone()))
+                .unwrap_or(JsonValue::Null),
+        );
+        fields.insert("detail".to_string(), JsonValue::String(self.detail.clone()));
+        fields.insert(
+            "domain".to_string(),
+            JsonValue::String(self.domain.name().to_string()),
+        );
+        fields.insert(
+            "domain_time_ns".to_string(),
+            JsonValue::Number(self.domain_time_ns.to_string()),
+        );
+        fields.insert("id".to_string(), JsonValue::Number(self.id.to_string()));
+        fields.insert("kind".to_string(), JsonValue::String(self.kind.clone()));
+        fields.insert("observed".to_string(), JsonValue::Bool(self.observed));
+        fields.insert("parent_id".to_string(), cause);
+        fields.insert("seq".to_string(), JsonValue::Number(self.id.to_string()));
+        fields.insert("step".to_string(), JsonValue::Number(self.step.to_string()));
+        fields.insert(
+            "time_ns".to_string(),
+            JsonValue::Number(self.time_ns.to_string()),
+        );
+        canonical_json(&JsonValue::Object(fields))
     }
 
     /// Canonical line used for the legacy FNV replay digest (excludes observed events).
@@ -682,22 +696,4 @@ fn fnv_mix(mut hash: u64, bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(FNV_PRIME);
     }
     hash
-}
-
-fn json_escape(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            ch if (ch as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", ch as u32);
-            }
-            ch => out.push(ch),
-        }
-    }
-    out
 }
