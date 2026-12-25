@@ -25,8 +25,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub mod commands;
+mod events;
 mod evidence;
+mod lifecycle;
+mod runtime;
+mod timeline;
 use commands::audience_name;
+pub use runtime::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime};
 
 /// Most recent commands retained for evidence.
 const RECENT_COMMANDS: usize = 64;
@@ -98,105 +103,6 @@ pub struct SessionEvent {
     pub detail: Option<String>,
 }
 
-/// Realized domain reported by a runtime.
-#[derive(Clone, Debug, Serialize)]
-pub struct DomainSummary {
-    /// Domain path.
-    pub path: String,
-    /// Units directly owned by the domain.
-    pub units: usize,
-}
-
-/// Execution scope reported by a runtime.
-#[derive(Clone, Debug, Serialize)]
-pub struct ScopeSummary {
-    /// Scope id.
-    pub id: u32,
-    /// Execution mode.
-    pub mode: String,
-    /// Units in the scope.
-    pub units: usize,
-    /// Executable units in the scope.
-    pub exec_units: usize,
-}
-
-/// Snapshot of the attached runtime for `list`/`status`.
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct RuntimeSummary {
-    /// Realized domains.
-    pub domains: Vec<DomainSummary>,
-    /// Total units across domains.
-    pub units: usize,
-    /// Executable units.
-    pub executable_units: usize,
-    /// Execution scopes.
-    pub scopes: Vec<ScopeSummary>,
-    /// Boundary count.
-    pub boundaries: usize,
-}
-
-/// Runtime attached to a Session.
-///
-/// The real implementation wraps the realized platform and scheduler; tests
-/// use a mock. The entry crate creates and attaches it.
-pub trait SessionRuntime {
-    /// Start/resume execution scopes.
-    fn start(&mut self) -> Result<(), String>;
-    /// Stop/pause execution scopes.
-    fn stop(&mut self) -> Result<(), String>;
-    /// Execute one budget and return the elapsed simulated time.
-    fn step(&mut self, budget_ns: u64) -> Result<u64, String>;
-    /// Current simulated time.
-    fn now_ns(&self) -> u64;
-    /// Whether a guest reset was requested.
-    fn reset_requested(&mut self) -> bool;
-    /// Describe the realized platform for control queries.
-    fn summary(&self) -> Option<RuntimeSummary> {
-        None
-    }
-    /// Snapshot per-component metrics for evidence/control queries.
-    fn metrics_snapshot(&self) -> Option<MetricsBundle> {
-        None
-    }
-    /// Snapshot checker mode, violations and summary for evidence.
-    fn checker_snapshot(&self) -> Option<CheckerBundle> {
-        None
-    }
-    /// Boundary evidence records (external adapter metadata/counters).
-    fn boundary_evidence(&self) -> Option<Value> {
-        None
-    }
-    /// Submit one mutating hotplug request.
-    fn hotplug_submit(&mut self, _request: SlotRequest) -> Result<SlotSubmit, String> {
-        Err("hotplug is not available in this session".to_string())
-    }
-    /// Advance pending hotplug operations by one platform step.
-    fn hotplug_step(&mut self) -> Vec<SlotCompletion> {
-        Vec::new()
-    }
-    /// Snapshot declared slots.
-    fn hotplug_snapshot(&self) -> Option<HotplugSnapshot> {
-        None
-    }
-    /// Finalize platform hooks before the runtime is released.
-    fn finish(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-    /// Pending guest exit request (poweroff/failure/reset), if any.
-    fn take_exit_request(&mut self) -> Option<ExitRequest> {
-        None
-    }
-    /// Request a graceful guest poweroff; returns whether a request was
-    /// delivered to the guest (false means the caller must force stop).
-    fn request_guest_poweroff(&mut self) -> Result<bool, String> {
-        Ok(false)
-    }
-    /// Real-time live unit counts by component kind, when available.
-    fn live_unit_kinds(&self) -> Option<BTreeMap<String, usize>> {
-        None
-    }
-}
-
 #[derive(Clone, Default)]
 struct SlotEvidenceState {
     initial: Vec<rhetsim_hotplug::SlotSnapshot>,
@@ -224,9 +130,7 @@ pub struct Session {
     next_request_id: u64,
     registry: Arc<CommandRegistry>,
     queue: VecDeque<PendingCommand>,
-    events: VecDeque<SessionEvent>,
-    events_dropped: u64,
-    event_seq: u64,
+    event_buffer: events::SessionEventBuffer,
     runtime: Option<Box<dyn SessionRuntime>>,
     label: String,
     run_dir: Option<RunDir>,
@@ -274,9 +178,7 @@ impl Session {
             next_request_id: 0,
             registry: Arc::new(registry),
             queue: VecDeque::new(),
-            events: VecDeque::new(),
-            events_dropped: 0,
-            event_seq: 0,
+            event_buffer: events::SessionEventBuffer::default(),
             runtime: None,
             label: "session".to_string(),
             run_dir: None,
@@ -432,29 +334,6 @@ impl Session {
         self.last_sim_ns = simulated_ns;
     }
 
-    /// Pending guest exit request, latching it once for lifecycle handling.
-    pub fn take_exit_request(&mut self) -> Option<ExitRequest> {
-        let request = self
-            .runtime
-            .as_mut()
-            .and_then(|runtime| runtime.take_exit_request())?;
-        if !self.exit_seen {
-            self.exit_seen = true;
-            let (kind, code) = match request.kind {
-                ExitKind::PowerOff => ("poweroff", 0),
-                ExitKind::Failure => ("failure", request.code.unwrap_or(0)),
-                ExitKind::Reset => ("reset", request.code.unwrap_or(0)),
-            };
-            if request.kind == ExitKind::Failure && self.exit_code == 0 {
-                self.exit_code = 1;
-            }
-            let detail = format!("kind={kind} code={code}");
-            self.record_with_active("session.guest_exit", detail.clone());
-            self.push_event("session.guest_exit", Audience::User, None, Some(detail));
-        }
-        Some(request)
-    }
-
     /// Attach and prepare the session's run directory for a fresh run.
     pub fn set_run_dir(&mut self, run_dir: RunDir) -> std::io::Result<()> {
         run_dir.prepare()?;
@@ -535,67 +414,6 @@ impl Session {
             .runtime
             .as_ref()
             .and_then(|runtime| runtime.boundary_evidence());
-    }
-
-    /// Record a canonical timeline event at the current step/simulated time.
-    pub fn record_event(&mut self, kind: &str, detail: impl Into<String>) -> Option<EventId> {
-        self.record_with_active(kind, detail.into())
-    }
-
-    /// Record a canonical timeline event with an explicit correlation id.
-    pub fn record_event_correlated(
-        &mut self,
-        kind: &str,
-        correlation_id: &str,
-        detail: impl Into<String>,
-    ) -> Option<EventId> {
-        self.record_timeline_event_inner(kind, Some(correlation_id), None, detail.into())
-    }
-
-    fn record_timeline_event_inner(
-        &self,
-        kind: &str,
-        correlation_id: Option<&str>,
-        cause: Option<EventId>,
-        detail: String,
-    ) -> Option<EventId> {
-        let time_ns = self.now_ns().or(self.last_sim_ns).unwrap_or(0);
-        let step = self.step;
-        let mut timeline = self.timeline.lock_or_recover();
-        timeline.set_step(step);
-        match (cause, correlation_id) {
-            (Some(cause), Some(correlation_id)) => timeline
-                .record_caused_correlated(
-                    cause,
-                    time_ns,
-                    ClockDomain::Sim,
-                    kind,
-                    correlation_id,
-                    detail,
-                )
-                .ok(),
-            (Some(cause), None) => timeline
-                .record_caused(cause, time_ns, ClockDomain::Sim, kind, detail)
-                .ok(),
-            (None, Some(correlation_id)) => Some(timeline.record_correlated(
-                time_ns,
-                ClockDomain::Sim,
-                kind,
-                correlation_id,
-                detail,
-            )),
-            (None, None) => Some(timeline.record(time_ns, ClockDomain::Sim, kind, detail)),
-        }
-    }
-
-    fn record_with_active(&mut self, kind: &str, detail: String) -> Option<EventId> {
-        let active = self.active_correlation.clone();
-        match active {
-            Some(active) => {
-                self.record_timeline_event_inner(kind, Some(&active.id), active.parent, detail)
-            }
-            None => self.record_timeline_event_inner(kind, None, None, detail),
-        }
     }
 
     /// Audience of the command currently being applied.
@@ -753,41 +571,6 @@ impl Session {
         Ok(id)
     }
 
-    fn set_timeline_step(&self) {
-        {
-            let mut timeline = self.timeline.lock_or_recover();
-            timeline.set_step(self.step);
-        }
-    }
-
-    /// Advance one step and apply all queued commands in order.
-    pub fn advance_step(&mut self) -> Vec<CommandOutcome> {
-        self.step += 1;
-        self.set_timeline_step();
-        let outcomes = self.drain_commands();
-        self.drain_hotplug_completions();
-        outcomes
-    }
-
-    /// One Session tick: apply queued commands at the step boundary, then run
-    /// one runtime budget if the session is still running.
-    pub fn tick(&mut self, budget_ns: u64) -> Result<Vec<CommandOutcome>, String> {
-        if budget_ns > 0 {
-            self.last_budget_ns = budget_ns;
-        }
-        self.step += 1;
-        self.set_timeline_step();
-        let outcomes = self.drain_commands();
-        if self.state == SessionState::Running {
-            if let Some(runtime) = &mut self.runtime {
-                runtime.step(budget_ns)?;
-                self.last_sim_ns = Some(runtime.now_ns());
-            }
-            self.drain_hotplug_completions();
-        }
-        Ok(outcomes)
-    }
-
     /// Apply all queued commands in order, then finalize evidence once the
     /// session has been destroyed.
     pub fn drain_commands(&mut self) -> Vec<CommandOutcome> {
@@ -806,194 +589,6 @@ impl Session {
             }
         }
         outcomes
-    }
-
-    /// Drain control events.
-    pub fn take_events(&mut self) -> Vec<SessionEvent> {
-        self.events.drain(..).collect()
-    }
-
-    /// Borrow control events.
-    pub fn events(&self) -> &VecDeque<SessionEvent> {
-        &self.events
-    }
-
-    /// Number of session events dropped due to the bounded event buffer.
-    pub fn events_dropped(&self) -> u64 {
-        self.events_dropped
-    }
-
-    fn record_session_error(&mut self, operation: &str, error: &str) {
-        let detail = format!("operation={operation} error={error}");
-        self.record_with_active("session.error", detail.clone());
-        self.push_event("session.error", Audience::User, None, Some(detail));
-    }
-
-    /// Stop a running session (idempotent).
-    pub fn stop(&mut self) -> Result<(), String> {
-        if self.state == SessionState::Running {
-            if let Some(runtime) = &mut self.runtime {
-                if let Err(error) = runtime.stop() {
-                    self.record_session_error("stop", &error);
-                    return Err(error);
-                }
-            }
-            self.state = SessionState::Stopped;
-            self.record_with_active("session.state", "state=stopped".to_string());
-            self.push_event(
-                "session.stopped",
-                Audience::User,
-                None,
-                Some("state=stopped".to_string()),
-            );
-        }
-        Ok(())
-    }
-
-    /// Resume a created/stopped session.
-    pub fn run(&mut self) -> Result<(), String> {
-        if matches!(self.state, SessionState::Created | SessionState::Stopped) {
-            let kind = if self.state == SessionState::Created {
-                "session.started"
-            } else {
-                "session.resumed"
-            };
-            if let Some(runtime) = &mut self.runtime {
-                if let Err(error) = runtime.start() {
-                    self.record_session_error("start", &error);
-                    return Err(error);
-                }
-            }
-            self.state = SessionState::Running;
-            self.record_with_active("session.state", "state=running".to_string());
-            self.push_event(
-                kind,
-                Audience::User,
-                None,
-                Some("state=running".to_string()),
-            );
-        }
-        Ok(())
-    }
-
-    fn enter_shutting_down(&mut self) {
-        if self.state != SessionState::ShuttingDown {
-            self.state = SessionState::ShuttingDown;
-            self.record_with_active("session.state", "state=shutting_down".to_string());
-            self.push_event(
-                "session.state",
-                Audience::User,
-                None,
-                Some("state=shutting_down".to_string()),
-            );
-        }
-    }
-
-    /// Shut the session down gracefully, capturing final metrics/checker
-    /// snapshots. Idempotent once destroyed.
-    pub fn shutdown(&mut self) -> Result<(), String> {
-        self.shutdown_impl(true)
-    }
-
-    /// Shut the session down without waiting for guest poweroff.
-    pub fn shutdown_force(&mut self) -> Result<(), String> {
-        self.shutdown_impl(false)
-    }
-
-    fn record_shutdown_event(&mut self, detail: impl Into<String>) {
-        let detail = detail.into();
-        self.record_with_active("session.shutdown", detail.clone());
-        self.push_event("session.shutdown", Audience::User, None, Some(detail));
-    }
-
-    fn shutdown_impl(&mut self, graceful: bool) -> Result<(), String> {
-        if self.state == SessionState::Destroyed {
-            return Ok(());
-        }
-        let was_running = self.state == SessionState::Running;
-        self.last_sim_ns = self.now_ns().or(self.last_sim_ns);
-        let mut errors = Vec::new();
-        let pending_exit = self.take_exit_request();
-        if was_running && pending_exit.is_none() && graceful {
-            self.enter_shutting_down();
-            let request = self
-                .runtime
-                .as_mut()
-                .map(|runtime| runtime.request_guest_poweroff());
-            match request {
-                Some(Ok(true)) => {
-                    self.record_shutdown_event(format!(
-                        "request=poweroff timeout_steps={SHUTDOWN_TIMEOUT_STEPS}"
-                    ));
-                    let mut exited = false;
-                    for _ in 0..SHUTDOWN_TIMEOUT_STEPS {
-                        if self.take_exit_request().is_some() {
-                            exited = true;
-                            break;
-                        }
-                        let budget = self.last_budget_ns.max(1);
-                        let step = self.runtime.as_mut().map(|runtime| runtime.step(budget));
-                        match step {
-                            Some(Ok(_)) => {
-                                self.last_sim_ns = self.now_ns().or(self.last_sim_ns);
-                                self.drain_hotplug_completions();
-                            }
-                            Some(Err(error)) => {
-                                errors.push(error);
-                                break;
-                            }
-                            None => break,
-                        }
-                        if self.take_exit_request().is_some() {
-                            exited = true;
-                            break;
-                        }
-                    }
-                    if !exited {
-                        self.record_shutdown_event("mode=force reason=timeout");
-                    }
-                }
-                Some(Ok(false)) => {
-                    self.record_shutdown_event("request=poweroff result=unsupported mode=force");
-                }
-                Some(Err(error)) => {
-                    errors.push(error);
-                    self.record_shutdown_event("mode=force reason=poweroff-request-error");
-                }
-                None => {}
-            }
-        }
-        self.enter_shutting_down();
-        if let Some(runtime) = self.runtime.as_mut() {
-            if let Err(error) = runtime.finish() {
-                errors.push(format!("finish: {error}"));
-            }
-            if let Err(error) = runtime.stop() {
-                errors.push(format!("stop: {error}"));
-            }
-        }
-        self.capture_runtime_state();
-        if self.checker_failed() && self.exit_code == 0 {
-            self.exit_code = 1;
-        }
-        self.runtime = None;
-        self.state = SessionState::Destroyed;
-        let exit_code = self.exit_code;
-        self.record_with_active(
-            "session.state",
-            format!("state=destroyed exit_code={exit_code}"),
-        );
-        self.push_event(
-            "session.destroyed",
-            Audience::User,
-            None,
-            Some(format!("state=destroyed exit_code={exit_code}")),
-        );
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors.join("; "))
-        }
     }
 
     fn apply(&mut self, pending: PendingCommand) -> CommandOutcome {
@@ -1113,27 +708,5 @@ impl Session {
                 class,
             })
         }
-    }
-
-    fn push_event(
-        &mut self,
-        kind: &'static str,
-        audience: Audience,
-        request_id: Option<RequestId>,
-        detail: Option<String>,
-    ) {
-        self.event_seq += 1;
-        if self.events.len() >= MAX_SESSION_EVENTS {
-            self.events.pop_front();
-            self.events_dropped = self.events_dropped.saturating_add(1);
-        }
-        self.events.push_back(SessionEvent {
-            seq: self.event_seq,
-            step: self.step,
-            audience,
-            request_id,
-            kind,
-            detail,
-        });
     }
 }

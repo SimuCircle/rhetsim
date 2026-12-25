@@ -1,9 +1,7 @@
 //! Scheduler-backed session runtime for incremental execution.
 
-use super::run::drain_platform_qos;
-use super::{
-    apply_free_running_budget, BuiltPlatform, RunOptions, RuntimeContext, SchedulerRuntime,
-};
+use super::scheduler::{drain_platform_qos, SchedulerCore};
+use super::{apply_free_running_budget, BuiltPlatform, RunOptions, SchedulerRuntime};
 use crate::checker::CheckerBundle;
 use crate::metrics::{collect_metrics, MetricsBundle};
 use crate::session::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime};
@@ -12,64 +10,19 @@ use rhetsim_core::host::{ExitKind, ExitRequest};
 use rhetsim_hotplug::{
     HotplugController, HotplugSnapshot, SlotCompletion, SlotRequest, SlotSubmit,
 };
-use rhetsim_kit::ExecutionScopeState;
-use rhetsim_realizer::Platform;
-use rhetsim_runtime::{Scheduler, SimClock};
 use std::collections::BTreeMap;
-use std::sync::Arc;
-
-/// Register the platform's authoritative execution scope handles on a
-/// scheduler. Scope lifecycle state then has one owner: the ExecutionScope.
-pub(super) fn attach_platform_scopes(scheduler: &mut Scheduler, platform: &Platform) {
-    let scopes: Vec<_> = platform.scopes().to_vec();
-    for scope in scopes {
-        scheduler.add_execution_scope(scope);
-    }
-}
 
 impl SchedulerRuntime {
     /// Set up the scheduler for `built`, starting from `sim_now`.
     pub fn new(mut built: BuiltPlatform, options: &RunOptions, sim_now: u64) -> Self {
         apply_free_running_budget(&mut built, options);
-        let mut scheduler = Scheduler::with_clock(
-            options.quantum_ns,
-            SimClock::from_clock(built.clock.clone()),
-        );
-        if let Some(timeline) = &options.timeline {
-            scheduler.attach_timeline(Arc::clone(timeline));
-        }
-        attach_platform_scopes(&mut scheduler, &built.platform);
-        for scope in &mut built.scopes {
-            if scheduler.scope_state(scope.id).is_none() {
-                scheduler.add_scope(scope.id);
-            }
-            for unit in &scope.units {
-                scheduler.add_unit_in_scope(scope.id, Arc::clone(unit));
-            }
-            for bus in std::mem::take(&mut scope.sync_buses) {
-                scheduler.attach_sync_bus_in_scope(scope.id, bus);
-            }
-        }
-        for (scope, spec) in std::mem::take(&mut built.free_running) {
-            if scheduler.scope_state(scope).is_none() {
-                scheduler.add_scope(scope);
-            }
-            scheduler.attach_free_running(scope, spec);
-        }
-        for (scope, lifecycle) in std::mem::take(&mut built.free_running_lifecycles) {
-            scheduler.attach_lifecycle(scope, lifecycle);
-        }
-        let hooks = built.hooks.take();
-        scheduler.set_now_ns(sim_now);
-        let scope_ids = built.scopes.iter().map(|scope| scope.id).collect();
+        let core = SchedulerCore::new(&mut built, options, sim_now);
         Self {
             built,
-            scheduler,
-            scope_ids,
+            core,
             started: false,
             finished: false,
             deferred_exit: None,
-            hooks,
         }
     }
 
@@ -84,8 +37,8 @@ impl SchedulerRuntime {
     }
 
     /// The scheduler driving the platform.
-    pub fn scheduler(&self) -> &Scheduler {
-        &self.scheduler
+    pub fn scheduler(&self) -> &rhetsim_runtime::Scheduler {
+        &self.core.scheduler
     }
 
     /// Consume the runtime, returning the realized platform.
@@ -97,116 +50,55 @@ impl SchedulerRuntime {
 impl SessionRuntime for SchedulerRuntime {
     fn start(&mut self) -> Result<(), String> {
         if !self.started {
-            if let Some(hooks) = self.hooks.as_mut() {
-                let mut ctx = RuntimeContext {
-                    built: &mut self.built,
-                    scheduler: &mut self.scheduler,
-                };
-                hooks.start(&mut ctx)?;
-            } else {
-                let scope_ids = self.scope_ids.clone();
-                for id in scope_ids {
-                    match self.scheduler.scope_state(id) {
-                        Some(ExecutionScopeState::Created) => {
-                            self.scheduler
-                                .start_scope(id)
-                                .map_err(|error| format!("start scope {id}: {error}"))?;
-                        }
-                        Some(ExecutionScopeState::Paused) => {
-                            self.scheduler
-                                .resume_scope(id)
-                                .map_err(|error| format!("resume scope {id}: {error}"))?;
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            self.core.start(&mut self.built)?;
             self.started = true;
         } else {
-            let scope_ids = self.scope_ids.clone();
-            for id in scope_ids {
-                match self.scheduler.scope_state(id) {
-                    Some(ExecutionScopeState::Paused) => {
-                        self.scheduler
-                            .resume_scope(id)
-                            .map_err(|error| format!("resume scope {id}: {error}"))?;
-                    }
-                    Some(ExecutionScopeState::Created) => {
-                        self.scheduler
-                            .start_scope(id)
-                            .map_err(|error| format!("start scope {id}: {error}"))?;
-                    }
-                    _ => {}
-                }
-            }
+            self.core.resume_scopes()?;
         }
         Ok(())
     }
 
     fn stop(&mut self) -> Result<(), String> {
         if self.started {
-            let scope_ids = self.scope_ids.clone();
-            for id in scope_ids {
-                if self.scheduler.scope_state(id) == Some(ExecutionScopeState::Running) {
-                    self.scheduler
-                        .pause_scope(id)
-                        .map_err(|error| format!("pause scope {id}: {error}"))?;
-                }
-            }
+            self.core.pause_running()?;
         }
         Ok(())
     }
 
     fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
-        let before = self.scheduler.now_ns();
-        self.built
-            .platform
-            .sync_boundaries(before)
-            .map_err(|error| error.to_string())?;
-        let mut effective_budget = budget_ns;
-        if let Some(next) = self.built.platform.next_boundary_event_ns() {
-            let cap = next.saturating_sub(before);
-            if cap > 0 && cap < effective_budget {
-                effective_budget = cap;
-            }
-        }
-        if self.scheduler.has_free_running() {
-            if self.scheduler.has_active_execution() {
+        let before = self.core.now_ns();
+        self.core
+            .sync_boundaries(&mut self.built.platform, before)?;
+        let effective_budget = SchedulerCore::cap_budget(&self.built.platform, before, budget_ns);
+        if self.core.scheduler.has_free_running() {
+            if self.core.scheduler.has_active_execution() {
                 let budget = effective_budget.max(1);
-                let slice_steps = self.scheduler.free_running_steps_for_ns(budget);
-                self.scheduler
+                let slice_steps = self.core.scheduler.free_running_steps_for_ns(budget);
+                self.core
+                    .scheduler
                     .run_quantum_with_slice(budget, slice_steps)
                     .map_err(|error| error.to_string())?;
             }
         } else {
-            self.scheduler
+            self.core
+                .scheduler
                 .run_default(effective_budget)
                 .map_err(|error| error.to_string())?;
         }
-        self.built
-            .platform
-            .sync_boundaries(self.scheduler.now_ns())
-            .map_err(|error| error.to_string())?;
-        if let Some(hooks) = self.hooks.as_mut() {
-            let mut ctx = RuntimeContext {
-                built: &mut self.built,
-                scheduler: &mut self.scheduler,
-            };
-            hooks.after_quantum(&mut ctx)?;
-        }
-        drain_platform_qos(&self.built.platform, self.scheduler.timeline());
-        Ok(self.scheduler.now_ns().saturating_sub(before))
+        let now = self.core.now_ns();
+        self.core.sync_boundaries(&mut self.built.platform, now)?;
+        self.core.after_quantum(&mut self.built)?;
+        drain_platform_qos(&self.built.platform, self.core.scheduler.timeline());
+        Ok(now.saturating_sub(before))
     }
 
     fn now_ns(&self) -> u64 {
-        self.scheduler.now_ns()
+        self.core.now_ns()
     }
 
     fn reset_requested(&mut self) -> bool {
-        if let Some(hooks) = self.hooks.as_mut() {
-            if hooks.reset_requested(&self.built) {
-                return true;
-            }
+        if self.core.reset_requested(&self.built) {
+            return true;
         }
         if self
             .deferred_exit
@@ -230,25 +122,16 @@ impl SessionRuntime for SchedulerRuntime {
             return Ok(());
         }
         self.finished = true;
-        if let Some(hooks) = self.hooks.as_mut() {
-            let mut ctx = RuntimeContext {
-                built: &mut self.built,
-                scheduler: &mut self.scheduler,
-            };
-            hooks.finish(&mut ctx)?;
-        }
-        Ok(())
+        self.core.finish(&mut self.built)
     }
 
     fn take_exit_request(&mut self) -> Option<ExitRequest> {
         if let Some(request) = self.deferred_exit.take() {
             return Some(request);
         }
-        let from_hooks = self
-            .hooks
-            .as_mut()
-            .and_then(|hooks| hooks.take_exit_request());
-        from_hooks.or_else(|| self.built.take_exit_request())
+        self.core
+            .take_hook_exit_request()
+            .or_else(|| self.built.take_exit_request())
     }
 
     fn request_guest_poweroff(&mut self) -> Result<bool, String> {
@@ -256,24 +139,14 @@ impl SessionRuntime for SchedulerRuntime {
             return Ok(true);
         }
         if let Some(request) = self
-            .hooks
-            .as_mut()
-            .and_then(|hooks| hooks.take_exit_request())
+            .core
+            .take_hook_exit_request()
             .or_else(|| self.built.take_exit_request())
         {
-            // Preserve the one-shot request until the caller consumes it via
-            // take_exit_request after entering the shutdown wait path.
             self.deferred_exit = Some(request);
             return Ok(true);
         }
-        if let Some(hooks) = self.hooks.as_mut() {
-            let mut ctx = RuntimeContext {
-                built: &mut self.built,
-                scheduler: &mut self.scheduler,
-            };
-            return hooks.request_guest_poweroff(&mut ctx);
-        }
-        Ok(false)
+        self.core.request_guest_poweroff(&mut self.built)
     }
 
     fn metrics_snapshot(&self) -> Option<MetricsBundle> {

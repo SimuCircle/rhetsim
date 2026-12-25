@@ -138,7 +138,7 @@ impl Session {
             steps: self.step,
             simulated_ns: self.last_sim_ns,
             command_count: self.command_count,
-            event_count: self.event_seq,
+            event_count: self.event_buffer.seq,
             commands,
             complete,
             exit_code: self.exit_code,

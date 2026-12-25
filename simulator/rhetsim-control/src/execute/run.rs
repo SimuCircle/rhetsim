@@ -1,29 +1,14 @@
 //! Blocking platform run loop with scheduler setup and guest reboot handling.
 
-use super::runtime::attach_platform_scopes;
-use super::{
-    apply_free_running_budget, BuiltPlatform, ExecuteError, ExecuteReport, RunOptions,
-    RuntimeContext,
-};
+use super::scheduler::{drain_platform_qos, SchedulerCore};
+use super::{apply_free_running_budget, BuiltPlatform, ExecuteError, ExecuteReport, RunOptions};
 use rhetsim_core::checker::{CheckerMode, MemChecker};
 use rhetsim_core::host::{ExitKind, ExitRequest};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
 use rhetsim_hotplug::{SlotCompletion, SlotSnapshot};
-use rhetsim_kit::{ExecutionScopeState, ScopeId};
-use rhetsim_realizer::Platform;
-use rhetsim_runtime::{Scheduler, SimClock};
 use std::sync::Arc;
 use tracing::{info, warn};
-
-pub(super) fn drain_platform_qos(platform: &Platform, timeline: Option<&TimelineHandle>) {
-    let adapters: Vec<Arc<rhetsim_core::qos::TimedQosAdapter>> = platform
-        .boundaries()
-        .iter()
-        .filter_map(|boundary| boundary.timed_qos())
-        .collect();
-    crate::qos_timing::drain_qos_completions(&adapters, timeline);
-}
 
 /// Realize and run a document, including scheduler setup and guest reboots.
 ///
@@ -86,38 +71,7 @@ where
             });
         }
 
-        let mut scheduler = Scheduler::with_clock(
-            options.quantum_ns,
-            SimClock::from_clock(built.clock.clone()),
-        );
-        if let Some(timeline) = &options.timeline {
-            scheduler.attach_timeline(Arc::clone(timeline));
-        }
-        attach_platform_scopes(&mut scheduler, &built.platform);
-        for scope in &mut built.scopes {
-            if scheduler.scope_state(scope.id).is_none() {
-                scheduler.add_scope(scope.id);
-            }
-            for unit in &scope.units {
-                scheduler.add_unit_in_scope(scope.id, Arc::clone(unit));
-            }
-            for bus in std::mem::take(&mut scope.sync_buses) {
-                scheduler.attach_sync_bus_in_scope(scope.id, bus);
-            }
-        }
-        for (scope, spec) in std::mem::take(&mut built.free_running) {
-            if scheduler.scope_state(scope).is_none() {
-                scheduler.add_scope(scope);
-            }
-            scheduler.attach_free_running(scope, spec);
-        }
-        for (scope, lifecycle) in std::mem::take(&mut built.free_running_lifecycles) {
-            scheduler.attach_lifecycle(scope, lifecycle);
-        }
-        scheduler.set_now_ns(sim_now);
-        let mut hooks = built.hooks.take();
-
-        let scope_ids: Vec<ScopeId> = built.scopes.iter().map(|scope| scope.id).collect();
+        let mut core = SchedulerCore::new(&mut built, options, sim_now);
         info!(target: "sched", "Execution scopes: {}", built.scopes.len());
         info!(
             target: "sched",
@@ -134,29 +88,7 @@ where
                 scope.sync_buses.len()
             );
         }
-        if let Some(hooks) = hooks.as_mut() {
-            let mut ctx = RuntimeContext {
-                built: &mut built,
-                scheduler: &mut scheduler,
-            };
-            hooks.start(&mut ctx).map_err(ExecuteError::StartScope)?;
-        } else {
-            for id in &scope_ids {
-                match scheduler.scope_state(*id) {
-                    Some(ExecutionScopeState::Created) => {
-                        scheduler
-                            .start_scope(*id)
-                            .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
-                    }
-                    Some(ExecutionScopeState::Paused) => {
-                        scheduler
-                            .resume_scope(*id)
-                            .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
-                    }
-                    _ => {}
-                }
-            }
-        }
+        core.start(&mut built).map_err(ExecuteError::StartScope)?;
         for (id, kind, _) in &built.exec_units {
             info!(target: "sched", "  [exec] {id} ({kind})");
         }
@@ -170,27 +102,27 @@ where
         );
 
         let mut pending_exit: Option<ExitRequest> = None;
-        if scheduler.has_free_running() {
+        if core.scheduler.has_free_running() {
             let mut slices = 0u64;
-            let started_ns = scheduler.now_ns();
+            let started_ns = core.now_ns();
             let has_deterministic_units = built
                 .scopes
                 .iter()
-                .any(|scope| scope.exec_units > 0 && !scheduler.is_free_running(scope.id));
+                .any(|scope| scope.exec_units > 0 && !core.scheduler.is_free_running(scope.id));
             let time_limited =
                 has_deterministic_units || options.free_running_max_steps == Some(u64::MAX);
             loop {
-                if !scheduler.has_active_execution() {
+                if !core.scheduler.has_active_execution() {
                     break;
                 }
-                let elapsed = scheduler.now_ns().saturating_sub(started_ns);
+                let elapsed = core.now_ns().saturating_sub(started_ns);
                 if time_limited && options.run_time_ns > 0 && elapsed >= options.run_time_ns {
                     break;
                 }
-                let now = scheduler.now_ns();
-                if let Err(error) = built.platform.sync_boundaries(now) {
+                let now = core.now_ns();
+                if let Err(error) = core.sync_boundaries(&mut built.platform, now) {
                     on_checker(built.checker.as_ref());
-                    return Err(ExecuteError::Run(error.to_string()));
+                    return Err(ExecuteError::Run(error));
                 }
                 let mut budget = if time_limited && options.run_time_ns > 0 {
                     options
@@ -201,36 +133,25 @@ where
                 } else {
                     options.quantum_ns.max(1)
                 };
-                if let Some(next) = built.platform.next_boundary_event_ns() {
-                    let cap = next.saturating_sub(now);
-                    if cap > 0 && cap < budget {
-                        budget = cap;
-                    }
-                }
+                budget = SchedulerCore::cap_budget(&built.platform, now, budget);
                 let result = if time_limited && options.run_time_ns > 0 {
-                    let slice_steps = scheduler.free_running_steps_for_ns(budget);
-                    scheduler.run_quantum_with_slice(budget, slice_steps)
+                    let slice_steps = core.scheduler.free_running_steps_for_ns(budget);
+                    core.scheduler.run_quantum_with_slice(budget, slice_steps)
                 } else {
-                    scheduler.run_quantum(budget)
+                    core.scheduler.run_quantum(budget)
                 };
                 if let Err(error) = result {
                     on_checker(built.checker.as_ref());
                     return Err(ExecuteError::Run(error.to_string()));
                 }
-                if let Err(error) = built.platform.sync_boundaries(scheduler.now_ns()) {
+                if let Err(error) = core.sync_boundaries(&mut built.platform, core.now_ns()) {
                     on_checker(built.checker.as_ref());
-                    return Err(ExecuteError::Run(error.to_string()));
+                    return Err(ExecuteError::Run(error));
                 }
                 slices += 1;
-                if let Some(hooks) = hooks.as_mut() {
-                    let mut ctx = RuntimeContext {
-                        built: &mut built,
-                        scheduler: &mut scheduler,
-                    };
-                    if let Err(error) = hooks.after_quantum(&mut ctx) {
-                        on_checker(built.checker.as_ref());
-                        return Err(ExecuteError::Run(error));
-                    }
+                if let Err(error) = core.after_quantum(&mut built) {
+                    on_checker(built.checker.as_ref());
+                    return Err(ExecuteError::Run(error));
                 }
                 let _ = built.hotplug_step();
                 if pending_exit.is_none() {
@@ -243,12 +164,12 @@ where
             total_steps = total_steps.saturating_add(slices);
             info!(target: "sched", "Simulation complete:");
             info!(target: "sched", "  Slices executed: {slices}");
-            info!(target: "sched", "  Total ns elapsed: {}", scheduler.now_ns().saturating_sub(sim_now));
+            info!(target: "sched", "  Total ns elapsed: {}", core.now_ns().saturating_sub(sim_now));
         } else {
             let host_bridge = options
                 .timeline
                 .as_ref()
-                .map(|_| HostTimeBridge::new(scheduler.now_ns()));
+                .map(|_| HostTimeBridge::new(core.now_ns()));
             let mut quanta = 0u64;
             let mut elapsed_ns = 0u64;
             let mut remaining = options.run_time_ns;
@@ -259,19 +180,14 @@ where
                 if pending_exit.is_some() {
                     break;
                 }
-                let now = scheduler.now_ns();
-                if let Err(error) = built.platform.sync_boundaries(now) {
+                let now = core.now_ns();
+                if let Err(error) = core.sync_boundaries(&mut built.platform, now) {
                     on_checker(built.checker.as_ref());
-                    return Err(ExecuteError::Run(error.to_string()));
+                    return Err(ExecuteError::Run(error));
                 }
                 let mut budget = remaining.min(options.quantum_ns.max(1));
-                if let Some(next) = built.platform.next_boundary_event_ns() {
-                    let cap = next.saturating_sub(now);
-                    if cap > 0 && cap < budget {
-                        budget = cap;
-                    }
-                }
-                let result = scheduler.run_until(budget, options.quantum_ns, || {
+                budget = SchedulerCore::cap_budget(&built.platform, now, budget);
+                let result = core.scheduler.run_until(budget, options.quantum_ns, || {
                     if pending_exit.is_none() {
                         pending_exit = built.take_exit_request();
                     }
@@ -288,19 +204,13 @@ where
                     }
                 }
                 remaining = remaining.saturating_sub(budget);
-                if let Err(error) = built.platform.sync_boundaries(scheduler.now_ns()) {
+                if let Err(error) = core.sync_boundaries(&mut built.platform, core.now_ns()) {
                     on_checker(built.checker.as_ref());
-                    return Err(ExecuteError::Run(error.to_string()));
+                    return Err(ExecuteError::Run(error));
                 }
-                if let Some(hooks) = hooks.as_mut() {
-                    let mut ctx = RuntimeContext {
-                        built: &mut built,
-                        scheduler: &mut scheduler,
-                    };
-                    if let Err(error) = hooks.after_quantum(&mut ctx) {
-                        on_checker(built.checker.as_ref());
-                        return Err(ExecuteError::Run(error));
-                    }
+                if let Err(error) = core.after_quantum(&mut built) {
+                    on_checker(built.checker.as_ref());
+                    return Err(ExecuteError::Run(error));
                 }
                 let _ = built.hotplug_step();
                 if pending_exit.is_none() {
@@ -328,26 +238,18 @@ where
                 }
             }
         }
-        if let Err(error) = built.platform.sync_boundaries(scheduler.now_ns()) {
+        if let Err(error) = core.sync_boundaries(&mut built.platform, core.now_ns()) {
             on_checker(built.checker.as_ref());
-            return Err(ExecuteError::Run(error.to_string()));
+            return Err(ExecuteError::Run(error));
         }
         drain_platform_qos(&built.platform, options.timeline.as_ref());
-        if let Some(hooks) = hooks.as_mut() {
-            let mut ctx = RuntimeContext {
-                built: &mut built,
-                scheduler: &mut scheduler,
-            };
-            if let Err(error) = hooks.finish(&mut ctx) {
-                on_checker(built.checker.as_ref());
-                return Err(ExecuteError::Run(error));
-            }
+        if let Err(error) = core.finish(&mut built) {
+            on_checker(built.checker.as_ref());
+            return Err(ExecuteError::Run(error));
         }
         on_checker(built.checker.as_ref());
 
-        for id in &scope_ids {
-            let _ = scheduler.stop_scope_preserving_state(*id);
-        }
+        core.stop_preserving_state();
         let exit_request = pending_exit.or_else(|| built.take_exit_request());
         if let Some(ExitRequest {
             kind: ExitKind::Failure,
@@ -359,9 +261,7 @@ where
                 None => "guest reported failure".to_string(),
             }));
         }
-        let reset = hooks
-            .as_mut()
-            .is_some_and(|hooks| hooks.reset_requested(&built))
+        let reset = core.reset_requested(&built)
             || matches!(
                 exit_request,
                 Some(ExitRequest {
@@ -369,7 +269,7 @@ where
                     ..
                 })
             );
-        sim_now = scheduler.now_ns();
+        sim_now = core.now_ns();
         if !reset {
             return Ok(ExecuteReport {
                 built,
@@ -403,7 +303,7 @@ where
             {
                 let mut timeline = timeline.lock_or_recover();
                 timeline.record(
-                    scheduler.now_ns(),
+                    core.now_ns(),
                     ClockDomain::Sim,
                     "sched.reboot",
                     format!("reboot={reboots}/{}", options.max_reboots),
@@ -412,6 +312,6 @@ where
         }
         slot_initial = built.hotplug_initial.clone().or(slot_initial);
         slot_history = std::mem::take(&mut built.hotplug_history);
-        drop(scheduler);
+        drop(core);
     }
 }

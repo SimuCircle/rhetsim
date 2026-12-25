@@ -19,6 +19,7 @@ use rhetsim_kit::{BoundaryKind, DomainPath, ExecutionScopeKind, ScopeId, SharedC
 use rhetsim_pci::PciHost;
 use rhetsim_realizer::Platform;
 use rhetsim_runtime::{FreeRunningLifecycle, FreeRunningScope, Scheduler};
+use scheduler::SchedulerCore;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -27,6 +28,7 @@ mod hotplug;
 mod hotplug_domain;
 mod run;
 mod runtime;
+mod scheduler;
 
 pub use build::build_platform;
 pub use run::execute;
@@ -419,12 +421,10 @@ pub struct ExecuteReport {
 /// instead of one blocking run.
 pub struct SchedulerRuntime {
     built: BuiltPlatform,
-    scheduler: Scheduler,
-    scope_ids: Vec<ScopeId>,
+    core: SchedulerCore,
     started: bool,
     finished: bool,
     deferred_exit: Option<ExitRequest>,
-    hooks: Option<Box<dyn PlatformHooks>>,
 }
 /// Failure while realizing or running a platform.
 #[derive(Debug)]
