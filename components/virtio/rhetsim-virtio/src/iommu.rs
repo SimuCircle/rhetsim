@@ -76,6 +76,14 @@ impl VirtioIommu {
                 if iommu_debug() {
                     eprintln!("iommu: attach endpoint {endpoint} domain {domain}");
                 }
+                {
+                    let attached = self.attached_endpoints.lock_or_recover();
+                    if !attached.contains(&endpoint)
+                        && attached.len() >= rhetsim_kit::iommu::MAX_IOMMU_ENDPOINTS
+                    {
+                        return VIRTIO_IOMMU_S_INVAL;
+                    }
+                }
                 if self.program.attach(endpoint, DomainId(domain)).is_err() {
                     return VIRTIO_IOMMU_S_INVAL;
                 }

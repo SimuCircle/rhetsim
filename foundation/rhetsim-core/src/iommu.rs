@@ -105,9 +105,116 @@ struct Mapping {
     perms: IommuPerms,
 }
 
+/// Maximum number of endpoints attached to one IOMMU.
+pub const MAX_IOMMU_ENDPOINTS: usize = 1024;
+/// Maximum number of effective domains tracked by one IOMMU.
+pub const MAX_IOMMU_DOMAINS: usize = 1024;
+/// Maximum number of mappings in one IOMMU domain.
+pub const MAX_IOMMU_MAPPINGS_PER_DOMAIN: usize = 1024;
+/// Maximum number of mappings across every IOMMU domain.
+pub const MAX_IOMMU_MAPPINGS_TOTAL: usize = 4096;
+
+/// One non-overlapping first-match segment for an access-specific lookup view.
+#[derive(Debug, Clone, Copy)]
+struct ViewSegment {
+    end: u64,
+    mapping: usize,
+}
+
+#[derive(Debug, Default)]
+struct DomainState {
+    mappings: Vec<Mapping>,
+    read_view: BTreeMap<u64, ViewSegment>,
+    write_view: BTreeMap<u64, ViewSegment>,
+}
+
+impl DomainState {
+    /// Insert one mapping and update the access-specific first-match views.
+    ///
+    /// Views are built in insertion order: a new mapping only occupies ranges
+    /// not already claimed by an earlier mapping that permits the access.
+    fn push_mapping(&mut self, mapping: Mapping) {
+        let index = self.mappings.len();
+        for access in [IommuAccess::Read, IommuAccess::Write] {
+            if !access.allowed(mapping.perms) {
+                continue;
+            }
+            let view = match access {
+                IommuAccess::Read => &mut self.read_view,
+                IommuAccess::Write => &mut self.write_view,
+            };
+            let mut covered: Vec<(u64, u64)> = Vec::new();
+            if let Some((&start, segment)) = view.range(..mapping.iova_start).next_back() {
+                if segment.end > mapping.iova_start {
+                    covered.push((start, segment.end));
+                }
+            }
+            for (&start, segment) in view.range(mapping.iova_start..mapping.iova_end) {
+                covered.push((start, segment.end));
+            }
+            let mut ranges = vec![(mapping.iova_start, mapping.iova_end)];
+            for (cut_start, cut_end) in covered {
+                ranges = ranges
+                    .into_iter()
+                    .flat_map(|(range_start, range_end)| {
+                        split_around(range_start, range_end, cut_start, cut_end)
+                    })
+                    .collect();
+            }
+            for (start, end) in ranges {
+                if start < end {
+                    view.insert(
+                        start,
+                        ViewSegment {
+                            end,
+                            mapping: index,
+                        },
+                    );
+                }
+            }
+        }
+        self.mappings.push(mapping);
+    }
+
+    /// Rebuild both access lookup views after an unmap/split.
+    fn rebuild_views(&mut self) {
+        self.read_view.clear();
+        self.write_view.clear();
+        let mappings = std::mem::take(&mut self.mappings);
+        for mapping in mappings {
+            self.push_mapping(mapping);
+        }
+    }
+
+    fn first_mapping_segment(&self, iova: u64, access: IommuAccess) -> Option<usize> {
+        let view = match access {
+            IommuAccess::Read => &self.read_view,
+            IommuAccess::Write => &self.write_view,
+        };
+        let (_, segment) = view.range(..=iova).next_back()?;
+        (iova < segment.end).then_some(segment.mapping)
+    }
+}
+
+/// Split `[range_start, range_end)` around the covered interval
+/// `[cut_start, cut_end)`.
+fn split_around(range_start: u64, range_end: u64, cut_start: u64, cut_end: u64) -> Vec<(u64, u64)> {
+    if cut_end <= range_start || cut_start >= range_end {
+        return vec![(range_start, range_end)];
+    }
+    let mut out = Vec::new();
+    if range_start < cut_start {
+        out.push((range_start, cut_start));
+    }
+    if cut_end < range_end {
+        out.push((cut_end, range_end));
+    }
+    out
+}
+
 #[derive(Debug, Default)]
 struct IommuState {
-    domains: BTreeMap<DomainId, Vec<Mapping>>,
+    domains: BTreeMap<DomainId, DomainState>,
     devices: BTreeMap<DeviceId, DomainId>,
 }
 
@@ -139,10 +246,27 @@ impl Iommu {
 
     /// Attach a device to a domain (an existing attachment is replaced).
     pub fn attach(&self, device: DeviceId, domain: DomainId) {
-        {
-            let mut state = self.state.lock_or_recover();
-            state.devices.insert(device, domain);
+        let _ = self.try_attach(device, domain);
+    }
+
+    /// Attach a device to a domain, enforcing endpoint and domain caps.
+    pub fn try_attach(&self, device: DeviceId, domain: DomainId) -> RhetResult<()> {
+        let mut state = self.state.lock_or_recover();
+        if !state.devices.contains_key(&device) && state.devices.len() >= MAX_IOMMU_ENDPOINTS {
+            return Err(RhetError::InvalidConfig(format!(
+                "IOMMU endpoint limit {MAX_IOMMU_ENDPOINTS} reached"
+            )));
         }
+        if !state.domains.contains_key(&domain) {
+            if state.domains.len() >= MAX_IOMMU_DOMAINS {
+                return Err(RhetError::InvalidConfig(format!(
+                    "IOMMU domain limit {MAX_IOMMU_DOMAINS} reached"
+                )));
+            }
+            state.domains.insert(domain, DomainState::default());
+        }
+        state.devices.insert(device, domain);
+        Ok(())
     }
 
     /// Detach a device; it can no longer translate.
@@ -180,7 +304,29 @@ impl Iommu {
             )));
         }
         let mut state = self.state.lock_or_recover();
-        state.domains.entry(domain).or_default().push(Mapping {
+        if !state.domains.contains_key(&domain) && state.domains.len() >= MAX_IOMMU_DOMAINS {
+            return Err(RhetError::InvalidConfig(format!(
+                "IOMMU domain limit {MAX_IOMMU_DOMAINS} reached"
+            )));
+        }
+        let total: usize = state
+            .domains
+            .values()
+            .map(|entry| entry.mappings.len())
+            .sum();
+        if total >= MAX_IOMMU_MAPPINGS_TOTAL {
+            return Err(RhetError::InvalidConfig(format!(
+                "IOMMU total mapping limit {MAX_IOMMU_MAPPINGS_TOTAL} reached"
+            )));
+        }
+        let domain_state = state.domains.entry(domain).or_default();
+        if domain_state.mappings.len() >= MAX_IOMMU_MAPPINGS_PER_DOMAIN {
+            return Err(RhetError::InvalidConfig(format!(
+                "IOMMU mapping limit {MAX_IOMMU_MAPPINGS_PER_DOMAIN} reached for domain {}",
+                domain.0
+            )));
+        }
+        domain_state.push_mapping(Mapping {
             iova_start,
             iova_end,
             pa_start,
@@ -195,10 +341,11 @@ impl Iommu {
             return;
         }
         let mut state = self.state.lock_or_recover();
-        let Some(mappings) = state.domains.get_mut(&domain) else {
+        let Some(domain_state) = state.domains.get_mut(&domain) else {
             return;
         };
-        let old = std::mem::take(mappings);
+        let old = std::mem::take(&mut domain_state.mappings);
+        let mut mappings = Vec::with_capacity(old.len());
         for mapping in old {
             if mapping.iova_end <= iova_start || mapping.iova_start >= iova_end {
                 mappings.push(mapping);
@@ -218,6 +365,8 @@ impl Iommu {
                 });
             }
         }
+        domain_state.mappings = mappings;
+        domain_state.rebuild_views();
     }
 
     /// Clear every mapping and device attachment, including IRQ remaps.
@@ -299,13 +448,10 @@ impl Iommu {
     /// Translate without a domain filter (single-device compatibility path).
     pub fn translate_any(&self, iova: u64, len: u64, access: IommuAccess) -> RhetResult<u64> {
         let state = self.state.lock_or_recover();
-        let mut found = None;
-        for mappings in state.domains.values() {
-            if let Some(pa) = translate_mappings(mappings, iova, len, access) {
-                found = Some(pa);
-                break;
-            }
-        }
+        let found = state
+            .domains
+            .values()
+            .find_map(|domain| translate_domain_state(domain, iova, len, access));
         drop(state);
         match found {
             Some(pa) => Ok(pa),
@@ -330,8 +476,18 @@ impl Iommu {
     pub fn mapping_end(&self, device: DeviceId, iova: u64, access: IommuAccess) -> Option<u64> {
         let domain = self.device_domain(device)?;
         let state = self.state.lock_or_recover();
-        let mappings = state.domains.get(&domain)?;
-        mappings.iter().find_map(|mapping| {
+        let domain_state = state.domains.get(&domain)?;
+        if let Some(index) = domain_state.first_mapping_segment(iova, access) {
+            if let Some(mapping) = domain_state.mappings.get(index) {
+                if iova >= mapping.iova_start
+                    && iova < mapping.iova_end
+                    && access.allowed(mapping.perms)
+                {
+                    return Some(mapping.iova_end);
+                }
+            }
+        }
+        domain_state.mappings.iter().find_map(|mapping| {
             (iova >= mapping.iova_start && iova < mapping.iova_end && access.allowed(mapping.perms))
                 .then_some(mapping.iova_end)
         })
@@ -371,7 +527,7 @@ impl Iommu {
         access: IommuAccess,
     ) -> RhetResult<u64> {
         let state = self.state.lock_or_recover();
-        let Some(mappings) = state.domains.get(&domain) else {
+        let Some(domain_state) = state.domains.get(&domain) else {
             return Err(self.deny(
                 violation(
                     "iommu_unmapped",
@@ -386,10 +542,11 @@ impl Iommu {
         };
         // Distinguish "no mapping" from "mapping without permission" so the
         // checker can report a precise rule.
-        if let Some(pa) = translate_mappings(mappings, iova, len, access) {
+        if let Some(pa) = translate_domain_state(domain_state, iova, len, access) {
             return Ok(pa);
         }
-        let permitted = mappings
+        let permitted = domain_state
+            .mappings
             .iter()
             .any(|mapping| mapping_contains(mapping, iova, len));
         let (rule, detail) = if permitted {
@@ -522,8 +679,8 @@ impl TranslationState {
 
     /// Attach `stream` to `domain`.
     pub fn attach(&self, stream: u32, domain: DomainId) -> RhetResult<()> {
+        self.iommu.try_attach(DeviceId(stream), domain)?;
         self.streams().insert(stream, domain);
-        self.iommu.attach(DeviceId(stream), domain);
         Ok(())
     }
 
@@ -665,6 +822,26 @@ fn mapping_contains(mapping: &Mapping, iova: u64, len: u64) -> bool {
         && iova
             .checked_add(len)
             .is_some_and(|end| end <= mapping.iova_end)
+}
+
+fn translate_domain_state(
+    domain: &DomainState,
+    iova: u64,
+    len: u64,
+    access: IommuAccess,
+) -> Option<u64> {
+    // Common case: the first permitted mapping covering `iova` also covers
+    // the whole request. The access-specific view finds it in O(log n).
+    if let Some(index) = domain.first_mapping_segment(iova, access) {
+        if let Some(mapping) = domain.mappings.get(index) {
+            if mapping_contains(mapping, iova, len) && access.allowed(mapping.perms) {
+                return mapping.pa_start.checked_add(iova - mapping.iova_start);
+            }
+        }
+    }
+    // Range crosses an earlier/later overlapping mapping boundary: fall back
+    // to the insertion-order scan to preserve first-match semantics.
+    translate_mappings(&domain.mappings, iova, len, access)
 }
 
 fn translate_mappings(

@@ -353,3 +353,41 @@ fn reset_detaches_only_endpoints_attached_through_this_device() {
         "other devices' domains remain intact"
     );
 }
+
+#[test]
+fn attach_and_map_caps_return_inval() {
+    let mem = RwMem(Mutex::new(vec![0u8; 0x200]));
+    let state = Arc::new(TranslationState::new());
+    let mut device = VirtioIommu::new(Arc::clone(&state) as Arc<dyn IommuProgram>);
+    for endpoint in 0..rhetsim_kit::iommu::MAX_IOMMU_ENDPOINTS as u32 {
+        let request = attach_request(7, endpoint);
+        assert_eq!(
+            post_request(&mut device, &mem, &request, 0x180),
+            VIRTIO_IOMMU_S_OK,
+            "endpoint {endpoint}"
+        );
+    }
+    let request = attach_request(7, rhetsim_kit::iommu::MAX_IOMMU_ENDPOINTS as u32);
+    assert_eq!(
+        post_request(&mut device, &mem, &request, 0x180),
+        VIRTIO_IOMMU_S_INVAL
+    );
+
+    let mem = RwMem(Mutex::new(vec![0u8; 0x200]));
+    let state = Arc::new(TranslationState::new());
+    let mut device = VirtioIommu::new(Arc::clone(&state) as Arc<dyn IommuProgram>);
+    for index in 0..rhetsim_kit::iommu::MAX_IOMMU_MAPPINGS_PER_DOMAIN as u64 {
+        let start = index * 0x1000;
+        let request = map_request(1, start, start + 0xfff, 0x8000_0000 + start, 3);
+        assert_eq!(
+            post_request(&mut device, &mem, &request, 0x180),
+            VIRTIO_IOMMU_S_OK,
+            "mapping {index}"
+        );
+    }
+    let request = map_request(1, 0x1000_0000, 0x1000_0fff, 0x8000_0000, 3);
+    assert_eq!(
+        post_request(&mut device, &mem, &request, 0x180),
+        VIRTIO_IOMMU_S_INVAL
+    );
+}
