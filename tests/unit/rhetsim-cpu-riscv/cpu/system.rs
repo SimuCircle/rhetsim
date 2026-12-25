@@ -2,6 +2,20 @@
 
 use super::*;
 
+fn encode_i(opcode: u32, rd: u32, funct3: u32, rs1: u32, imm: i32) -> u32 {
+    ((imm as u32 & 0xFFF) << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode
+}
+
+fn encode_jal(rd: u32, offset: i32) -> u32 {
+    let imm = offset as u32;
+    ((imm >> 20 & 1) << 31)
+        | ((imm >> 1 & 0x3FF) << 21)
+        | ((imm >> 11 & 1) << 20)
+        | ((imm >> 12 & 0xFF) << 12)
+        | (rd << 7)
+        | 0x6F
+}
+
 fn sv39_perm_cpu() -> RiscvCpu {
     let mut cpu = cpu_with_ram("sv39-perm", 0x1_0000, 0);
     // Allow S-mode accesses to the whole address space.
@@ -194,4 +208,86 @@ fn reserved_mpp_value_cannot_bypass_supervisor_page_check() {
     assert_eq!(cpu.csr().mcause, 13);
     assert_eq!(cpu.csr().mtval, 0x2000);
     assert_eq!(cpu.reg(6), 0);
+}
+
+#[test]
+fn sfence_vma_invalidates_compiled_blocks_and_refaults_instruction_page() {
+    for jit in [false, true] {
+        let mut cpu = cpu_with_ram("sfence-vma-revalidate", 0x1_0000, 0);
+        cpu.set_jit_enabled(jit);
+        cpu.set_jit_hot_threshold(1);
+        // Allow S-mode accesses to the whole address space.
+        cpu.csr_mut().pmpaddr[0] = pmp::PMPADDR_MASK;
+        cpu.csr_mut().pmpcfg[0] = 0x1F;
+        // Sv39 root @ PPN 1, L1 @ PPN 2, L0 @ PPN 3.
+        let mut write = |offset: u64, value: u64| {
+            cpu.load_binary(&value.to_le_bytes(), offset)
+                .expect("load page table")
+        };
+        write(0x1000, (2 << 10) | 1);
+        write(0x2000, (3 << 10) | 1);
+        // VA 0x1000 -> PA 0x4000: S-mode executable code page.
+        // VA 0x2000 -> PA 0x5000: S-mode executable code page.
+        let code_pte = (4 << 10) | 0x1 | 0x2 | 0x8 | 0x40;
+        let main_pte = (5 << 10) | 0x1 | 0x2 | 0x8 | 0x40;
+        write(0x3008, code_pte);
+        write(0x3010, main_pte);
+        cpu.csr_mut().satp = (8u64 << 60) | 1;
+
+        // Target at VA 0x1000: a0 += 1; ret
+        let target = [encode_i(0x13, 10, 0, 10, 1), 0x0000_8067];
+        let mut image = Vec::new();
+        for insn in target {
+            image.extend_from_slice(&insn.to_le_bytes());
+        }
+        cpu.load_binary(&image, 0x4000).expect("load target");
+
+        // Main at VA 0x2000:
+        //   jal ra, 0x1000   (compile and enter the target block)
+        //   wfi              (pause after the first call)
+        //   sfence.vma x0, x0
+        //   jal ra, 0x1000   (must refetch under the updated PTE)
+        //   wfi              (would stop cleanly if a stale TB survived)
+        let main = [
+            encode_jal(1, 0x1000 - 0x2000),
+            0x1050_0073,            // wfi
+            (0x09u32 << 25) | 0x73, // sfence.vma x0, x0
+            encode_jal(1, 0x1000 - 0x200C),
+            0x1050_0073, // wfi
+        ];
+        let mut image = Vec::new();
+        for insn in main {
+            image.extend_from_slice(&insn.to_le_bytes());
+        }
+        cpu.load_binary(&image, 0x5000).expect("load main");
+
+        cpu.set_priv_mode(csr::PRV_S);
+        cpu.set_pc(0x2000);
+        cpu.exec(1000).expect("first call");
+        assert!(
+            cpu.is_waiting_for_interrupt(),
+            "jit={jit} pc={:#x}",
+            cpu.pc()
+        );
+        assert_eq!(cpu.pc(), 0x2008, "jit={jit}");
+        assert_eq!(cpu.reg(10), 1, "jit={jit}");
+        let invalidation_before = cpu.jit_stats().map_or(0, |stats| stats.2);
+
+        // Host clears PTE.X for VA 0x1000 while keeping V/R/A/D.
+        cpu.phys_write(0x3008, 8, (4 << 10) | 0x1 | 0x2 | 0x40);
+        cpu.resume_from_wfi();
+        cpu.exec(1000).expect("sfence and refetch");
+
+        assert!(cpu.is_halted(), "jit={jit} pc={:#x}", cpu.pc());
+        assert_eq!(cpu.csr().mcause, 12, "instruction page fault, jit={jit}");
+        assert_eq!(cpu.csr().mtval, 0x1000, "jit={jit}");
+        assert_eq!(cpu.reg(10), 1, "stale block must not run, jit={jit}");
+        if jit {
+            let stats = cpu.jit_stats().expect("jit stats");
+            assert!(
+                stats.2 > invalidation_before,
+                "SFENCE.VMA must invalidate local JIT blocks: {stats:?}"
+            );
+        }
+    }
 }

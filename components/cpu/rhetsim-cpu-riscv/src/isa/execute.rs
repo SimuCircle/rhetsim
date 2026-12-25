@@ -544,6 +544,7 @@ impl ArchState {
                 }
                 self.tlb.flush();
                 self.flush_fast_tlb();
+                mem.invalidate_code();
                 self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::Amo {

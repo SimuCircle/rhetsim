@@ -1,6 +1,6 @@
 //! JIT runner, fetch/execute loop and execution-backend implementation.
 
-use crate::cpu::ops::fence_i_impl;
+use crate::cpu::ops::{fence_i_impl, invalidate_code_impl};
 use crate::cpu::state::RiscvCpu;
 use crate::csr::{self, CsrFile};
 use crate::engine::jit::{FastTlbEntry, HelperContext, JitCpuState, FAST_TLB_SIZE};
@@ -362,10 +362,10 @@ impl RiscvCpu {
                 }
             }
             8 => {
-                // SFENCE — flush translation caches only. Translated blocks do
-                // not embed translations (they use the runtime TLB), so the
-                // native code stays valid; instruction-memory changes are
-                // handled by FENCE.I instead.
+                // SFENCE — flush translation caches and drop local translated
+                // blocks so a later fetch re-translates through the updated
+                // page tables. This is local to this hart: unlike FENCE.I it
+                // does not publish a remote fence epoch.
                 self.pc = state.exit_pc;
                 self.cur_raw = state.raw_insn as u32;
                 self.insn_count += 1;
@@ -379,6 +379,7 @@ impl RiscvCpu {
                     self.sfence_count += 1;
                     self.tlb.flush();
                     self.flush_fast_tlb();
+                    invalidate_code_impl(&mut self.jit);
                 }
             }
             9 => {
