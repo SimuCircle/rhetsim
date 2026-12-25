@@ -415,8 +415,9 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
   `sync` 推进外部循环/周期直至目标时间；不支持的事务/原子返回
   `not_supported`，不做静默近似。
 - 任一真实适配器 MUST 能通过协议一致性测试（握手、帧解析、边界长度、
-  错误 status、事件排序、reset/shutdown 清理）；适配器实现可位于 Rhetsim
-  仓库之外，但 MUST 通过同一 conformance 套件并记录版本。
+  错误 status、畸形 JSON/超大帧头/重复键、chunk 校验、IRQ 事件与
+  `next_event_ns` 定时、事件排序、reset/shutdown 清理）；适配器实现可位于
+  Rhetsim 仓库之外，但 MUST 通过同一 conformance 套件并记录版本。
 
 ## 13. Manifest 与校验变更汇总
 

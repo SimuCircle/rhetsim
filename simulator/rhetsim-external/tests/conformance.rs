@@ -2,12 +2,29 @@
 
 use rhetsim_external::{
     connect_transport, run_conformance, ExternalConnectConfig, ExternalHelloRequest,
-    ExternalIrqDesc, IrqKind, ResponseStatus, TestDoubleConfig, TestDoubleTransport, WindowDesc,
-    WindowSide,
+    ExternalIrqDesc, IrqKind, ResponseStatus, TestDoubleConfig, TestDoubleEvent,
+    TestDoubleTransport, WindowDesc, WindowSide,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+const CONFORMANCE_CHECKS: usize = 16;
+
+fn event_config() -> TestDoubleConfig {
+    let mut config = TestDoubleConfig::new();
+    config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 150,
+        irq_id: "irq0".into(),
+        action: "raise".into(),
+    });
+    config.schedule_event(TestDoubleEvent::Irq {
+        time_ns: 200,
+        irq_id: "irq0".into(),
+        action: "lower".into(),
+    });
+    config
+}
 
 fn hello(adapter: &str) -> ExternalHelloRequest {
     ExternalHelloRequest {
@@ -54,15 +71,13 @@ fn mock_script() -> PathBuf {
 fn test_double_passes_conformance_suite() {
     let report = run_conformance(
         || {
-            Ok(
-                Box::new(TestDoubleTransport::with_config(TestDoubleConfig::new()))
-                    as Box<dyn rhetsim_external::Transport>,
-            )
+            Ok(Box::new(TestDoubleTransport::with_config(event_config()))
+                as Box<dyn rhetsim_external::Transport>)
         },
         &hello("test_double"),
     );
     assert!(report.passed(), "{}", report.summary());
-    assert_eq!(report.checks.len(), 10);
+    assert_eq!(report.checks.len(), CONFORMANCE_CHECKS);
 }
 
 #[test]
@@ -81,6 +96,29 @@ fn faulty_test_double_fails_conformance_suite() {
         .failed_checks()
         .iter()
         .any(|check| check.name == "memory_roundtrip"));
+    assert_eq!(report.checks.len(), CONFORMANCE_CHECKS);
+}
+
+#[test]
+fn disconnecting_adapter_fails_bad_frame_check() {
+    let mut config = TestDoubleConfig::new();
+    config.disconnect_on_request(1);
+    let report = run_conformance(
+        || {
+            Ok(Box::new(TestDoubleTransport::with_config(config.clone()))
+                as Box<dyn rhetsim_external::Transport>)
+        },
+        &hello("test_double"),
+    );
+    assert!(!report.passed(), "{}", report.summary());
+    assert!(
+        report
+            .failed_checks()
+            .iter()
+            .any(|check| check.name == "bad_frame_rejected"),
+        "{}",
+        report.summary()
+    );
 }
 
 #[test]
@@ -104,7 +142,7 @@ fn stdio_mock_process_passes_conformance_suite() {
         &hello("rtl"),
     );
     assert!(report.passed(), "{}", report.summary());
-    assert_eq!(report.checks.len(), 10);
+    assert_eq!(report.checks.len(), CONFORMANCE_CHECKS);
 }
 
 #[test]
@@ -135,5 +173,5 @@ fn unix_mock_process_passes_conformance_suite() {
         &hello("systemc"),
     );
     assert!(report.passed(), "{}", report.summary());
-    assert_eq!(report.checks.len(), 10);
+    assert_eq!(report.checks.len(), CONFORMANCE_CHECKS);
 }

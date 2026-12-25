@@ -60,6 +60,18 @@ if mode == "stall":
             pidfile.write(str(os.getpid()))
     serve(lambda n: sys.stdin.buffer.read(n),
           lambda data: (sys.stdout.buffer.write(data), sys.stdout.buffer.flush()), stall=True)
+elif mode in ("hello_exit", "oversized_response"):
+    if len(sys.argv) > 2:
+        with open(sys.argv[2], "w") as pidfile:
+            pidfile.write(str(os.getpid()))
+    header = read_exact(sys.stdin.buffer.read, 16)
+    if header is not None:
+        magic, version, frame_type, flags, request_id, payload_len = HEADER.unpack(header)
+        if payload_len <= 1024 * 1024:
+            read_exact(sys.stdin.buffer.read, payload_len)
+        if mode == "oversized_response":
+            sys.stdout.buffer.write(HEADER.pack(MAGIC, 1, 2, 0, request_id, 1024 * 1024 + 1))
+            sys.stdout.buffer.flush()
 elif mode == "stdio":
     serve(lambda n: sys.stdin.buffer.read(n),
           lambda data: (sys.stdout.buffer.write(data), sys.stdout.buffer.flush()))
@@ -376,5 +388,92 @@ fn shutdown_kills_child_process_group_and_reaps_grandchild() {
         !process_alive(grandchild),
         "grandchild {grandchild} survived process-group cleanup"
     );
+    let _ = std::fs::remove_file(pidfile);
+}
+
+#[test]
+fn handshake_child_exit_mid_exchange_fails_fast_and_reaps() {
+    let pidfile = unique_path("handshake-exit");
+    let connect = config(
+        "qemu",
+        Some("stdio"),
+        Some(mock_command("hello_exit", Some(pidfile.to_str().unwrap()))),
+        Duration::from_secs(5),
+    );
+    let transport = connect_transport(&connect).expect("spawn exit-on-hello mock");
+    let mut client = ExternalClient::new(transport);
+    let started = Instant::now();
+    let error = client
+        .handshake(&hello("qemu"))
+        .expect_err("child exits during handshake");
+    assert!(
+        matches!(error, RhetError::ProtocolError(_) | RhetError::Io(_)),
+        "{error}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "handshake did not fail fast on child exit: {:?}",
+        started.elapsed()
+    );
+    drop(client);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !pidfile.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pid: u32 = std::fs::read_to_string(&pidfile)
+        .expect("pid file")
+        .trim()
+        .parse()
+        .expect("pid");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while process_alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!process_alive(pid), "exited child {pid} was not reaped");
+    let _ = std::fs::remove_file(pidfile);
+}
+
+#[test]
+fn handshake_rejects_oversized_response_header_before_allocating() {
+    let pidfile = unique_path("oversized-response");
+    let connect = config(
+        "qemu",
+        Some("stdio"),
+        Some(mock_command(
+            "oversized_response",
+            Some(pidfile.to_str().unwrap()),
+        )),
+        Duration::from_secs(5),
+    );
+    let transport = connect_transport(&connect).expect("spawn oversized-response mock");
+    let mut client = ExternalClient::new(transport);
+    let started = Instant::now();
+    let error = client
+        .handshake(&hello("qemu"))
+        .expect_err("oversized response header must be rejected");
+    assert!(matches!(error, RhetError::ProtocolError(_)), "{error}");
+    assert!(error.to_string().contains("exceeds limit"), "{error}");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "oversized response was not rejected promptly: {:?}",
+        started.elapsed()
+    );
+    drop(client);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !pidfile.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pid: u32 = std::fs::read_to_string(&pidfile)
+        .expect("pid file")
+        .trim()
+        .parse()
+        .expect("pid");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while process_alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!process_alive(pid), "mock child {pid} was not reaped");
     let _ = std::fs::remove_file(pidfile);
 }

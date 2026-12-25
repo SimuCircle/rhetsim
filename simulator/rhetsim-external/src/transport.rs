@@ -1602,19 +1602,42 @@ impl Transport for TestDoubleTransport {
     }
 
     fn exchange(&mut self, request_frame: &[u8]) -> RhetResult<Vec<u8>> {
-        let frame = decode_frame(request_frame)?;
-        if frame.header.frame_type != FrameType::Request {
-            return Err(RhetError::ProtocolError(
-                "test_double: expected a request frame".into(),
-            ));
-        }
-        let request_id = frame.header.request_id;
         self.request_count = self.request_count.saturating_add(1);
         if self.config.disconnect_on_request == Some(self.request_count) {
             return Err(RhetError::ProtocolError(
                 "test_double: injected connection closed".into(),
             ));
         }
+        let fallback_request_id = request_frame
+            .get(8..12)
+            .map(|bytes| u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+            .unwrap_or(0);
+        let frame = match decode_frame(request_frame) {
+            Ok(frame) => frame,
+            Err(error) => {
+                return encode_response_frame(
+                    fallback_request_id,
+                    &StatusResponse {
+                        status: ResponseStatus::ProtocolError,
+                        detail: Some(error.to_string()),
+                        events: Vec::new(),
+                        next_event_ns: None,
+                    },
+                );
+            }
+        };
+        if frame.header.frame_type != FrameType::Request {
+            return encode_response_frame(
+                frame.header.request_id,
+                &StatusResponse {
+                    status: ResponseStatus::ProtocolError,
+                    detail: Some("test_double: expected a request frame".into()),
+                    events: Vec::new(),
+                    next_event_ns: None,
+                },
+            );
+        }
+        let request_id = frame.header.request_id;
         let request = match parse_request(&frame.payload) {
             Ok(request) => request,
             Err(error) => {

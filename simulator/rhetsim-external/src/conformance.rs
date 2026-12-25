@@ -4,10 +4,12 @@
 //! (in-process test double, stdio process or Unix socket bridge).
 
 use crate::client::ExternalClient;
-use crate::frame::{decode_frame, encode_frame, FrameType};
+use crate::frame::{
+    decode_frame, encode_frame, Frame, FrameHeader, FrameType, MAX_FRAME_PAYLOAD, PROTOCOL_VERSION,
+};
 use crate::message::{
-    decode_hex, encode_json, parse_hello_response, parse_status_response, EventResult,
-    ExternalHelloRequest, ResponseStatus,
+    decode_hex, encode_json, parse_hello_response, parse_status_response, Event, EventResult,
+    ExternalHelloRequest, IrqKind, ResponseStatus, WindowSide,
 };
 use crate::transport::Transport;
 use rhetsim_core::error::{RhetError, RhetResult};
@@ -103,6 +105,21 @@ where
     );
     push_check(
         &mut checks,
+        "malformed_json_rejected",
+        check_malformed_json(&mut open, hello),
+    );
+    push_check(
+        &mut checks,
+        "oversized_payload_len_rejected",
+        check_oversized_payload_len(&mut open),
+    );
+    push_check(
+        &mut checks,
+        "duplicate_keys_rejected",
+        check_duplicate_keys(&mut open, hello),
+    );
+    push_check(
+        &mut checks,
         "memory_roundtrip",
         check_memory_roundtrip(&mut open, hello),
     );
@@ -121,7 +138,22 @@ where
         "sync_and_event_results",
         check_sync(&mut open, hello),
     );
+    push_check(
+        &mut checks,
+        "chunk_gap_overlap_unknown_rejected",
+        check_chunk_validation(&mut open, hello),
+    );
+    push_check(
+        &mut checks,
+        "irq_events_and_next_event_timing",
+        check_irq_events_and_next_event_timing(&mut open, hello),
+    );
     push_check(&mut checks, "lifecycle", check_lifecycle(&mut open, hello));
+    push_check(
+        &mut checks,
+        "reset_cleanup",
+        check_reset_cleanup(&mut open, hello),
+    );
     ConformanceReport {
         adapter: hello.adapter.clone(),
         protocol_version: hello.protocol_version,
@@ -204,9 +236,59 @@ fn send_raw<T: Serialize>(
     payload: &T,
 ) -> RhetResult<crate::frame::Frame> {
     let payload = encode_json(payload)?;
-    let frame = encode_frame(FrameType::Request, request_id, &payload)?;
+    send_raw_payload(transport, request_id, &payload)
+}
+
+fn send_raw_payload(
+    transport: &mut dyn Transport,
+    request_id: u32,
+    payload: &[u8],
+) -> RhetResult<Frame> {
+    let frame = encode_frame(FrameType::Request, request_id, payload)?;
     let response = transport.exchange(&frame)?;
     decode_frame(&response)
+}
+
+fn expect_protocol_error_frame(
+    frame: &Frame,
+    expected_request_id: u32,
+    what: &str,
+) -> RhetResult<()> {
+    if frame.header.frame_type != FrameType::Response {
+        return Err(conformance_error(format!(
+            "{what}: response frame has wrong type"
+        )));
+    }
+    if frame.header.request_id != expected_request_id {
+        return Err(conformance_error(format!(
+            "{what}: response request_id {} does not echo {expected_request_id}",
+            frame.header.request_id
+        )));
+    }
+    let response = parse_status_response(&frame.payload)?;
+    if response.status != ResponseStatus::ProtocolError {
+        return Err(conformance_error(format!(
+            "{what}: returned status {} instead of protocol_error",
+            response.status.name()
+        )));
+    }
+    Ok(())
+}
+
+fn send_handshake_raw(
+    transport: &mut dyn Transport,
+    request_id: u32,
+    hello: &ExternalHelloRequest,
+) -> RhetResult<()> {
+    let frame = send_raw(transport, request_id, hello)?;
+    let response = parse_hello_response(&frame.payload)?;
+    if response.status != ResponseStatus::Ok {
+        return Err(conformance_error(format!(
+            "handshake failed before negative check: {}",
+            response.status.name()
+        )));
+    }
+    Ok(())
 }
 
 fn check_request_id_echo<F>(open: &mut F, hello: &ExternalHelloRequest) -> RhetResult<()>
@@ -252,8 +334,9 @@ where
             }
             Ok(())
         }
-        Err(RhetError::ProtocolError(_)) | Err(RhetError::Io(_)) => Ok(()),
-        Err(error) => Err(error),
+        Err(error) => Err(conformance_error(format!(
+            "unsupported protocol version closed connection instead of returning protocol_error: {error}"
+        ))),
     }
 }
 
@@ -262,34 +345,10 @@ where
     F: FnMut() -> RhetResult<Box<dyn Transport>>,
 {
     let mut transport = open()?;
-    let hello_frame = send_raw(&mut *transport, 1, hello)?;
-    let hello_response = parse_hello_response(&hello_frame.payload)?;
-    if hello_response.status != ResponseStatus::Ok {
-        return Err(conformance_error(format!(
-            "handshake failed before unknown-field check: {}",
-            hello_response.status.name()
-        )));
-    }
+    send_handshake_raw(&mut *transport, 1, hello)?;
     let payload = json!({"op": "sync", "time_ns": 1, "extra": true});
-    match send_raw(&mut *transport, 2, &payload) {
-        Ok(frame) => {
-            if frame.header.request_id != 2 {
-                return Err(conformance_error(
-                    "unknown-field response did not echo request_id",
-                ));
-            }
-            let response = parse_status_response(&frame.payload)?;
-            if response.status != ResponseStatus::ProtocolError {
-                return Err(conformance_error(format!(
-                    "unknown request field returned status {} instead of protocol_error",
-                    response.status.name()
-                )));
-            }
-            Ok(())
-        }
-        Err(RhetError::ProtocolError(_)) | Err(RhetError::Io(_)) => Ok(()),
-        Err(error) => Err(error),
-    }
+    let frame = send_raw(&mut *transport, 2, &payload)?;
+    expect_protocol_error_frame(&frame, 2, "unknown request field")
 }
 
 fn check_bad_frame<F>(open: &mut F) -> RhetResult<()>
@@ -299,22 +358,58 @@ where
     let mut transport = open()?;
     let mut frame = encode_frame(FrameType::Request, 1, b"{}")?;
     frame[0] = b'X';
-    match transport.exchange(&frame) {
-        Ok(response) => {
-            let frame = decode_frame(&response)?;
-            let status = parse_status_response(&frame.payload)?;
-            if status.status == ResponseStatus::ProtocolError {
-                Ok(())
-            } else {
-                Err(conformance_error(format!(
-                    "bad frame returned status {} instead of protocol_error",
-                    status.status.name()
-                )))
-            }
-        }
-        Err(RhetError::ProtocolError(_)) | Err(RhetError::Io(_)) => Ok(()),
-        Err(error) => Err(error),
-    }
+    let response = transport.exchange(&frame).map_err(|error| {
+        conformance_error(format!(
+            "bad frame closed connection instead of returning protocol_error: {error}"
+        ))
+    })?;
+    let frame = decode_frame(&response)?;
+    expect_protocol_error_frame(&frame, 1, "bad frame")
+}
+
+fn check_malformed_json<F>(open: &mut F, hello: &ExternalHelloRequest) -> RhetResult<()>
+where
+    F: FnMut() -> RhetResult<Box<dyn Transport>>,
+{
+    let mut transport = open()?;
+    send_handshake_raw(&mut *transport, 1, hello)?;
+    let frame = send_raw_payload(&mut *transport, 2, b"{not-json")?;
+    expect_protocol_error_frame(&frame, 2, "malformed JSON request")
+}
+
+fn check_oversized_payload_len<F>(open: &mut F) -> RhetResult<()>
+where
+    F: FnMut() -> RhetResult<Box<dyn Transport>>,
+{
+    let mut transport = open()?;
+    let header = FrameHeader {
+        version: PROTOCOL_VERSION,
+        frame_type: FrameType::Request,
+        flags: 0,
+        request_id: 7,
+        payload_len: (MAX_FRAME_PAYLOAD + 1) as u32,
+    };
+    let response = transport.exchange(&header.encode()).map_err(|error| {
+        conformance_error(format!(
+            "oversized payload_len header closed connection instead of returning protocol_error: {error}"
+        ))
+    })?;
+    let frame = decode_frame(&response)?;
+    expect_protocol_error_frame(&frame, 7, "oversized payload_len header")
+}
+
+fn check_duplicate_keys<F>(open: &mut F, hello: &ExternalHelloRequest) -> RhetResult<()>
+where
+    F: FnMut() -> RhetResult<Box<dyn Transport>>,
+{
+    let mut transport = open()?;
+    send_handshake_raw(&mut *transport, 1, hello)?;
+    let frame = send_raw_payload(
+        &mut *transport,
+        2,
+        br#"{"op":"sync","time_ns":0,"time_ns":1}"#,
+    )?;
+    expect_protocol_error_frame(&frame, 2, "duplicate JSON key")
 }
 
 fn check_memory_roundtrip<F>(open: &mut F, hello: &ExternalHelloRequest) -> RhetResult<()>
@@ -481,5 +576,176 @@ where
     next.epoch = 1;
     client.handshake(&next)?;
     client.shutdown()?;
+    Ok(())
+}
+
+fn check_chunk_validation<F>(open: &mut F, hello: &ExternalHelloRequest) -> RhetResult<()>
+where
+    F: FnMut() -> RhetResult<Box<dyn Transport>>,
+{
+    let window = side_a_window(hello)?;
+    let mut client = ExternalClient::new(open()?);
+    client.handshake(hello)?;
+
+    let unknown_chunk = client.mem_write_chunk(1, 0x55, 0, &[1, 2], Vec::new())?;
+    if unknown_chunk.status != ResponseStatus::InvalidState {
+        return Err(conformance_error(format!(
+            "chunk with unknown write_id returned {} instead of invalid_state",
+            unknown_chunk.status.name()
+        )));
+    }
+    let unknown_commit = client.mem_write_commit(2, 0x55, Vec::new())?;
+    if unknown_commit.status != ResponseStatus::InvalidState {
+        return Err(conformance_error(format!(
+            "commit with unknown write_id returned {} instead of invalid_state",
+            unknown_commit.status.name()
+        )));
+    }
+    let unknown_abort = client.mem_write_abort(3, 0x55, Vec::new())?;
+    if unknown_abort.status != ResponseStatus::InvalidState {
+        return Err(conformance_error(format!(
+            "abort with unknown write_id returned {} instead of invalid_state",
+            unknown_abort.status.name()
+        )));
+    }
+
+    let begin = client.mem_write_begin(4, window.id, 0, 4, 0x56, Vec::new())?;
+    expect_ok_status(&begin, "overlap begin")?;
+    let chunk = client.mem_write_chunk(5, 0x56, 0, &[1, 2], Vec::new())?;
+    expect_ok_status(&chunk, "overlap staged chunk")?;
+    let overlap = client.mem_write_chunk(6, 0x56, 1, &[9, 9], Vec::new())?;
+    if overlap.status != ResponseStatus::ProtocolError {
+        return Err(conformance_error(format!(
+            "overlapping chunk returned {} instead of protocol_error",
+            overlap.status.name()
+        )));
+    }
+    let abort = client.mem_write_abort(7, 0x56, Vec::new())?;
+    expect_ok_status(&abort, "overlap abort")?;
+
+    let begin = client.mem_write_begin(8, window.id, 0, 4, 0x57, Vec::new())?;
+    expect_ok_status(&begin, "gap begin")?;
+    let chunk = client.mem_write_chunk(9, 0x57, 0, &[1, 2], Vec::new())?;
+    expect_ok_status(&chunk, "gap staged chunk")?;
+    let gap = client.mem_write_commit(10, 0x57, Vec::new())?;
+    if gap.status != ResponseStatus::ProtocolError {
+        return Err(conformance_error(format!(
+            "commit with a chunk gap returned {} instead of protocol_error",
+            gap.status.name()
+        )));
+    }
+    let abort = client.mem_write_abort(11, 0x57, Vec::new())?;
+    expect_ok_status(&abort, "gap abort")?;
+    Ok(())
+}
+
+fn check_irq_events_and_next_event_timing<F>(
+    open: &mut F,
+    hello: &ExternalHelloRequest,
+) -> RhetResult<()>
+where
+    F: FnMut() -> RhetResult<Box<dyn Transport>>,
+{
+    let mut client = ExternalClient::new(open()?);
+    client.handshake(hello)?;
+    let mut now = 100u64;
+    for _ in 0..4 {
+        let response = client.sync(now, Vec::new())?;
+        expect_ok_status(&response, "event timing sync")?;
+        for event in &response.events {
+            match event {
+                Event::Irq { irq_id, action, .. } => {
+                    let Some(declared) = hello.irqs.iter().find(|irq| irq.id == *irq_id) else {
+                        return Err(conformance_error(format!(
+                            "irq event references undeclared irq '{irq_id}'"
+                        )));
+                    };
+                    let valid = match declared.kind {
+                        IrqKind::Level => matches!(action.as_str(), "raise" | "lower"),
+                        IrqKind::Edge => action == "pulse",
+                    };
+                    if !valid {
+                        return Err(conformance_error(format!(
+                            "irq event action '{action}' is invalid for {} irq '{irq_id}'",
+                            declared.kind.name()
+                        )));
+                    }
+                }
+                Event::LocalMem {
+                    window,
+                    offset,
+                    len,
+                    ..
+                } => {
+                    let Some(desc) = hello.windows.iter().find(|candidate| {
+                        candidate.id == *window && candidate.side == WindowSide::B
+                    }) else {
+                        return Err(conformance_error(format!(
+                            "local_mem event references undeclared side-b window {window}"
+                        )));
+                    };
+                    match offset.checked_add(u64::from(*len)) {
+                        Some(end) if end <= desc.size => {}
+                        _ => {
+                            return Err(conformance_error(format!(
+                                "local_mem event range {offset:#x}+{len} exceeds window {:#x}",
+                                desc.size
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        match response.next_event_ns {
+            Some(next) => {
+                if next <= now {
+                    return Err(conformance_error(format!(
+                        "next_event_ns {next} is not after sync time {now}"
+                    )));
+                }
+                now = next;
+            }
+            None => break,
+        }
+    }
+    Ok(())
+}
+
+fn check_reset_cleanup<F>(open: &mut F, hello: &ExternalHelloRequest) -> RhetResult<()>
+where
+    F: FnMut() -> RhetResult<Box<dyn Transport>>,
+{
+    let window = side_a_window(hello)?;
+    let mut client = ExternalClient::new(open()?);
+    client.handshake(hello)?;
+    let before = client.sync(100, Vec::new())?;
+    expect_ok_status(&before, "pre-reset sync")?;
+    let begin = client.mem_write_begin(101, window.id, 0, 4, 0x77, Vec::new())?;
+    expect_ok_status(&begin, "pre-reset begin")?;
+    let chunk = client.mem_write_chunk(102, 0x77, 0, &[1, 2], Vec::new())?;
+    expect_ok_status(&chunk, "pre-reset chunk")?;
+
+    let reset = client.reset(1)?;
+    expect_ok_status(&reset, "reset")?;
+    let mut next = hello.clone();
+    next.epoch = 1;
+    next.time_ns = client.current_time_ns();
+    client.handshake(&next)?;
+    let commit = client.mem_write_commit(103, 0x77, Vec::new())?;
+    if commit.status != ResponseStatus::InvalidState {
+        return Err(conformance_error(format!(
+            "staged write survived reset: commit returned {} instead of invalid_state",
+            commit.status.name()
+        )));
+    }
+    let after = client.sync(200, Vec::new())?;
+    expect_ok_status(&after, "post-reset sync")?;
+    if (!before.events.is_empty() || before.next_event_ns.is_some())
+        && (!after.events.is_empty() || after.next_event_ns.is_some())
+    {
+        return Err(conformance_error(
+            "events or deadlines survived reset into the next epoch",
+        ));
+    }
     Ok(())
 }

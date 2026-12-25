@@ -64,6 +64,15 @@ def decode_hex(text):
     return value
 
 
+def reject_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key %r" % (key,))
+        result[key] = value
+    return result
+
+
 class Adapter:
     def __init__(self):
         self.handshaken = False
@@ -71,12 +80,47 @@ class Adapter:
         self.windows = {}
         self.memory = {}
         self.pending = {}
+        self.pending_events = []
+        self.next_event_id = 1
 
     def error(self, status, detail=None):
         response = {"status": status}
         if detail is not None:
             response["detail"] = detail
         return response
+
+    def schedule_events(self, irqs):
+        if not irqs:
+            return []
+        irq = irqs[0]
+        if irq.get("kind", "level") == "edge":
+            actions = ("pulse", "pulse")
+        else:
+            actions = ("raise", "lower")
+        return [
+            {"time_ns": 150, "irq_id": irq["id"], "action": actions[0]},
+            {"time_ns": 200, "irq_id": irq["id"], "action": actions[1]},
+        ]
+
+    def take_events(self, time_ns):
+        events = []
+        while self.pending_events and self.pending_events[0]["time_ns"] <= time_ns:
+            item = self.pending_events.pop(0)
+            events.append(
+                {
+                    "kind": "irq",
+                    "id": self.next_event_id,
+                    "time_ns": item["time_ns"],
+                    "seq": len(events),
+                    "irq_id": item["irq_id"],
+                    "action": item["action"],
+                }
+            )
+            self.next_event_id += 1
+        next_event_ns = (
+            self.pending_events[0]["time_ns"] if self.pending_events else None
+        )
+        return events, next_event_ns
 
     def dispatch(self, request):
         op = request.get("op")
@@ -90,6 +134,11 @@ class Adapter:
             self.windows = {}
             self.memory = {}
             self.pending = {}
+            self.next_event_id = 1
+            if self.epoch == 0:
+                self.pending_events = self.schedule_events(request.get("irqs", []))
+            else:
+                self.pending_events = []
             for window in request.get("windows", []):
                 window_id = window["id"]
                 self.windows[window_id] = {
@@ -106,11 +155,20 @@ class Adapter:
             }
         if not self.handshaken:
             return self.error("protocol_error", "adapter is not handshaken")
-        if op == "sync" or op == "quiesce":
+        if op == "sync":
+            events, next_event_ns = self.take_events(request.get("time_ns", 0))
+            response = {"status": "ok"}
+            if events:
+                response["events"] = events
+            if next_event_ns is not None:
+                response["next_event_ns"] = next_event_ns
+            return response
+        if op == "quiesce":
             return {"status": "ok"}
         if op == "reset":
             self.epoch = request.get("epoch", self.epoch)
             self.pending = {}
+            self.pending_events = []
             return {"status": "ok"}
         if op == "shutdown":
             return {"status": "ok"}
@@ -258,12 +316,19 @@ def serve(read, write, flush):
             or flags != 0
             or payload_len > MAX_FRAME_PAYLOAD
         ):
+            detail = "invalid frame header"
+            if payload_len > MAX_FRAME_PAYLOAD:
+                detail = "frame payload length exceeds limit"
+            write_frame(write, request_id, adapter.error("protocol_error", detail))
+            flush()
             return
         payload = read_exact(read, payload_len)
         if payload is None:
             return
         try:
-            request = json.loads(payload.decode())
+            request = json.loads(
+                payload.decode(), object_pairs_hook=reject_duplicate_keys
+            )
             if not isinstance(request, dict):
                 raise ValueError("request must be an object")
         except (ValueError, UnicodeDecodeError) as error:
