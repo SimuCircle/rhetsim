@@ -73,6 +73,11 @@ pub const PMPCFG3: u16 = 0x3A3;
 pub const PMPADDR0: u16 = 0x3B0;
 pub const MSECCFG: u16 = 0x747;
 pub const MSECCFGH: u16 = 0x757;
+/// Sstc machine environment configuration (`menvcfg.STCE` gates S-mode
+/// access to `STIMECMP`).
+pub const MENVCFG: u16 = 0x30A;
+pub const MENVCFGH: u16 = 0x31A;
+pub const MENVCFG_STCE: u64 = 1 << 63;
 
 // Counters (M-mode)
 pub const MCYCLE: u16 = 0xB00;
@@ -283,6 +288,8 @@ pub struct CsrFile {
     pub pmpaddr: [u64; 16],
     /// Smepmp machine security configuration (`MML`/`MMWP`/`RLB`).
     pub mseccfg: u64,
+    /// Sstc machine environment configuration; only `STCE` is implemented.
+    pub menvcfg: u64,
 }
 
 impl CsrFile {
@@ -334,6 +341,7 @@ impl CsrFile {
             pmpcfg: [0; 2],
             pmpaddr: [0; 16],
             mseccfg: 0,
+            menvcfg: 0,
         }
     }
 
@@ -412,15 +420,17 @@ impl CsrFile {
             a @ 0x3B0..=0x3BF => Some(self.pmpaddr[(a - PMPADDR0) as usize] & pmp::PMPADDR_MASK),
             MSECCFG => Some(self.mseccfg),
             MSECCFGH => Some(self.mseccfg >> 32),
+            MENVCFG => Some(self.menvcfg),
+            MENVCFGH => Some(self.menvcfg >> 32),
             SSTATUS => Some(self.mstatus_value() & SSTATUS_MASK),
-            SIE => Some(self.mie & SIE_MASK),
+            SIE => Some(self.mie & (self.mideleg & SIE_MASK)),
             STVEC => Some(self.stvec),
             SCOUNTEREN => Some(self.scounteren),
             SSCRATCH => Some(self.sscratch),
             SEPC => Some(self.epc_read(self.sepc)),
             SCAUSE => Some(self.scause),
             STVAL => Some(self.stval),
-            SIP => Some(self.mip & SIE_MASK),
+            SIP => Some(self.mip & (self.mideleg & SIE_MASK)),
             SATP => Some(self.satp),
             STIMECMP => Some(self.stimecmp),
             // Unsupported AIA CSRs must trap (illegal instruction) so
@@ -510,6 +520,9 @@ impl CsrFile {
                 pmp::write_mseccfg(&mut self.mseccfg, &self.pmpcfg, val);
             }
             MSECCFGH => {}
+            MENVCFG => self.menvcfg = val & MENVCFG_STCE,
+            // RV32-only high half; on RV64 menvcfg is a single 64-bit CSR.
+            MENVCFGH => {}
             PMPCFG1 | PMPCFG3 => {}
             // Sdtrig CSRs are read-only zero without the trigger module.
             TSELECT | TDATA1 | TDATA2 | TDATA3 | TINFO | TCONTROL => {}
@@ -529,14 +542,20 @@ impl CsrFile {
                     self.mstatus &= !MSTATUS_FS_MASK;
                 }
             }
-            SIE => self.mie = (self.mie & !SIE_MASK) | (val & SIE_MASK),
+            SIE => {
+                let mask = self.mideleg & SIE_MASK;
+                self.mie = (self.mie & !mask) | (val & mask);
+            }
             STVEC => self.stvec = val & !0x2,
             SCOUNTEREN => self.scounteren = val & 0x7,
             SSCRATCH => self.sscratch = val,
             SEPC => self.sepc = val & !1,
             SCAUSE => self.scause = val,
             STVAL => self.stval = val,
-            SIP => self.mip = (self.mip & !(MIP_SSIP | MIP_LCOFI)) | (val & (MIP_SSIP | MIP_LCOFI)),
+            SIP => {
+                let mask = self.mideleg & SIE_MASK & (MIP_SSIP | MIP_LCOFI);
+                self.mip = (self.mip & !mask) | (val & mask);
+            }
             SATP => {
                 let mode = (val >> 60) & 0xF;
                 if mode == 0 || mode == 8 {
@@ -656,6 +675,7 @@ impl CsrFile {
         self.pmpcfg = [0; 2];
         self.pmpaddr = [0; 16];
         self.mseccfg = 0;
+        self.menvcfg = 0;
     }
 
     /// Advance cycle/instruction/HPM counters by `steps` retired instructions.
@@ -771,7 +791,7 @@ impl CsrFile {
         let mode = self.mtvec & 0x3;
         let base = self.mtvec & !0x3;
         if mode == 1 && cause & MCAUSE_INTERRUPT != 0 {
-            base + (cause & !MCAUSE_INTERRUPT) * 4
+            base.wrapping_add((cause & !MCAUSE_INTERRUPT).wrapping_mul(4))
         } else {
             base
         }
@@ -788,7 +808,7 @@ impl CsrFile {
         let mode = self.stvec & 0x3;
         let base = self.stvec & !0x3;
         if mode == 1 && cause & MCAUSE_INTERRUPT != 0 {
-            base + (cause & !MCAUSE_INTERRUPT) * 4
+            base.wrapping_add((cause & !MCAUSE_INTERRUPT).wrapping_mul(4))
         } else {
             base
         }
@@ -830,7 +850,7 @@ impl CsrFile {
     }
 
     pub fn state_size() -> usize {
-        109 * 8
+        110 * 8
     }
 
     pub fn save(&self) -> Vec<u8> {
@@ -871,7 +891,7 @@ impl CsrFile {
         for value in &self.pmpaddr {
             buf.extend_from_slice(&value.to_le_bytes());
         }
-        for &v in &[self.misa, self.mcounteren, self.scounteren] {
+        for &v in &[self.misa, self.mcounteren, self.scounteren, self.menvcfg] {
             buf.extend_from_slice(&v.to_le_bytes());
         }
         buf
@@ -882,6 +902,12 @@ impl CsrFile {
         //   8 fields  (64 B)  — original M-mode-only format
         //   17 fields (136 B) — M+S CSRs, before Sstc
         //   19 fields (152 B) — adds stimecmp + sstc_active
+        //   20 fields (160 B) — adds fcsr
+        //   23 fields (184 B) — adds mcycle/minstret/mcountinhibit
+        //   87 fields (696 B) — adds mhpmevent/mhpmcounter
+        //   106 fields (848 B) — adds mseccfg/pmpcfg/pmpaddr
+        //   109 fields (872 B) — adds misa/mcounteren/scounteren
+        //   110 fields (880 B) — adds menvcfg
         if data.len() < 8 * 8 {
             return;
         }
@@ -890,6 +916,39 @@ impl CsrFile {
             buf.copy_from_slice(&data[off..off + 8]);
             u64::from_le_bytes(buf)
         };
+
+        // Clear fields absent from historical layouts so restoring an older
+        // snapshot cannot leak residual CSR/FP state from the live hart.
+        self.vstart = 0;
+        self.vl = 0;
+        self.vtype = 0;
+        self.vcsr = 0;
+        self.fcsr = 0;
+        self.medeleg = 0;
+        self.mideleg = 0;
+        self.stvec = 0;
+        self.sscratch = 0;
+        self.sepc = 0;
+        self.scause = 0;
+        self.stval = 0;
+        self.satp = 0;
+        self.stimecmp = u64::MAX;
+        self.sstc_active = false;
+        self.mcycle = 0;
+        self.minstret = 0;
+        self.mcountinhibit = 0;
+        self.mhpmevent = [0; 32];
+        self.mhpmcounter = [0; 32];
+        self.mseccfg = 0;
+        self.pmpcfg = [0; 2];
+        self.pmpaddr = [0; 16];
+        self.menvcfg = 0;
+        // Layouts before `misa` did not record a profile selection; reset to
+        // this CsrFile's supported-extension default.
+        self.misa = MISA_MXL_RV64 | self.misa_supported;
+        self.has_vector = self.misa_supported & (1 << 21) != 0;
+        self.mcounteren = 0;
+        self.scounteren = 0;
 
         self.mstatus = r(0);
         if self.mstatus & MSTATUS_MPP_MASK == (2 << 11) {
@@ -913,41 +972,26 @@ impl CsrFile {
             self.stval = r(112);
             self.satp = r(120);
             self.mhartid = r(128);
-        } else {
-            return;
         }
 
         if data.len() >= 19 * 8 {
             self.stimecmp = r(136);
             self.sstc_active = r(144) != 0;
-            self.fcsr = if data.len() >= 20 * 8 {
-                r(152) as u32
-            } else {
-                0
-            };
-        } else {
-            // Pre-Sstc 17-field snapshot: timer state was not recorded.
-            self.stimecmp = u64::MAX;
-            self.sstc_active = false;
-            self.fcsr = 0;
         }
-
-        if data.len() >= 87 * 8 {
+        if data.len() >= 20 * 8 {
+            self.fcsr = r(152) as u32;
+        }
+        if data.len() >= 23 * 8 {
             self.mcycle = r(160);
             self.minstret = r(168);
             self.mcountinhibit = r(176);
+        }
+        if data.len() >= 87 * 8 {
             for i in 0..32 {
                 self.mhpmevent[i] = r(184 + i * 8);
                 self.mhpmcounter[i] = r(440 + i * 8);
             }
-        } else {
-            self.mcycle = 0;
-            self.minstret = 0;
-            self.mcountinhibit = 0;
-            self.mhpmevent = [0; 32];
-            self.mhpmcounter = [0; 32];
         }
-
         if data.len() >= 106 * 8 {
             self.mseccfg = r(696);
             self.pmpcfg[0] = r(704);
@@ -955,17 +999,15 @@ impl CsrFile {
             for (i, addr) in self.pmpaddr.iter_mut().enumerate() {
                 *addr = r(720 + i * 8);
             }
-        } else {
-            self.mseccfg = 0;
-            self.pmpcfg = [0; 2];
-            self.pmpaddr = [0; 16];
         }
-
-        if data.len() >= Self::state_size() {
+        if data.len() >= 109 * 8 {
             self.misa = MISA_MXL_RV64 | (r(848) & self.misa_supported);
             self.has_vector = self.misa & (1 << 21) != 0;
             self.mcounteren = r(856) & 0x7;
             self.scounteren = r(864) & 0x7;
+        }
+        if data.len() >= 110 * 8 {
+            self.menvcfg = r(872) & MENVCFG_STCE;
         }
         if !self.has_vector {
             self.mstatus &= !MSTATUS_VS_MASK;

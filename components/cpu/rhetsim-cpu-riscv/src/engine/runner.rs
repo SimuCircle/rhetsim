@@ -459,7 +459,7 @@ impl RiscvCpu {
         const PRIV_OFFSET: usize = HEADER;
         const CSR_OFFSET: usize = PRIV_OFFSET + 1;
         /// Historical `CsrFile::save()` field counts.
-        const CSR_FIELDS: [usize; 8] = [8, 17, 19, 20, 23, 87, 106, 109];
+        const CSR_FIELDS: [usize; 9] = [8, 17, 19, 20, 23, 87, 106, 109, 110];
         const FREG_BYTES: usize = 32 * 8;
 
         if data.len() < HEADER {

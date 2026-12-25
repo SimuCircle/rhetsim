@@ -6,7 +6,7 @@ use crate::isa::profile::RiscvCpuType;
 use rhetsim_kit::error::{RhetError, RhetResult};
 
 /// Format version stored in `UnitSnapshot::version`.
-pub const RISCV_SNAPSHOT_VERSION: u32 = 2;
+pub const RISCV_SNAPSHOT_VERSION: u32 = 3;
 
 pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RV64SNP\0";
 

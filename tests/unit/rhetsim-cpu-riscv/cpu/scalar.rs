@@ -813,3 +813,58 @@ fn test_legacy_state_lengths_are_validated() {
     let error = cpu.load_state(&unsupported).expect_err("short CSR payload");
     assert!(matches!(error, RhetError::SnapshotError(_)), "{error}");
 }
+
+fn csr_instr(funct3: u32, rd: u32, rs1: u32, csr_addr: u16) -> u32 {
+    (u32::from(csr_addr) << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | 0x73
+}
+
+#[test]
+fn test_sstc_stimecmp_s_mode_access_requires_menvcfg_stce() {
+    let write_stimecmp = csr_instr(1, 0, 1, csr::STIMECMP);
+    let read_stimecmp = csr_instr(2, 2, 0, csr::STIMECMP);
+    let mut cpu = cpu_with(&[addi(1, 0, 100), write_stimecmp, read_stimecmp, 0x00000073]);
+    cpu.csr_mut().pmpaddr[0] = pmp::PMPADDR_MASK;
+    cpu.csr_mut().pmpcfg[0] = 0x1F;
+    cpu.csr_mut().mtvec = 0x8000_0100;
+    cpu.set_priv_mode(csr::PRV_S);
+
+    // STCE defaults to 0: S-mode write to STIMECMP traps as illegal.
+    cpu.exec(2).unwrap();
+    assert_eq!(cpu.csr().mcause, 2);
+    assert_eq!(cpu.csr().mtval, u64::from(write_stimecmp));
+    assert_eq!(cpu.csr().mepc, 0x8000_0004);
+    assert_eq!(cpu.csr().stimecmp, u64::MAX);
+    assert!(!cpu.csr().sstc_active);
+
+    // With STCE set, the access succeeds.
+    let mut cpu = cpu_with(&[addi(1, 0, 100), write_stimecmp, read_stimecmp, 0x00000073]);
+    cpu.csr_mut().pmpaddr[0] = pmp::PMPADDR_MASK;
+    cpu.csr_mut().pmpcfg[0] = 0x1F;
+    cpu.csr_mut().menvcfg = csr::MENVCFG_STCE;
+    cpu.set_priv_mode(csr::PRV_S);
+    cpu.exec(3).unwrap();
+    assert_eq!(cpu.csr().stimecmp, 100);
+    assert!(cpu.csr().sstc_active);
+    assert_eq!(cpu.reg(2), 100);
+
+    // M-mode access is unaffected by menvcfg.STCE.
+    let mut cpu = cpu_with(&[addi(1, 0, 200), write_stimecmp, read_stimecmp, 0x00000073]);
+    cpu.exec(3).unwrap();
+    assert_eq!(cpu.csr().stimecmp, 200);
+    assert!(cpu.csr().sstc_active);
+    assert_eq!(cpu.reg(2), 200);
+}
+
+#[test]
+fn test_menvcfg_csr_write_sets_stce() {
+    // x1 = 1 << 63, csrrw x0, menvcfg, x1; csrrs x2, menvcfg, x0
+    let set_stce = addi(1, 0, 1);
+    let csrrw = csr_instr(1, 0, 1, csr::MENVCFG);
+    let csrrs = csr_instr(2, 2, 0, csr::MENVCFG);
+    // Shift x1 left by 63 via slli with the immediate 63: use the helper.
+    let slli = (63u32 << 20) | (1 << 15) | (1 << 12) | (1 << 7) | 0x13;
+    let mut cpu = cpu_with(&[set_stce, slli, csrrw, csrrs, 0x00000073]);
+    cpu.exec(4).unwrap();
+    assert_eq!(cpu.csr().menvcfg, csr::MENVCFG_STCE);
+    assert_eq!(cpu.reg(2), csr::MENVCFG_STCE);
+}

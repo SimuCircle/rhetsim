@@ -99,11 +99,38 @@ fn test_sstatus_view() {
 #[test]
 fn test_sie_sip_view() {
     let mut csr = CsrFile::new(0);
-    csr.mie = MIP_MTIP | MIP_STIP;
-    assert_eq!(csr.read(SIE, 0).unwrap(), MIP_STIP);
+    csr.mideleg = MIP_STIP | MIP_SEIP;
+    csr.mie = MIP_MTIP | MIP_STIP | MIP_SEIP | MIP_SSIP;
+    assert_eq!(csr.read(SIE, 0).unwrap(), MIP_STIP | MIP_SEIP);
 
-    csr.mip = MIP_MSIP | MIP_SSIP;
-    assert_eq!(csr.read(SIP, 0).unwrap(), MIP_SSIP);
+    csr.mip = MIP_MSIP | MIP_SSIP | MIP_STIP | MIP_SEIP;
+    assert_eq!(csr.read(SIP, 0).unwrap(), MIP_STIP | MIP_SEIP);
+}
+
+#[test]
+fn sie_sip_writes_are_gated_by_mideleg() {
+    let mut csr = CsrFile::new(0);
+    csr.mideleg = MIP_SSIP | MIP_STIP;
+    csr.mie = MIP_MTIP | MIP_SEIP;
+    csr.write(SIE, MIP_SSIP | MIP_STIP | MIP_SEIP);
+    // Only delegated bits are writable through SIE; non-delegated mie bits
+    // keep their previous value.
+    assert_eq!(csr.mie, MIP_MTIP | MIP_SSIP | MIP_STIP | MIP_SEIP);
+    csr.write(SIE, 0);
+    assert_eq!(csr.mie, MIP_MTIP | MIP_SEIP);
+
+    // SIP.SSIP is writable only when SSIP is delegated.
+    let mut csr = CsrFile::new(0);
+    csr.write(SIP, MIP_SSIP);
+    assert_eq!(csr.mip & MIP_SSIP, 0);
+    csr.mideleg = MIP_STIP;
+    csr.write(SIP, MIP_SSIP);
+    assert_eq!(csr.mip & MIP_SSIP, 0);
+    csr.mideleg = MIP_SSIP;
+    csr.write(SIP, MIP_SSIP);
+    assert_eq!(csr.mip & MIP_SSIP, MIP_SSIP);
+    csr.write(SIP, 0);
+    assert_eq!(csr.mip & MIP_SSIP, 0);
 }
 
 #[test]
@@ -474,7 +501,7 @@ fn snapshot_preserves_misa_and_counter_enables() {
     csr.write(SCOUNTEREN, 0x3);
     let data = csr.save();
     assert_eq!(data.len(), CsrFile::state_size());
-    assert_eq!(CsrFile::state_size(), 109 * 8);
+    assert_eq!(CsrFile::state_size(), 110 * 8);
 
     let mut restored = CsrFile::new_with_type(0, RiscvCpuType::Virt);
     restored.load(&data);
@@ -490,4 +517,120 @@ fn snapshot_preserves_misa_and_counter_enables() {
     assert_eq!(legacy.read(MISA, 0).unwrap(), initial);
     assert_eq!(legacy.mcounteren, 0);
     assert_eq!(legacy.scounteren, 0);
+}
+
+#[test]
+fn vectored_trap_target_wraps_without_overflow() {
+    let mut csr = CsrFile::new(0);
+    csr.mstatus = MSTATUS_MIE;
+    csr.mtvec = !0x3u64 | 1;
+    let target = csr.trap_enter_m(0, MCAUSE_INTERRUPT | 7, 0, PRV_M);
+    assert_eq!(target, (!0x3u64).wrapping_add(7 * 4));
+
+    csr.stvec = (!0x3u64) | 1;
+    let target = csr.trap_enter_s(0, MCAUSE_INTERRUPT | 5, 0, PRV_S);
+    assert_eq!(target, (!0x3u64).wrapping_add(5 * 4));
+}
+
+#[test]
+fn menvcfg_only_exposes_stce_and_survives_snapshot() {
+    let mut csr = CsrFile::new(0);
+    assert_eq!(csr.read(MENVCFG, 0), Some(0));
+    csr.write(MENVCFG, u64::MAX);
+    assert_eq!(csr.read(MENVCFG, 0), Some(MENVCFG_STCE));
+    assert_eq!(csr.read(MENVCFGH, 0), Some(0x8000_0000));
+    csr.write(MENVCFGH, 0);
+    assert_eq!(csr.read(MENVCFG, 0), Some(MENVCFG_STCE));
+
+    let data = csr.save();
+    let mut restored = CsrFile::new(0);
+    restored.load(&data);
+    assert_eq!(restored.menvcfg, MENVCFG_STCE);
+
+    // 109-field snapshots predate menvcfg and must clear residual state.
+    let mut legacy = CsrFile::new(0);
+    legacy.menvcfg = MENVCFG_STCE;
+    legacy.load(&data[..109 * 8]);
+    assert_eq!(legacy.menvcfg, 0);
+}
+
+#[test]
+fn legacy_23_field_snapshot_reads_counters_without_mhp() {
+    let mut csr = CsrFile::new(0);
+    csr.mcycle = 0x11;
+    csr.minstret = 0x22;
+    csr.mcountinhibit = 0x5;
+    csr.mhpmevent[3] = 0x33;
+    csr.mhpmcounter[3] = 0x44;
+
+    let data = csr.save();
+    let mut restored = CsrFile::new(0);
+    restored.mhpmevent = [0xAA; 32];
+    restored.mhpmcounter = [0xBB; 32];
+    restored.load(&data[..23 * 8]);
+    assert_eq!(restored.mcycle, 0x11);
+    assert_eq!(restored.minstret, 0x22);
+    assert_eq!(restored.mcountinhibit, 0x5);
+    assert_eq!(restored.mhpmevent, [0; 32]);
+    assert_eq!(restored.mhpmcounter, [0; 32]);
+}
+
+#[test]
+fn legacy_8_field_snapshot_clears_residual_csr_and_fp_state() {
+    let mut source = CsrFile::new(0);
+    source.mstatus = MSTATUS_MIE;
+    source.mtvec = 0x1000;
+    source.mepc = 0x2000;
+    let data = source.save();
+
+    let mut restored = CsrFile::new_with_type(7, RiscvCpuType::Virt);
+    restored.medeleg = 0xFFFF;
+    restored.mideleg = 0x222;
+    restored.stvec = 0x3000;
+    restored.satp = 0x8000_0000_0000_1000;
+    restored.stimecmp = 0x40;
+    restored.sstc_active = true;
+    restored.fcsr = 0x1F;
+    restored.mcycle = 0x55;
+    restored.mhpmevent[3] = 0x66;
+    restored.pmpcfg[0] = 0x1F;
+    restored.pmpaddr[0] = 0x1234;
+    restored.mseccfg = 1;
+    restored.menvcfg = MENVCFG_STCE;
+    restored.mcounteren = 0x7;
+    restored.scounteren = 0x7;
+    restored.vstart = 5;
+    restored.vl = 6;
+    restored.vtype = 7;
+    restored.vcsr = 8;
+    let initial_misa = restored.read(MISA, 0).unwrap();
+
+    restored.load(&data[..8 * 8]);
+    assert_eq!(restored.mstatus, MSTATUS_MIE);
+    assert_eq!(restored.mtvec, 0x1000);
+    assert_eq!(restored.mepc, 0x2000);
+    assert_eq!(restored.mhartid, 7);
+    assert_eq!(restored.read(MISA, 0), Some(initial_misa));
+    assert_eq!(restored.medeleg, 0);
+    assert_eq!(restored.mideleg, 0);
+    assert_eq!(restored.stvec, 0);
+    assert_eq!(restored.satp, 0);
+    assert_eq!(restored.stimecmp, u64::MAX);
+    assert!(!restored.sstc_active);
+    assert_eq!(restored.fcsr, 0);
+    assert_eq!(restored.mcycle, 0);
+    assert_eq!(restored.minstret, 0);
+    assert_eq!(restored.mcountinhibit, 0);
+    assert_eq!(restored.mhpmevent, [0; 32]);
+    assert_eq!(restored.mhpmcounter, [0; 32]);
+    assert_eq!(restored.pmpcfg, [0; 2]);
+    assert_eq!(restored.pmpaddr, [0; 16]);
+    assert_eq!(restored.mseccfg, 0);
+    assert_eq!(restored.menvcfg, 0);
+    assert_eq!(restored.mcounteren, 0);
+    assert_eq!(restored.scounteren, 0);
+    assert_eq!(
+        (restored.vstart, restored.vl, restored.vtype, restored.vcsr),
+        (0, 0, 0, 0)
+    );
 }

@@ -398,6 +398,15 @@ impl ArchState {
                     let _ = self.illegal_insn();
                     return;
                 }
+                // Sstc: S-mode STIMECMP access is illegal unless
+                // menvcfg.STCE is set; M-mode access is always allowed.
+                if csr == csr::STIMECMP
+                    && self.priv_mode == csr::PRV_S
+                    && self.csr.menvcfg & csr::MENVCFG_STCE == 0
+                {
+                    let _ = self.illegal_insn();
+                    return;
+                }
                 let writes = match funct3 {
                     1 | 5 => true,
                     2 | 3 | 6 | 7 => rs1 != 0,
