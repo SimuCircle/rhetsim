@@ -427,4 +427,100 @@ pub(super) fn check_boundaries(
         }
         check_boundary_blocks(manifest, boundary, plans, catalog, report);
     }
+    check_external_cross_window_aliases(manifest, plans, report);
+}
+
+fn check_external_cross_window_aliases(
+    manifest: &ExpandedManifest,
+    plans: &[DomainPlan<'_>],
+    report: &mut ValidationReport,
+) {
+    struct WindowRange<'a> {
+        boundary: &'a str,
+        window: usize,
+        domain: &'a str,
+        bus: &'a str,
+        start: u64,
+        end: u64,
+    }
+
+    let mut side_a_windows = Vec::new();
+    let mut side_b_targets = Vec::new();
+    for boundary in &manifest.boundaries {
+        if boundary.kind != BoundaryKind::ExternalDomain {
+            continue;
+        }
+        let Some(external) = &boundary.external else {
+            continue;
+        };
+        let Some(side_a) = boundary.sides.first() else {
+            continue;
+        };
+        let Some(plan) = plans.iter().find(|plan| plan.domain.id == side_a.domain) else {
+            continue;
+        };
+        let mem_buses: Vec<&str> = plan
+            .domain
+            .buses
+            .iter()
+            .filter_map(|bus| match bus {
+                BusDesc::Mem { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let bus = match side_a.bus.as_deref() {
+            Some(id) if mem_buses.contains(&id) => id,
+            None if mem_buses.len() == 1 => mem_buses[0],
+            _ => continue,
+        };
+        for (index, window) in external.windows.iter().enumerate() {
+            let (start, end) = match window.side {
+                BoundarySideId::A => (window.base, window.base.checked_add(window.size)),
+                BoundarySideId::B => (
+                    window.target_base,
+                    window.target_base.checked_add(window.size),
+                ),
+            };
+            let Some(end) = end else {
+                continue;
+            };
+            let range = WindowRange {
+                boundary: boundary.id.as_str(),
+                window: index,
+                domain: plan.path.as_str(),
+                bus,
+                start,
+                end,
+            };
+            match window.side {
+                BoundarySideId::A => side_a_windows.push(range),
+                BoundarySideId::B => side_b_targets.push(range),
+            }
+        }
+    }
+    for target in &side_b_targets {
+        for window in &side_a_windows {
+            if target.boundary == window.boundary
+                || target.domain != window.domain
+                || target.bus != window.bus
+            {
+                continue;
+            }
+            if target.start < window.end && window.start < target.end {
+                report.errors.push(format!(
+                    "boundary '{}' side-b window {} target [0x{:x}..0x{:x}) overlaps boundary '{}' side-a window {} [0x{:x}..0x{:x}) in domain '{}' bus '{}' (cross-boundary alias)",
+                    target.boundary,
+                    target.window,
+                    target.start,
+                    target.end,
+                    window.boundary,
+                    window.window,
+                    window.start,
+                    window.end,
+                    target.domain,
+                    target.bus
+                ));
+            }
+        }
+    }
 }

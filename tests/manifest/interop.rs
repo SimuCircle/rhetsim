@@ -941,3 +941,91 @@ kind = "level"
         .iter()
         .any(|unit| unit["id"] == "boundary:ext0"));
 }
+
+#[test]
+fn rejects_cross_boundary_external_window_aliases() {
+    let cross_alias = r#"schema_version = 2
+name = "cross-alias"
+[[domains]]
+id = "root"
+[[domains.buses]]
+kind = "mem"
+id = "root-sys"
+initiators = []
+targets = []
+[[domains]]
+id = "peer-a"
+parent = "root"
+execution = "passive"
+[[domains]]
+id = "peer-b"
+parent = "root"
+execution = "passive"
+[[boundaries]]
+id = "ext-a"
+kind = "external_domain"
+owner = "platform"
+[[boundaries.sides]]
+domain = "root"
+window_base = 0
+window_size = 0
+[[boundaries.sides]]
+domain = "peer-a"
+window_base = 0
+window_size = 0
+[boundaries.external]
+adapter = "test_double"
+[[boundaries.external.windows]]
+side = "a"
+base = 0x40000000
+size = 0x1000
+target_base = 0
+[[boundaries.external.windows]]
+side = "b"
+base = 0x3000
+size = 0x1000
+target_base = 0x60000000
+[[boundaries]]
+id = "ext-b"
+kind = "external_domain"
+owner = "platform"
+[[boundaries.sides]]
+domain = "root"
+window_base = 0
+window_size = 0
+[[boundaries.sides]]
+domain = "peer-b"
+window_base = 0
+window_size = 0
+[boundaries.external]
+adapter = "test_double"
+[[boundaries.external.windows]]
+side = "a"
+base = 0x50000000
+size = 0x1000
+target_base = 0
+[[boundaries.external.windows]]
+side = "b"
+base = 0x5000
+size = 0x1000
+target_base = 0x40000000
+"#;
+    let errors = validation_errors(cross_alias);
+    assert!(
+        errors.iter().any(|e| e.contains("cross-boundary alias")),
+        "{errors:?}"
+    );
+
+    let expanded = parse_expanded(cross_alias);
+    let realizer =
+        rhetsim_realizer::Realizer::with_catalog(Arc::new(rhetsim_kit::ComponentCatalog::new()))
+            .with_clock(rhetsim_kit::Clock::manual());
+    let error = match realizer.realize_expanded(&expanded, Path::new(".")) {
+        Ok(_) => panic!("realizer must reject cross-boundary alias"),
+        Err(error) => error,
+    };
+    assert!(
+        error.to_string().contains("cross-boundary alias"),
+        "{error}"
+    );
+}

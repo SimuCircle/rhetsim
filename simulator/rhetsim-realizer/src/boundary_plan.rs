@@ -260,6 +260,7 @@ impl BoundarySet {
             domains: irq_domains,
         });
         set.pending_irq_routes = pending_irq_routes;
+        validate_external_cross_window_aliases(&expanded.boundaries, plans)?;
         for desc in &expanded.boundaries {
             let [side_desc_a, side_desc_b] = desc.sides.as_slice() else {
                 return Err(RhetError::InvalidConfig(format!(
@@ -955,6 +956,70 @@ fn resolve_side_without_bus(
         irq: side.irq,
         irq_sink: side.irq_sink.as_deref().map(|sink| plan.path.qualify(sink)),
     })
+}
+
+fn validate_external_cross_window_aliases(
+    boundaries: &[BoundaryDesc],
+    plans: &[DomainPlan<'_>],
+) -> RhetResult<()> {
+    let mut side_a_windows: Vec<(&str, usize, String, String, u64, u64)> = Vec::new();
+    let mut side_b_targets: Vec<(&str, usize, String, String, u64, u64)> = Vec::new();
+    for boundary in boundaries {
+        if boundary.kind != BoundaryKind::ExternalDomain {
+            continue;
+        }
+        let Some(external) = &boundary.external else {
+            continue;
+        };
+        let [side_a_desc, _] = boundary.sides.as_slice() else {
+            continue;
+        };
+        let Some(side_a_plan) = plan_for(plans, &side_a_desc.domain) else {
+            continue;
+        };
+        let bus = resolve_mem_bus(boundary, side_a_desc, &BoundarySideId::A, side_a_plan)?;
+        let domain = side_a_plan.path.as_str().to_string();
+        for (index, window) in external.windows.iter().enumerate() {
+            let (start, end) = match window.side {
+                BoundarySideId::A => (window.base, window.base.checked_add(window.size)),
+                BoundarySideId::B => (
+                    window.target_base,
+                    window.target_base.checked_add(window.size),
+                ),
+            };
+            let Some(end) = end else {
+                continue;
+            };
+            let entry = (
+                boundary.id.as_str(),
+                index,
+                domain.clone(),
+                bus.clone(),
+                start,
+                end,
+            );
+            match window.side {
+                BoundarySideId::A => side_a_windows.push(entry),
+                BoundarySideId::B => side_b_targets.push(entry),
+            }
+        }
+    }
+    for target in &side_b_targets {
+        for window in &side_a_windows {
+            if target.0 == window.0 || target.2 != window.2 || target.3 != window.3 {
+                continue;
+            }
+            if target.4 < window.5 && window.4 < target.5 {
+                return Err(RhetError::InvalidConfig(format!(
+                    "boundary '{}' side-b window {} target [0x{:x}..0x{:x}) overlaps boundary '{}' side-a window {} [0x{:x}..0x{:x}) in domain '{}' bus '{}' (cross-boundary alias)",
+                    target.0, target.1, target.4, target.5,
+                    window.0, window.1, window.4, window.5,
+                    target.2, target.3
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn resolve_mem_bus(

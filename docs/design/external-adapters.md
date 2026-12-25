@@ -269,7 +269,11 @@ Adapter kind 只作为选择/诊断元数据；**所有真实适配器 MUST 使�
   - side B 域 MUST 为 Passive；side A 域 MUST 为非 Passive（提供时钟）；
   - 非 `test_double` 适配器要求 non-empty `windows` 或 `irqs`（否则边界无
     数据面，validation error）；
-  - 所有窗口的暴露侧与对端目标按 §2 方向解释，不得出现 self-overlap。
+  - 所有窗口的暴露侧与对端目标按 §2 方向解释，不得出现 self-overlap；
+  - 跨 external boundary：任何 boundary 的 side-b target 区间不得与同一
+    side-A 域/总线上另一 external boundary 的 side-a window 区间重叠
+    （cross-boundary alias；validator 与 realize 双层 fail-closed 拒绝，防止
+    external→external 窗口互访造成 ABBA 死锁）。
 
 ### 7.2 访问、原子与错误
 
