@@ -7,6 +7,8 @@ rust-version = "1.88"
 [dependencies]
 rhetsim-core = { workspace = true, features = ["serde"] }
 rhetsim-kit = { workspace = true }
+rhetsim-pci = { workspace = true }
+rhetsim-virtio-api = { workspace = true }
 serde        = { workspace = true }
 serde_json   = { workspace = true }
 thiserror    = { workspace = true }

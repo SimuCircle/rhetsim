@@ -23,10 +23,10 @@ use std::sync::{Arc, Mutex};
 
 pub(super) type HotplugParts = (Option<HotplugController>, Option<Arc<Mutex<PciHost>>>);
 
-const SLOT_PCI_ECAM_BASE: u64 = 0x3000_0000;
-const SLOT_PCI_ECAM_SIZE: u64 = 0x0100_0000;
-const SLOT_PCI_MMIO_BASE: u64 = 0x4000_0000;
-const SLOT_PCI_MMIO_SIZE: u64 = 0x4000_0000;
+const SLOT_PCI_ECAM_BASE: u64 = rhetsim_pci::DEFAULT_ECAM_BASE;
+const SLOT_PCI_ECAM_SIZE: u64 = rhetsim_pci::DEFAULT_ECAM_SIZE;
+const SLOT_PCI_MMIO_BASE: u64 = rhetsim_pci::DEFAULT_MMIO_BASE;
+const SLOT_PCI_MMIO_SIZE: u64 = rhetsim_pci::DEFAULT_MMIO_SIZE;
 
 fn slot_domain_path(platform: &Platform, name: &str) -> Option<String> {
     platform

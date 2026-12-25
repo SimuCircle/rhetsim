@@ -1,7 +1,7 @@
 //! Declarative quick-mode role identifiers and device templates.
 
 use rhetsim_core::error::{RhetError, RhetResult};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -41,12 +41,61 @@ pub struct QuickDeviceTemplate {
     pub config: BTreeMap<String, String>,
 }
 
+/// Declarative boot-payload signature used by quick-mode classification.
+#[derive(Debug, Deserialize)]
+pub struct QuickBootPayload {
+    pub flag_offset: usize,
+    pub flag: u16,
+    pub magic_offset: usize,
+    pub magic: u32,
+}
+
+impl QuickBootPayload {
+    /// Whether `data` carries this little-endian boot-payload signature.
+    pub fn matches(&self, data: &[u8]) -> bool {
+        let flag_end = self.flag_offset + 2;
+        let magic_end = self.magic_offset + 4;
+        if data.len() < flag_end || data.len() < magic_end {
+            return false;
+        }
+        let flag = u16::from_le_bytes([data[self.flag_offset], data[self.flag_offset + 1]]);
+        let magic = u32::from_le_bytes([
+            data[self.magic_offset],
+            data[self.magic_offset + 1],
+            data[self.magic_offset + 2],
+            data[self.magic_offset + 3],
+        ]);
+        flag == self.flag && magic == self.magic
+    }
+}
+
+/// One canonical CPU profile and its accepted selector aliases.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct QuickCpuProfile {
+    pub name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+}
+
+/// Default RISC-V quick-mode boot arguments.
+#[derive(Debug, Default, Deserialize)]
+pub struct QuickRiscvBoot {
+    #[serde(default)]
+    pub append: String,
+}
+
 /// Declarative quick-mode data table.
 #[derive(Debug, Deserialize)]
 pub struct QuickPresets {
     pub roles: QuickRoleKinds,
     pub flat_boot: QuickFlatBoot,
     pub x86_device: Vec<QuickDeviceTemplate>,
+    #[serde(default)]
+    pub boot_payload: Option<QuickBootPayload>,
+    #[serde(default)]
+    pub cpu_profiles: Vec<QuickCpuProfile>,
+    #[serde(default)]
+    pub riscv_boot: QuickRiscvBoot,
 }
 
 impl QuickPresets {
@@ -63,6 +112,29 @@ impl QuickPresets {
         self.device(key).ok_or_else(|| {
             RhetError::InvalidConfig(format!("missing quick device template '{key}'"))
         })
+    }
+
+    /// Normalize a requested RISC-V CPU profile alias from declarative data.
+    pub fn normalize_cpu_profile(&self, requested: &str) -> Result<String, String> {
+        for profile in &self.cpu_profiles {
+            if profile.name == requested || profile.aliases.iter().any(|alias| alias == requested) {
+                return Ok(profile.name.clone());
+            }
+        }
+        let known = self
+            .cpu_profiles
+            .iter()
+            .map(|profile| profile.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(format!(
+            "unknown CPU profile '{requested}': unknown RISC-V CPU type '{requested}' (known: {known})"
+        ))
+    }
+
+    /// Default RISC-V quick-mode kernel command line.
+    pub fn riscv_default_append(&self) -> &str {
+        &self.riscv_boot.append
     }
 }
 

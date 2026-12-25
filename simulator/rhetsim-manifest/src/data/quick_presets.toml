@@ -60,3 +60,28 @@ id = "dpu"
 kind = "rhetsim-dpu-sapphire"
 pci = false
 iommu = false
+
+[boot_payload]
+flag_offset = 510
+flag = 0xaa55
+magic_offset = 514
+magic = 0x53726448
+
+[riscv_boot]
+append = "earlycon=sbi console=ttyS0 printk.time=1"
+
+[[cpu_profiles]]
+name = "virt"
+aliases = ["rv64imac", "imac", "rv64-advanced", "advanced", "rhetsim-advanced", "rhetsim-rv64imac", "rhetsim-rv64-advanced"]
+
+[[cpu_profiles]]
+name = "u74"
+aliases = ["sifive-u74"]
+
+[[cpu_profiles]]
+name = "c908"
+aliases = ["thead-c908", "thead-c908-full", "c908-full", "k230"]
+
+[[cpu_profiles]]
+name = "c908v"
+aliases = ["c908-v", "thead-c908-v", "thead-c908v"]

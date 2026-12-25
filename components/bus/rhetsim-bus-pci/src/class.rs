@@ -12,14 +12,7 @@ use std::sync::{Arc, Mutex};
 
 /// Canonical manifest kind of the PCI host bridge.
 pub const KIND: &str = "rhetsim-bus-pci";
-/// QEMU virt/riscv PCI ECAM default base.
-pub const DEFAULT_ECAM_BASE: u64 = 0x3000_0000;
-/// Default ECAM window size (256 buses).
-pub const DEFAULT_ECAM_SIZE: u64 = 0x0100_0000;
-/// Default PCI MMIO window base.
-pub const DEFAULT_MMIO_BASE: u64 = 0x4000_0000;
-/// Default PCI MMIO window size.
-pub const DEFAULT_MMIO_SIZE: u64 = 0x4000_0000;
+pub use rhetsim_pci::{DEFAULT_ECAM_BASE, DEFAULT_ECAM_SIZE, DEFAULT_MMIO_BASE, DEFAULT_MMIO_SIZE};
 
 /// Typed manifest configuration for the PCI host bridge.
 #[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]

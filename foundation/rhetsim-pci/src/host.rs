@@ -13,6 +13,14 @@ use super::PciFunction;
 
 /// Base address of the PCIe ECAM region (bus 0 configuration space).
 pub const ECAM_BASE: u64 = 0xE000_0000;
+/// Default manifest PCIe ECAM window base (QEMU virt/riscv layout).
+pub const DEFAULT_ECAM_BASE: u64 = 0x3000_0000;
+/// Default manifest PCIe ECAM window size (256 buses).
+pub const DEFAULT_ECAM_SIZE: u64 = 0x0100_0000;
+/// Default manifest PCIe MMIO window base.
+pub const DEFAULT_MMIO_BASE: u64 = 0x4000_0000;
+/// Default manifest PCIe MMIO window size.
+pub const DEFAULT_MMIO_SIZE: u64 = 0x4000_0000;
 /// Number of 1 MiB ECAM bus windows implemented.
 pub const ECAM_BUSES: u64 = 16;
 /// Size of the ECAM region in bytes.

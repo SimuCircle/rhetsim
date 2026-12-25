@@ -1010,6 +1010,8 @@ dependencies = [
  "rhetsim-mem-sram",
  "rhetsim-misc-composite-npu",
  "rhetsim-npu-selfdef",
+ "rhetsim-pci",
+ "rhetsim-virtio-api",
  "serde",
  "serde_json",
  "thiserror",

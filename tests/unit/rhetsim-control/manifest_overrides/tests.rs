@@ -200,3 +200,30 @@ fn boot_override_digest_and_expanded_digest_track_overrides() {
     assert_ne!(base_digest, append_manifest_digest);
     assert_ne!(memory_manifest_digest, append_manifest_digest);
 }
+
+#[test]
+fn boot_overrides_require_an_irq_provider() {
+    let catalog = catalog();
+    for overrides in [
+        BootOverrides {
+            virtio_blk: vec!["disk.img".to_string()],
+            ..BootOverrides::default()
+        },
+        BootOverrides {
+            virtio_net: true,
+            ..BootOverrides::default()
+        },
+        BootOverrides {
+            pci_virtio_net: true,
+            ..BootOverrides::default()
+        },
+    ] {
+        let mut expanded = expanded_manifest(false);
+        expanded.domains[0]
+            .units
+            .retain(|unit| unit.kind != "rhetsim-intc-plic");
+        let error = apply_boot_overrides(&mut expanded, &overrides, &catalog)
+            .expect_err("missing IRQ provider must fail closed");
+        assert!(error.contains("IRQ provider"), "{error}");
+    }
+}

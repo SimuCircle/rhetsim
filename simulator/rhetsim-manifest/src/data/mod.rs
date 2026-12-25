@@ -5,3 +5,4 @@ pub mod manifest;
 pub mod profile;
 pub mod quick_presets;
 pub mod view;
+pub mod x86_quick;

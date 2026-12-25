@@ -160,11 +160,8 @@ pub fn expanded_manifest_digest(expanded: &rhetsim_manifest::ExpandedManifest) -
 
 const VIRTIO_MMIO_FIRST_BASE: u64 = 0x1000_1000;
 const VIRTIO_MMIO_FIRST_IRQ: u32 = 1;
-const PCI_ECAM_BASE: u64 = 0x3000_0000;
-const PCI_MMIO_BASE: u64 = 0x4000_0000;
-const PCI_MMIO_SIZE: u64 = 0x4000_0000;
-const PCI_INTX_IRQ_BASE: u32 = 32;
-const PCI_INTX_LINES_PER_PORT: u32 = 4;
+const PCI_INTX_IRQ_BASE: u32 = rhetsim_pci::ROOT_PORT_DEFAULT_INTX_IRQ_BASE;
+const PCI_INTX_LINES_PER_PORT: u32 = rhetsim_pci::ROOT_PORT_INTX_LINES;
 
 /// Return the first virtio-mmio slot at or after `preferred` that does not
 /// overlap any existing memory target in `root`.
@@ -266,16 +263,19 @@ pub fn apply_boot_overrides(
     }
 
     // Helper closures over the root manifest.
-    let find_plic = |root: &rhetsim_manifest::DomainDesc| -> Option<String> {
-        root.units
-            .iter()
-            .find(|unit| {
-                class_has_role(Some(catalog), &unit.kind, ComponentRole::IrqProvider)
-                    && !class_has_role(Some(catalog), &unit.kind, ComponentRole::TimerSource)
-            })
-            .map(|unit| unit.id.clone())
+    let irq_provider = root
+        .units
+        .iter()
+        .find(|unit| {
+            class_has_role(Some(catalog), &unit.kind, ComponentRole::IrqProvider)
+                && !class_has_role(Some(catalog), &unit.kind, ComponentRole::TimerSource)
+        })
+        .map(|unit| unit.id.clone());
+    let require_irq_provider = || {
+        irq_provider.clone().ok_or_else(|| {
+            "boot override requires an IRQ provider (no IrqProvider unit is declared)".to_string()
+        })
     };
-    let plic_id = find_plic(root);
 
     fn ensure_irq_bus(root: &mut rhetsim_manifest::DomainDesc) -> &mut Vec<IrqConnectionDesc> {
         if !root
@@ -284,7 +284,7 @@ pub fn apply_boot_overrides(
             .any(|bus| matches!(bus, BusDesc::Irq { .. }))
         {
             root.buses.push(BusDesc::Irq {
-                id: "plic-irq".to_string(),
+                id: "irq".to_string(),
                 connections: Vec::new(),
             });
         }
@@ -371,19 +371,19 @@ pub fn apply_boot_overrides(
                 .any(|connection| connection.from == unit.id),
             _ => false,
         });
-        if !has_irq && plic_id.is_some() {
+        if !has_irq && irq_provider.is_some() {
             legacy_blk_irqs.push((unit.id.clone(), irq));
         }
     }
     for (id, base, size) in legacy_blk_targets {
         add_target(root, &id, base, size);
     }
-    if let Some(plic) = plic_id.clone() {
+    if let Some(provider) = irq_provider.clone() {
         let connections = ensure_irq_bus(root);
         for (id, irq) in legacy_blk_irqs {
             connections.push(IrqConnectionDesc {
                 from: id,
-                to: plic.clone(),
+                to: provider.clone(),
                 port: Some("irq".to_string()),
                 irq: Some(irq),
             });
@@ -421,40 +421,39 @@ pub fn apply_boot_overrides(
                 base = base.max(b);
             }
         }
-        if let Some(plic) = plic_id.clone() {
-            let connections = ensure_irq_bus(root);
-            for connection in connections.iter() {
-                if let Some(line) = connection.irq {
-                    irq = irq.max(line + 1);
-                }
+        let plic = require_irq_provider()?;
+        let connections = ensure_irq_bus(root);
+        for connection in connections.iter() {
+            if let Some(line) = connection.irq {
+                irq = irq.max(line + 1);
             }
-            for (index, disk) in cli_disks.iter().enumerate() {
-                let id = format!("virtio-blk{index}");
-                let slot = free_virtio_mmio_base(root, base);
-                root.units.push(rhetsim_manifest::ExpandedUnit {
-                    id: id.clone(),
-                    kind: block_mmio_kind.clone(),
-                    backend: Default::default(),
-                    timing: Default::default(),
-                    fidelity: None,
-                    config: serde_json::json!({
-                        "backend": "file",
-                        "path": disk,
-                    }),
-                    execution: None,
-                    depends_on: Vec::new(),
-                });
-                add_target(root, &id, slot, VIRTIO_MMIO_SIZE);
-                base = slot + VIRTIO_MMIO_SIZE;
-                ensure_irq_bus(root).push(IrqConnectionDesc {
-                    from: id,
-                    to: plic.clone(),
-                    port: Some("irq".to_string()),
-                    irq: Some(irq + index as u32),
-                });
-            }
-            let _ = base;
         }
+        for (index, disk) in cli_disks.iter().enumerate() {
+            let id = format!("virtio-blk{index}");
+            let slot = free_virtio_mmio_base(root, base);
+            root.units.push(rhetsim_manifest::ExpandedUnit {
+                id: id.clone(),
+                kind: block_mmio_kind.clone(),
+                backend: Default::default(),
+                timing: Default::default(),
+                fidelity: None,
+                config: serde_json::json!({
+                    "backend": "file",
+                    "path": disk,
+                }),
+                execution: None,
+                depends_on: Vec::new(),
+            });
+            add_target(root, &id, slot, VIRTIO_MMIO_SIZE);
+            base = slot + VIRTIO_MMIO_SIZE;
+            ensure_irq_bus(root).push(IrqConnectionDesc {
+                from: id,
+                to: plic.clone(),
+                port: Some("irq".to_string()),
+                irq: Some(irq + index as u32),
+            });
+        }
+        let _ = base;
     }
 
     // --virtio-net: materialize a virtio-mmio NIC unit when requested.
@@ -503,27 +502,26 @@ pub fn apply_boot_overrides(
                     }
                 }
             }
-            if let Some(plic) = plic_id.clone() {
-                let id = "virtio-net0".to_string();
-                let slot = free_virtio_mmio_base(root, base);
-                root.units.push(rhetsim_manifest::ExpandedUnit {
-                    id: id.clone(),
-                    kind: net_mmio_kind.clone(),
-                    backend: Default::default(),
-                    timing: Default::default(),
-                    fidelity: None,
-                    config: serde_json::json!({ "backend": spec }),
-                    execution: None,
-                    depends_on: Vec::new(),
-                });
-                add_target(root, &id, slot, VIRTIO_MMIO_SIZE);
-                ensure_irq_bus(root).push(IrqConnectionDesc {
-                    from: id,
-                    to: plic,
-                    port: Some("irq".to_string()),
-                    irq: Some(irq),
-                });
-            }
+            let plic = require_irq_provider()?;
+            let id = "virtio-net0".to_string();
+            let slot = free_virtio_mmio_base(root, base);
+            root.units.push(rhetsim_manifest::ExpandedUnit {
+                id: id.clone(),
+                kind: net_mmio_kind.clone(),
+                backend: Default::default(),
+                timing: Default::default(),
+                fidelity: None,
+                config: serde_json::json!({ "backend": spec }),
+                execution: None,
+                depends_on: Vec::new(),
+            });
+            add_target(root, &id, slot, VIRTIO_MMIO_SIZE);
+            ensure_irq_bus(root).push(IrqConnectionDesc {
+                from: id,
+                to: plic,
+                port: Some("irq".to_string()),
+                irq: Some(irq),
+            });
         }
     } else if net_backend.is_some() {
         return Err("--net-backend requires --virtio-net".to_string());
@@ -569,18 +567,20 @@ pub fn apply_boot_overrides(
                     execution: None,
                     depends_on: Vec::new(),
                 });
-                // One host target covers ECAM + MMIO windows (defaults:
-                // 0x3000_0000..0x8000_0000).
+                // One host target covers ECAM + MMIO windows using the
+                // foundation PCI default window layout.
                 add_target(
                     root,
                     &id,
-                    PCI_ECAM_BASE,
-                    PCI_MMIO_BASE + PCI_MMIO_SIZE - PCI_ECAM_BASE,
+                    rhetsim_pci::DEFAULT_ECAM_BASE,
+                    rhetsim_pci::DEFAULT_MMIO_BASE + rhetsim_pci::DEFAULT_MMIO_SIZE
+                        - rhetsim_pci::DEFAULT_ECAM_BASE,
                 );
                 id
             }
         };
-        if let Some(plic) = plic_id.clone() {
+        if !pci_blk_disks.is_empty() || pci_net_spec.is_some() {
+            let plic = require_irq_provider()?;
             let block_pci_kind = if pci_blk_disks.is_empty() {
                 None
             } else {

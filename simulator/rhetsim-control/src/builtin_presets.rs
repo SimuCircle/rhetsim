@@ -6,13 +6,11 @@
 
 use crate::machine_provider::{MachineProvider, MachineRegistry};
 use crate::request::{MachineRef, Overrides};
-use rhetsim_core::backend::BackendKind;
 use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_manifest::layers::load_layered_from_strs;
-use rhetsim_manifest::manifest::{
-    BootRoute, BusDesc, IrqConnectionDesc, Manifest, MemTargetDesc, MemoryDesc, UnitDesc,
-};
+use rhetsim_manifest::manifest::{BusDesc, IrqConnectionDesc, Manifest, MemTargetDesc, UnitDesc};
 use rhetsim_manifest::quick_presets::quick_presets;
+use rhetsim_manifest::x86_quick::{X86Overrides, X86QuickRequest, MACHINE_CONFIG_KEY};
 use rhetsim_manifest::{
     find_platform, find_quick_platform, quick_platforms, EmbeddedPlatform, EmbeddedQuickPlatform,
 };
@@ -22,8 +20,7 @@ use std::sync::Arc;
 
 const VIRTIO_MMIO_FIRST_BASE: u64 = 0x1000_1000;
 const VIRTIO_MMIO_SIZE: u64 = 0x1000;
-pub const DEFAULT_X86_MEMORY: u64 = 64 * 1024 * 1024;
-pub const DEFAULT_X86_BZIMAGE_MEMORY: u64 = 512 * 1024 * 1024;
+pub use rhetsim_manifest::x86_quick::{DEFAULT_X86_BZIMAGE_MEMORY, DEFAULT_X86_MEMORY};
 
 /// One of the built-in RISC-V quick machines.
 #[derive(Clone, Copy)]
@@ -117,41 +114,30 @@ impl MachineProvider for X86QuickProvider {
     }
 
     fn build(&self, overrides: &Overrides) -> RhetResult<Manifest> {
-        let bzimage = x86_payload_is_bzimage(overrides)?;
-        build_x86_manifest(overrides, bzimage).map_err(RhetError::InvalidConfig)
+        let request = x86_request(overrides)?;
+        let bzimage = rhetsim_manifest::x86_quick::payload_is_bzimage(&request)?;
+        rhetsim_manifest::x86_quick::build_x86_manifest(&request, bzimage)
+            .map_err(RhetError::InvalidConfig)
     }
 }
 
-/// Whether the x86 payload bytes use the Linux bzImage boot-protocol header.
-/// The x86 BootProtocol remains the authority during asset loading; the
-/// provider only needs the classification to choose quick-manifest defaults.
-fn is_x86_bzimage(data: &[u8]) -> bool {
-    const HEADER_MAGIC_OFFSET: usize = 0x202;
-    const BOOT_FLAG_OFFSET: usize = 0x1fe;
-    data.len() > HEADER_MAGIC_OFFSET + 4
-        && data[BOOT_FLAG_OFFSET..BOOT_FLAG_OFFSET + 2] == [0x55, 0xaa]
-        && data[HEADER_MAGIC_OFFSET..HEADER_MAGIC_OFFSET + 4] == *b"HdrS"
-}
-
-fn x86_payload_path(overrides: &Overrides) -> Option<&std::path::Path> {
-    overrides
-        .x86
-        .as_ref()
-        .and_then(|x86| x86.payload.as_deref())
-        .or(overrides.kernel.as_deref())
-}
-
-fn x86_payload_is_bzimage(overrides: &Overrides) -> RhetResult<bool> {
-    let Some(path) = x86_payload_path(overrides) else {
-        return Ok(false);
-    };
-    let bytes = std::fs::read(path).map_err(|error| {
-        std::io::Error::new(
-            error.kind(),
-            format!("read x86 payload '{}': {error}", path.display()),
-        )
-    })?;
-    Ok(is_x86_bzimage(&bytes))
+fn x86_request(overrides: &Overrides) -> RhetResult<X86QuickRequest> {
+    let value = overrides
+        .machine
+        .get(MACHINE_CONFIG_KEY)
+        .ok_or_else(|| RhetError::InvalidConfig("x86-kvm requires x86 overrides".to_string()))?;
+    let x86: X86Overrides = serde_json::from_value(value.clone())
+        .map_err(|error| RhetError::InvalidConfig(format!("invalid x86 quick config: {error}")))?;
+    Ok(X86QuickRequest {
+        x86,
+        memory: overrides.memory,
+        smp: overrides.smp,
+        firmware: overrides.firmware.clone(),
+        kernel: overrides.kernel.clone(),
+        initrd: overrides.initrd.clone(),
+        append: overrides.append.clone(),
+        virtio_blk: overrides.virtio_blk.clone(),
+    })
 }
 
 /// Registry with all built-in quick providers.
@@ -230,32 +216,15 @@ pub fn canonical_name(machine: &str) -> Result<&'static str, String> {
     Ok(provider_for(machine)?.0.name)
 }
 
-/// Public RISC-V profile names known to the quick presets. Component class
-/// validation remains the authority for profile semantics and features.
-const RISCV_PROFILE_NAMES: &[&str] = &["virt", "u74", "c908", "c908v"];
-
+/// Component class validation remains the authority for profile semantics and
+/// features; the quick-mode alias table is declarative data in manifest.
 fn normalize_cpu_profile(requested: &str) -> Result<String, String> {
-    let alias = match requested {
-        "rv64imac"
-        | "imac"
-        | "rv64-advanced"
-        | "advanced"
-        | "rhetsim-advanced"
-        | "rhetsim-rv64imac"
-        | "rhetsim-rv64-advanced" => "virt",
-        "u74" | "sifive-u74" => "u74",
-        "c908" | "thead-c908" | "thead-c908-full" | "c908-full" | "k230" => "c908",
-        "c908v" | "c908-v" | "thead-c908-v" | "thead-c908v" => "c908v",
-        other => other,
-    };
-    if RISCV_PROFILE_NAMES.contains(&alias) {
-        Ok(alias.to_string())
-    } else {
-        Err(format!(
-            "unknown CPU profile '{requested}': unknown RISC-V CPU type '{alias}' (known: {})",
-            RISCV_PROFILE_NAMES.join(", ")
-        ))
-    }
+    quick_presets().normalize_cpu_profile(requested)
+}
+
+/// Default RISC-V quick-mode kernel command line from declarative presets.
+pub fn default_bootargs() -> String {
+    quick_presets().riscv_default_append().to_string()
 }
 
 /// Resolve the CPU profile for a machine, applying the machine default.
@@ -567,277 +536,11 @@ fn add_virtio_blk(manifest: &mut Manifest, disks: &[std::path::PathBuf]) -> Resu
     Ok(())
 }
 
-fn path_text(path: &std::path::Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
-fn preset_device<'a>(
-    presets: &'a rhetsim_manifest::quick_presets::QuickPresets,
-    key: &str,
-) -> Result<&'a rhetsim_manifest::quick_presets::QuickDeviceTemplate, String> {
-    presets
-        .require_device(key)
-        .map_err(|error| error.to_string())
-}
-
 pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manifest, String> {
-    let x86 = overrides
-        .x86
-        .as_ref()
-        .ok_or_else(|| "x86-kvm requires x86 overrides".to_string())?;
-    let firmware = x86.firmware.as_ref().or(overrides.firmware.as_ref());
-    let payload = x86.payload.as_ref().or(overrides.kernel.as_ref());
-    if firmware.is_none() && payload.is_none() {
-        return Err("x86-kvm requires -kernel <flat payload|bzImage>".to_string());
-    }
-
-    let platform = x86_platform();
-    let presets = quick_presets();
-    let roles = &presets.roles;
-    let mut manifest = load_layered_from_strs(
-        platform.machine,
-        platform.board,
-        platform.soc,
-        platform.profile,
-    )
-    .map_err(|error| format!("x86-kvm reference machine: {error}"))?;
-    manifest.boot.route = Some(BootRoute::Platform);
-    let memory = x86.memory_size.or(overrides.memory).unwrap_or(if bzimage {
-        DEFAULT_X86_BZIMAGE_MEMORY
-    } else {
-        DEFAULT_X86_MEMORY
-    });
-    if memory == 0 {
-        return Err("x86-kvm memory size must be greater than zero".to_string());
-    }
-    manifest.boot.memory = Some(MemoryDesc {
-        base: 0,
-        size: memory,
-    });
-    if let Some(console) = x86.console {
-        manifest.boot.console = Some(console);
-    }
-    if let Some(acpi) = x86.acpi {
-        manifest.boot.acpi = Some(acpi);
-    }
-    if let Some(firmware) = firmware {
-        manifest.boot.firmware = Some(path_text(firmware));
-    }
-    if let Some(payload) = payload {
-        manifest.boot.kernel = Some(path_text(payload));
-    }
-    if !bzimage {
-        let flat = &presets.flat_boot;
-        let mode = x86.mode.clone().unwrap_or_else(|| flat.mode.clone());
-        let load_addr = x86.load_addr.unwrap_or(flat.load_addr);
-        let entry = x86.entry.or(flat.entry).unwrap_or(load_addr);
-        let stack = x86.stack.unwrap_or(flat.stack);
-        manifest.boot.mode = Some(mode);
-        manifest.boot.load_addr = Some(load_addr);
-        manifest.boot.entry = Some(entry);
-        manifest.boot.stack = Some(stack);
-    }
-    if let Some(cmdline) = x86.cmdline.as_ref().or(overrides.append.as_ref()) {
-        manifest.boot.append = Some(cmdline.clone());
-    }
-    if let Some(initrd) = x86.initrd.as_ref().or(overrides.initrd.as_ref()) {
-        manifest.boot.initrd = Some(path_text(initrd));
-    }
-
-    if x86.net_backend.is_some() && !x86.virtio_net {
-        return Err("x86-kvm: net_backend requires virtio_net".to_string());
-    }
-    let kernel_irqchip = bzimage || manifest.boot.firmware.is_some();
-    if let Some(service) = manifest
-        .units
-        .iter_mut()
-        .find(|unit| unit.kind == roles.x86_service.as_str())
-    {
-        let config = config_object(service);
-        config.insert("irqchip".to_string(), json!(kernel_irqchip));
-        config.insert("pit".to_string(), json!(kernel_irqchip));
-    }
-    let host_id = manifest
-        .units
-        .iter()
-        .find(|unit| unit.kind == roles.x86_cpu.as_str())
-        .map(|unit| unit.id.clone())
-        .ok_or_else(|| "x86-kvm reference machine has no x86 CPU unit".to_string())?;
-    {
-        let cpu = manifest
-            .units
-            .iter_mut()
-            .find(|unit| unit.id == host_id)
-            .expect("x86 CPU unit was found above");
-        cpu.backend = BackendKind::Kvm;
-        let config = config_object(cpu);
-        let harts = if bzimage {
-            x86.vcpus.or(overrides.smp).unwrap_or(1)
-        } else {
-            x86.vcpus.unwrap_or(1)
-        };
-        config.insert("harts".to_string(), json!(harts));
-    }
-
-    // Peripheral devices are explicit component units wired to the machine
-    // core over an IRQ bus. Device order determines PCIe root-port order and
-    // therefore the GSI assigned to each function (ROOT_PORT_GSI_BASE + index).
-    let disks = if x86.virtio_blk.is_empty() {
-        &overrides.virtio_blk
-    } else {
-        &x86.virtio_blk
-    };
-    if let Some(value) = x86.riscv_soc_vf_net.as_deref() {
-        if rhetsim_virtio_api::NetBackendKind::parse(value).is_none() {
-            return Err(format!(
-                "x86-kvm: invalid vf_net '{value}' (null, loopback, user/slirp, tap, socket-*)"
-            ));
-        }
-    }
-    let dpu_enabled = x86.riscv_soc
-        || x86.riscv_soc_inner_os.is_some()
-        || x86.riscv_soc_inner_uart_log.is_some()
-        || x86.riscv_soc_inner_uart_input.is_some()
-        || x86.riscv_soc_firmware.is_some()
-        || x86.riscv_soc_virtio_blk
-        || x86.riscv_soc_virtio_inner
-        || x86.riscv_soc_iommu
-        || x86.riscv_soc_vdpa
-        || x86.riscv_soc_vf_net.is_some();
-    let dpu_vdpa = x86.riscv_soc_vdpa;
-    let dpu_inner = x86.riscv_soc_virtio_inner || dpu_vdpa;
-    let dpu_blk = x86.riscv_soc_virtio_blk || dpu_inner;
-    let dpu_iommu = x86.riscv_soc_iommu || dpu_vdpa;
-    let iommu_template = preset_device(presets, "virtio-iommu")?;
-    let iommu_id = if x86.virtio_iommu || dpu_iommu {
-        Some(iommu_template.id.clone())
-    } else {
-        None
-    };
-    let mut connections: Vec<IrqConnectionDesc> = Vec::new();
-    let mut next_gsi = u32::from(rhetsim_pci::ROOT_PORT_GSI_BASE);
-    let blk_template = preset_device(presets, "virtio-blk")?;
-    for (index, path) in disks.iter().enumerate() {
-        add_x86_pci_unit(
-            &mut manifest,
-            &mut connections,
-            &mut next_gsi,
-            format!("{}{index}", blk_template.id),
-            &blk_template.kind,
-            blk_template.config_with(&host_id, None, &[("path", json!(path_text(path)))]),
-        );
-    }
-    if let Some(iommu_id) = &iommu_id {
-        add_x86_pci_unit(
-            &mut manifest,
-            &mut connections,
-            &mut next_gsi,
-            iommu_id.clone(),
-            &iommu_template.kind,
-            iommu_template.config_with(&host_id, None, &[]),
-        );
-    }
-    let binding_iommu = if x86.virtio_iommu {
-        iommu_id.as_deref()
-    } else {
-        None
-    };
-    if x86.virtio_console {
-        let template = preset_device(presets, "virtio-console")?;
-        add_x86_pci_unit(
-            &mut manifest,
-            &mut connections,
-            &mut next_gsi,
-            template.id.clone(),
-            &template.kind,
-            template.config_with(&host_id, binding_iommu, &[]),
-        );
-    }
-    if x86.virtio_rng {
-        let template = preset_device(presets, "virtio-rng")?;
-        add_x86_pci_unit(
-            &mut manifest,
-            &mut connections,
-            &mut next_gsi,
-            template.id.clone(),
-            &template.kind,
-            template.config_with(&host_id, binding_iommu, &[]),
-        );
-    }
-    if x86.virtio_net {
-        let backend = x86.net_backend.as_deref().unwrap_or("null");
-        let template = preset_device(presets, "virtio-net")?;
-        add_x86_pci_unit(
-            &mut manifest,
-            &mut connections,
-            &mut next_gsi,
-            template.id.clone(),
-            &template.kind,
-            template.config_with(&host_id, binding_iommu, &[("backend", json!(backend))]),
-        );
-    }
-    if dpu_enabled {
-        let mut entries: Vec<(&str, serde_json::Value)> = Vec::new();
-        if let Some(path) = &x86.riscv_soc_inner_os {
-            entries.push(("inner_os", json!(path_text(path))));
-        }
-        if let Some(path) = &x86.riscv_soc_inner_uart_log {
-            entries.push(("inner_uart_log", json!(path_text(path))));
-        }
-        if let Some(path) = &x86.riscv_soc_inner_uart_input {
-            entries.push(("inner_uart_input", json!(path_text(path))));
-        }
-        if let Some(path) = &x86.riscv_soc_firmware {
-            entries.push(("firmware", json!(path_text(path))));
-        }
-        if dpu_inner {
-            entries.push(("virtio_inner", json!(true)));
-        }
-        if dpu_blk {
-            entries.push(("virtio_blk", json!(true)));
-        }
-        if dpu_vdpa {
-            entries.push(("vdpa", json!(true)));
-        }
-        if dpu_iommu {
-            entries.push(("iommu", json!(iommu_id.clone().unwrap_or_default())));
-        }
-        if let Some(vf_net) = x86.riscv_soc_vf_net.as_deref() {
-            entries.push(("vf_net", json!(vf_net)));
-        }
-        let template = preset_device(presets, "dpu")?;
-        manifest.units.push(unit(
-            &template.id,
-            &template.kind,
-            template.config_with(&host_id, None, &entries),
-        ));
-    }
-    if !connections.is_empty() {
-        manifest.buses.push(BusDesc::Irq {
-            id: "pci-irq".to_string(),
-            connections,
-        });
-    }
-    Ok(manifest)
+    let request = x86_request(overrides).map_err(|error| error.to_string())?;
+    rhetsim_manifest::x86_quick::build_x86_manifest(&request, bzimage)
 }
 
-fn add_x86_pci_unit(
-    manifest: &mut Manifest,
-    connections: &mut Vec<IrqConnectionDesc>,
-    next_gsi: &mut u32,
-    id: String,
-    kind: &str,
-    config: serde_json::Value,
-) {
-    manifest.units.push(unit(&id, kind, config));
-    connections.push(IrqConnectionDesc {
-        from: id,
-        to: "cpu0".to_string(),
-        port: Some("irq".to_string()),
-        irq: Some(*next_gsi),
-    });
-    *next_gsi += 1;
-}
 fn unit(id: &str, kind: &str, config: serde_json::Value) -> UnitDesc {
     UnitDesc {
         id: id.to_string(),

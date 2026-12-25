@@ -6,6 +6,7 @@
 use crate::machine_provider::MachineRegistry;
 use rhetsim_core::backend::BackendKind;
 use rhetsim_core::error::RhetResult;
+pub use rhetsim_manifest::x86_quick::X86Overrides;
 use rhetsim_manifest::{FidelityRequest, ManifestDocument};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -188,8 +189,8 @@ impl Request {
 
 /// Quick-mode overrides applied to a machine provider's defaults.
 ///
-/// Machine-specific knobs (x86 flat-payload mode, inner-SoC options, ...) live
-/// in [`Overrides::machine`] until their typed providers land in 5A.2.
+/// Machine-specific typed configuration travels in [`Overrides::machine`],
+/// keyed by the provider's configuration namespace (for example `"x86"`).
 #[derive(Clone, Debug, Default)]
 pub struct Overrides {
     /// CPU profile override.
@@ -216,69 +217,19 @@ pub struct Overrides {
     pub backend: Option<BackendKind>,
     /// Requested model fidelity.
     pub fidelity: Option<FidelityRequest>,
-    /// Machine-specific overrides for the provider to interpret.
+    /// Machine-specific typed overrides for the provider to interpret.
     pub machine: BTreeMap<String, serde_json::Value>,
-    /// x86 KVM quick-mode options.
-    pub x86: Option<X86Overrides>,
 }
 
-/// x86 KVM quick-mode options.
-#[derive(Clone, Debug, Default)]
-pub struct X86Overrides {
-    /// Flat payload or bzImage.
-    pub payload: Option<PathBuf>,
-    /// Firmware image (OVMF).
-    pub firmware: Option<PathBuf>,
-    /// Flat-payload mode (`real16`, `protected32`, `long64`).
-    pub mode: Option<String>,
-    /// Payload load address.
-    pub load_addr: Option<u64>,
-    /// Entry address.
-    pub entry: Option<u64>,
-    /// Stack address.
-    pub stack: Option<u64>,
-    /// vCPU count.
-    pub vcpus: Option<usize>,
-    /// Guest memory size in bytes.
-    pub memory_size: Option<u64>,
-    /// Kernel command line / bzImage cmdline.
-    pub cmdline: Option<String>,
-    /// bzImage initrd.
-    pub initrd: Option<PathBuf>,
-    /// PCI virtio-blk images.
-    pub virtio_blk: Vec<PathBuf>,
-    /// Attach virtio-console.
-    pub virtio_console: bool,
-    /// Attach virtio-rng.
-    pub virtio_rng: bool,
-    /// Attach virtio-net.
-    pub virtio_net: bool,
-    /// Network backend (`user`/`slirp`/`tap`/...).
-    pub net_backend: Option<String>,
-    /// Mirror COM1 to stdout.
-    pub console: Option<bool>,
-    /// Build ACPI tables for bzImage boots.
-    pub acpi: Option<bool>,
-    /// Attach a virtio-iommu.
-    pub virtio_iommu: bool,
-    /// Enable the inner RISC-V SoC endpoint.
-    pub riscv_soc: bool,
-    /// Inner SoC OpenSBI/Linux bundle directory.
-    pub riscv_soc_inner_os: Option<PathBuf>,
-    /// Inner SoC UART log.
-    pub riscv_soc_inner_uart_log: Option<PathBuf>,
-    /// Inner SoC UART input FIFO.
-    pub riscv_soc_inner_uart_input: Option<PathBuf>,
-    /// Inner SoC bare-metal firmware.
-    pub riscv_soc_firmware: Option<PathBuf>,
-    /// Inner SoC virtio-blk function.
-    pub riscv_soc_virtio_blk: bool,
-    /// Inner SoC virtio-blk through the inner OS.
-    pub riscv_soc_virtio_inner: bool,
-    /// Inner SoC IOMMU.
-    pub riscv_soc_iommu: bool,
-    /// Inner SoC vDPA.
-    pub riscv_soc_vdpa: bool,
-    /// Virtio-net backend for the endpoint's SR-IOV VFs.
-    pub riscv_soc_vf_net: Option<String>,
+impl Overrides {
+    /// Attach provider-owned typed configuration under `key`.
+    pub fn with_machine_config<T: serde::Serialize>(
+        mut self,
+        key: &str,
+        config: &T,
+    ) -> Result<Self, serde_json::Error> {
+        self.machine
+            .insert(key.to_string(), serde_json::to_value(config)?);
+        Ok(self)
+    }
 }

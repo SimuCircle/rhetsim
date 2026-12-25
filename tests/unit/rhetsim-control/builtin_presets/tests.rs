@@ -7,6 +7,12 @@ use rhetsim_manifest::manifest::BootRoute;
 use rhetsim_manifest::manifest::BusDesc;
 use rhetsim_manifest::manifest::Manifest;
 
+fn x86_overrides(x86: X86Overrides) -> Overrides {
+    Overrides::default()
+        .with_machine_config(rhetsim_manifest::x86_quick::MACHINE_CONFIG_KEY, &x86)
+        .expect("serialize x86 config")
+}
+
 #[test]
 fn aliases_resolve_to_canonical_names() {
     assert_eq!(canonical_name("virt").unwrap(), "riscv-virt");
@@ -130,17 +136,14 @@ fn discovery_metadata_is_present_for_every_provider() {
 
 #[test]
 fn x86_manifest_maps_flat_payload() {
-    let overrides = Overrides {
-        x86: Some(X86Overrides {
-            payload: Some("/tmp/hello.bin".into()),
-            memory_size: Some(32 * 1024 * 1024),
-            vcpus: Some(1),
-            mode: Some("protected32".to_string()),
-            console: Some(true),
-            ..X86Overrides::default()
-        }),
-        ..Overrides::default()
-    };
+    let overrides = x86_overrides(X86Overrides {
+        payload: Some("/tmp/hello.bin".into()),
+        memory_size: Some(32 * 1024 * 1024),
+        vcpus: Some(1),
+        mode: Some("protected32".to_string()),
+        console: Some(true),
+        ..X86Overrides::default()
+    });
     let manifest = build_x86_manifest(&overrides, false).unwrap();
     assert_eq!(manifest.name, "x86-kvm");
     let cpu = manifest
@@ -181,19 +184,16 @@ fn x86_manifest_maps_flat_payload() {
 
 #[test]
 fn x86_manifest_declares_virtio_units_and_explicit_irq_routes() {
-    let overrides = Overrides {
-        x86: Some(X86Overrides {
-            payload: Some("/tmp/hello.bin".into()),
-            virtio_blk: vec!["disk.img".into()],
-            virtio_iommu: true,
-            virtio_console: true,
-            virtio_rng: true,
-            virtio_net: true,
-            net_backend: Some("user".to_string()),
-            ..X86Overrides::default()
-        }),
-        ..Overrides::default()
-    };
+    let overrides = x86_overrides(X86Overrides {
+        payload: Some("/tmp/hello.bin".into()),
+        virtio_blk: vec!["disk.img".into()],
+        virtio_iommu: true,
+        virtio_console: true,
+        virtio_rng: true,
+        virtio_net: true,
+        net_backend: Some("user".to_string()),
+        ..X86Overrides::default()
+    });
     let manifest = build_x86_manifest(&overrides, false).unwrap();
     let units: Vec<_> = manifest
         .units
@@ -286,14 +286,11 @@ fn x86_manifest_declares_virtio_units_and_explicit_irq_routes() {
 
 #[test]
 fn x86_manifest_defaults_virtio_net_to_null_backend() {
-    let overrides = Overrides {
-        x86: Some(X86Overrides {
-            payload: Some("/tmp/hello.bin".into()),
-            virtio_net: true,
-            ..X86Overrides::default()
-        }),
-        ..Overrides::default()
-    };
+    let overrides = x86_overrides(X86Overrides {
+        payload: Some("/tmp/hello.bin".into()),
+        virtio_net: true,
+        ..X86Overrides::default()
+    });
     let manifest = build_x86_manifest(&overrides, false).unwrap();
     let net = manifest
         .units
@@ -305,18 +302,15 @@ fn x86_manifest_defaults_virtio_net_to_null_backend() {
 
 #[test]
 fn x86_manifest_maps_dpu_endpoint_unit() {
-    let overrides = Overrides {
-        x86: Some(X86Overrides {
-            payload: Some("/tmp/hello.bin".into()),
-            virtio_blk: vec!["disk.img".into()],
-            riscv_soc: true,
-            riscv_soc_inner_os: Some("/tmp/inner".into()),
-            riscv_soc_vdpa: true,
-            riscv_soc_virtio_blk: true,
-            ..X86Overrides::default()
-        }),
-        ..Overrides::default()
-    };
+    let overrides = x86_overrides(X86Overrides {
+        payload: Some("/tmp/hello.bin".into()),
+        virtio_blk: vec!["disk.img".into()],
+        riscv_soc: true,
+        riscv_soc_inner_os: Some("/tmp/inner".into()),
+        riscv_soc_vdpa: true,
+        riscv_soc_virtio_blk: true,
+        ..X86Overrides::default()
+    });
     let manifest = build_x86_manifest(&overrides, false).unwrap();
     let dpu = manifest
         .units
@@ -356,10 +350,7 @@ fn x86_manifest_maps_dpu_endpoint_unit() {
 
 #[test]
 fn x86_manifest_requires_an_image() {
-    let overrides = Overrides {
-        x86: Some(X86Overrides::default()),
-        ..Overrides::default()
-    };
+    let overrides = x86_overrides(X86Overrides::default());
     assert!(build_x86_manifest(&overrides, false).is_err());
 }
 
@@ -367,13 +358,12 @@ fn x86_manifest_requires_an_image() {
 fn x86_manifest_uses_bzimage_defaults_and_ignores_flat_fields() {
     let overrides = Overrides {
         smp: Some(2),
-        x86: Some(X86Overrides {
+        ..x86_overrides(X86Overrides {
             payload: Some("/tmp/hello.bin".into()),
             mode: Some("long64".to_string()),
             load_addr: Some(0x2000),
             ..X86Overrides::default()
-        }),
-        ..Overrides::default()
+        })
     };
     let manifest = build_x86_manifest(&overrides, true).unwrap();
     assert_eq!(
@@ -396,11 +386,10 @@ fn x86_manifest_uses_bzimage_defaults_and_ignores_flat_fields() {
 fn x86_manifest_flat_uses_flat_defaults_and_one_vcpu() {
     let overrides = Overrides {
         smp: Some(4),
-        x86: Some(X86Overrides {
+        ..x86_overrides(X86Overrides {
             payload: Some("/tmp/hello.bin".into()),
             ..X86Overrides::default()
-        }),
-        ..Overrides::default()
+        })
     };
     let manifest = build_x86_manifest(&overrides, false).unwrap();
     assert_eq!(
@@ -429,13 +418,10 @@ fn x86_provider_classifies_bzimage_payload_and_reports_io_errors() {
     image[0x202..0x206].copy_from_slice(b"HdrS");
     std::fs::write(&payload, image).expect("write bzImage header");
 
-    let overrides = Overrides {
-        x86: Some(X86Overrides {
-            payload: Some(payload),
-            ..X86Overrides::default()
-        }),
-        ..Overrides::default()
-    };
+    let overrides = x86_overrides(X86Overrides {
+        payload: Some(payload),
+        ..X86Overrides::default()
+    });
     let manifest = X86QuickProvider.build(&overrides).expect("manifest");
     assert_eq!(
         manifest.boot.memory.map(|memory| memory.size),
@@ -443,13 +429,10 @@ fn x86_provider_classifies_bzimage_payload_and_reports_io_errors() {
     );
 
     let missing = dir.join("missing.bin");
-    let overrides = Overrides {
-        x86: Some(X86Overrides {
-            payload: Some(missing),
-            ..X86Overrides::default()
-        }),
-        ..Overrides::default()
-    };
+    let overrides = x86_overrides(X86Overrides {
+        payload: Some(missing),
+        ..X86Overrides::default()
+    });
     let error = X86QuickProvider
         .build(&overrides)
         .expect_err("missing payload accepted");
@@ -556,14 +539,11 @@ fn quick_topology_matches_reference_machines() {
 
 #[test]
 fn x86_manifest_plumbs_dpu_vf_net_and_enables_endpoint() {
-    let overrides = Overrides {
-        x86: Some(X86Overrides {
-            payload: Some("/tmp/hello.bin".into()),
-            riscv_soc_vf_net: Some("user".to_string()),
-            ..X86Overrides::default()
-        }),
-        ..Overrides::default()
-    };
+    let overrides = x86_overrides(X86Overrides {
+        payload: Some("/tmp/hello.bin".into()),
+        riscv_soc_vf_net: Some("user".to_string()),
+        ..X86Overrides::default()
+    });
     let manifest = build_x86_manifest(&overrides, false).unwrap();
     let dpu = manifest
         .units
@@ -573,14 +553,11 @@ fn x86_manifest_plumbs_dpu_vf_net_and_enables_endpoint() {
     assert_eq!(dpu.config["vf_net"], "user");
     assert_eq!(dpu.config["host"], "cpu0");
 
-    let bad = Overrides {
-        x86: Some(X86Overrides {
-            payload: Some("/tmp/hello.bin".into()),
-            riscv_soc_vf_net: Some("bogus".to_string()),
-            ..X86Overrides::default()
-        }),
-        ..Overrides::default()
-    };
+    let bad = x86_overrides(X86Overrides {
+        payload: Some("/tmp/hello.bin".into()),
+        riscv_soc_vf_net: Some("bogus".to_string()),
+        ..X86Overrides::default()
+    });
     let error = build_x86_manifest(&bad, false).expect_err("invalid vf_net backend");
     assert!(error.contains("invalid vf_net"), "{error}");
 }

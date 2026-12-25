@@ -13,8 +13,6 @@ use rhetsim_realizer::count_cpu_nodes;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const DEFAULT_BOOTARGS: &str = "earlycon=sbi console=ttyS0 printk.time=1";
-
 #[derive(Debug, Clone)]
 pub struct QuickConfig {
     pub machine: String,
@@ -104,7 +102,6 @@ impl QuickConfig {
             backend: None,
             fidelity: None,
             machine: Default::default(),
-            x86: None,
         }
     }
 }
@@ -542,10 +539,15 @@ fn quick_overrides(
     config: &QuickConfig,
     parsed: &ParsedArgs,
 ) -> Result<rhetsim_control::Overrides, CliError> {
-    Ok(rhetsim_control::Overrides {
-        x86: Some(x86_overrides(config, parsed)?),
-        ..config.to_overrides()
-    })
+    let mut overrides = config.to_overrides();
+    let x86 = x86_overrides(config, parsed)?;
+    let value = serde_json::to_value(x86)
+        .map_err(|error| quick_usage(format!("serialize x86 quick config: {error}")))?;
+    overrides.machine.insert(
+        rhetsim_manifest::x86_quick::MACHINE_CONFIG_KEY.to_string(),
+        value,
+    );
+    Ok(overrides)
 }
 
 fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(), CliError> {
@@ -716,7 +718,7 @@ fn prepare_dtb(
                 config
                     .append
                     .clone()
-                    .unwrap_or_else(|| DEFAULT_BOOTARGS.to_string()),
+                    .unwrap_or_else(rhetsim_control::builtin_presets::default_bootargs),
             ),
             initrd: None,
         };

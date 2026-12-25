@@ -258,7 +258,7 @@ fn validates_external_dtb_against_overrides() {
         &catalog,
         &rhetsim_realizer::system_desc::SystemDtbOptions {
             model: Some("rhetsim,riscv-virt".to_string()),
-            bootargs: Some(DEFAULT_BOOTARGS.to_string()),
+            bootargs: Some(rhetsim_control::builtin_presets::default_bootargs()),
             initrd: None,
         },
     )
