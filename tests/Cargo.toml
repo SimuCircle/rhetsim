@@ -386,6 +386,10 @@ name = "manifest-expanded_validation"
 path = "manifest/expanded_validation.rs"
 
 [[test]]
+name = "manifest-lifecycle"
+path = "manifest/lifecycle.rs"
+
+[[test]]
 name = "manifest-power"
 path = "manifest/power.rs"
 

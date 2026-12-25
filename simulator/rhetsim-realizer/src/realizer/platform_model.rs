@@ -70,6 +70,8 @@ pub struct DomainRuntime {
     pub shared_timers: Vec<Arc<dyn TimerSource>>,
     /// Realized component metadata.
     pub components: Vec<Component>,
+    /// Whether this domain subtree has been unrealized at runtime.
+    pub unrealized: bool,
 }
 
 /// Runtime state of the non-root domains realized by a boot that only
@@ -228,9 +230,11 @@ impl Platform {
             .ok_or_else(|| RhetError::InvalidConfig("platform has no root domain".into()))
     }
 
-    /// Find a domain by path.
+    /// Find a live (not unrealized) domain by path.
     pub fn domain(&self, path: &DomainPath) -> Option<&DomainRuntime> {
-        self.domains.iter().find(|domain| &domain.path == path)
+        self.domains
+            .iter()
+            .find(|domain| !domain.unrealized && &domain.path == path)
     }
 
     /// Resolve a declared domain id (or an explicit canonical path) to the
@@ -248,9 +252,11 @@ impl Platform {
             .map(|plan| plan.path)
     }
 
-    /// Find a domain by path, mutably.
+    /// Find a live (not unrealized) domain by path, mutably.
     pub fn domain_mut(&mut self, path: &DomainPath) -> Option<&mut DomainRuntime> {
-        self.domains.iter_mut().find(|domain| &domain.path == path)
+        self.domains
+            .iter_mut()
+            .find(|domain| !domain.unrealized && &domain.path == path)
     }
 
     /// Direct children of a domain, in canonical domain order.
@@ -260,7 +266,7 @@ impl Platform {
     ) -> impl Iterator<Item = &'a DomainRuntime> + 'a {
         self.domains
             .iter()
-            .filter(move |domain| domain.parent.as_ref() == Some(path))
+            .filter(move |domain| !domain.unrealized && domain.parent.as_ref() == Some(path))
     }
 
     /// Allocated execution scopes in id order.
@@ -332,14 +338,15 @@ impl Platform {
         Ok(())
     }
 
-    /// Current power state of a domain.
+    /// Current power state of a live domain.
     pub fn power_state(&self, path: &DomainPath) -> Option<DomainPowerState> {
+        self.domain(path)?;
         self.power.state(path)
     }
 
     /// Whether the domain is declared always-on.
     pub fn is_always_on(&self, path: &DomainPath) -> bool {
-        self.power.is_always_on(path)
+        self.domain(path).is_some() && self.power.is_always_on(path)
     }
 
     /// Manifest power grants resolved to runtime domains.
@@ -424,7 +431,7 @@ impl Platform {
     ) -> impl Iterator<Item = &'a DomainRuntime> + 'a {
         self.domains
             .iter()
-            .filter(move |domain| domain.execution.scope == Some(id))
+            .filter(move |domain| !domain.unrealized && domain.execution.scope == Some(id))
     }
 
     /// Effective scope for a unit (component-local scope wins).
@@ -432,7 +439,7 @@ impl Platform {
         let domain = self
             .domains
             .iter()
-            .find(|domain| domain.units.get(id).is_some())?;
+            .find(|domain| !domain.unrealized && domain.units.get(id).is_some())?;
         if let Some(component) = domain
             .components
             .iter()
@@ -478,6 +485,314 @@ impl Platform {
             .restart()
     }
 
+    /// Explicit I9 cascade reset: reset `target` and every descendant
+    /// top-down, sharing `PowerAction::Reset` semantics.
+    pub fn reset_domain(&mut self, target: &DomainPath) -> RhetResult<()> {
+        self.require_live_domain(target)?;
+        self.apply_power(target, PowerAction::Reset)
+    }
+
+    /// Explicit I9 subtree unrealize: stop bound scopes, unrealize units
+    /// top-down and mark `target` plus descendants unrealized.
+    ///
+    /// Root domain teardown is not a runtime operation and returns
+    /// `NotSupported`. Platform-owned boundaries are preserved; composite-owned
+    /// boundaries whose owner unit is unrealized are removed.
+    pub fn unrealize_domain(&mut self, target: &DomainPath) -> RhetResult<()> {
+        if target.is_root() {
+            return Err(RhetError::NotSupported(
+                "root domain unrealize belongs to platform teardown",
+            ));
+        }
+        self.require_live_domain(target)?;
+        let paths = self.subtree_paths(target)?;
+        for path in &paths {
+            if self
+                .domains
+                .iter()
+                .find(|domain| &domain.path == path)
+                .is_some_and(|domain| domain.unrealized)
+            {
+                return Err(RhetError::InvalidState(format!(
+                    "domain '{}' in subtree is already unrealized",
+                    path.as_str()
+                )));
+            }
+        }
+        self.quiesce_lifecycle_subtree(&paths)?;
+        self.execute_unrealize_subtree(&paths)
+    }
+
+    /// Resolve the declared wake channel of `target` for a path that needs a
+    /// live wake source. This does not add wake runtime behavior.
+    pub fn resolve_wake_source(&self, target: &DomainPath) -> RhetResult<String> {
+        self.require_live_domain(target)?;
+        let plans = self.expanded.domain_plan()?;
+        let plan = plans
+            .iter()
+            .find(|plan| &plan.path == target)
+            .ok_or_else(|| RhetError::UnitNotFound(format!("domain '{}'", target.as_str())))?;
+        for source in &plan.domain.wake {
+            let Some(channel) = source.channel.as_deref() else {
+                continue;
+            };
+            if let Some(boundary) = self.boundaries.iter().find(|boundary| {
+                boundary.id().as_str() == channel
+                    && boundary.kind() == rhetsim_kit::BoundaryKind::Channel
+                    && boundary.state() == rhetsim_kit::BoundaryState::Armed
+            }) {
+                return Ok(boundary.id().as_str().to_string());
+            }
+        }
+        Err(RhetError::NoWakeSource(format!(
+            "domain '{}' has no usable wake channel",
+            target.as_str()
+        )))
+    }
+
+    fn require_live_domain(&self, target: &DomainPath) -> RhetResult<()> {
+        match self.domains.iter().find(|domain| &domain.path == target) {
+            None => Err(RhetError::UnitNotFound(format!(
+                "domain '{}'",
+                target.as_str()
+            ))),
+            Some(domain) if domain.unrealized => Err(RhetError::InvalidState(format!(
+                "domain '{}' has been unrealized",
+                target.as_str()
+            ))),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// Subtree paths in canonical DomainPlan order (parents before children).
+    fn subtree_paths(&self, target: &DomainPath) -> RhetResult<Vec<DomainPath>> {
+        if !self.domains.iter().any(|domain| &domain.path == target) {
+            return Err(RhetError::UnitNotFound(format!(
+                "domain '{}'",
+                target.as_str()
+            )));
+        }
+        let mut paths = Vec::new();
+        for domain in &self.domains {
+            let mut current = Some(&domain.path);
+            while let Some(path) = current {
+                if path == target {
+                    paths.push(domain.path.clone());
+                    break;
+                }
+                if path.is_root() {
+                    break;
+                }
+                current = self
+                    .domains
+                    .iter()
+                    .find(|candidate| &candidate.path == path)
+                    .and_then(|candidate| candidate.parent.as_ref());
+            }
+        }
+        Ok(paths)
+    }
+
+    /// Quiesce every unit and boundary touching `paths`, mapping Pending/Busy
+    /// quiesce statuses and boundary Busy faults to `InFlight`.
+    fn quiesce_lifecycle_subtree(&mut self, paths: &[DomainPath]) -> RhetResult<()> {
+        // Ask units first: a Pending/Busy unit must reject the lifecycle
+        // operation with `InFlight` before any boundary leaves Armed.
+        for path in paths {
+            let Some(domain) = self.domains.iter().find(|domain| &domain.path == path) else {
+                continue;
+            };
+            for id in domain.units.all_ids() {
+                let Some(unit) = domain.units.get(&id) else {
+                    continue;
+                };
+                let status = unit.lock_or_recover().quiesce();
+                if status != rhetsim_core::unit::QuiesceStatus::Ready {
+                    return Err(RhetError::InFlight(format!(
+                        "domain '{}': unit '{}' quiesce status is {}",
+                        path.as_str(),
+                        id,
+                        status.name()
+                    )));
+                }
+            }
+        }
+        for boundary in &mut self.boundaries {
+            let touches = boundary
+                .sides()
+                .iter()
+                .any(|side| paths.iter().any(|path| path == &side.domain));
+            if !touches || boundary.state() != rhetsim_kit::BoundaryState::Armed {
+                continue;
+            }
+            let id = boundary.id().as_str().to_string();
+            if let Err(error) = boundary.quiesce() {
+                return Err(match error {
+                    RhetError::Busy(message) => {
+                        RhetError::InFlight(format!("boundary '{id}' quiesce busy: {message}"))
+                    }
+                    RhetError::InFlight(message) => {
+                        RhetError::InFlight(format!("boundary '{id}': {message}"))
+                    }
+                    other => other,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn execute_reset_subtree(
+        &mut self,
+        target: &DomainPath,
+        paths: &[DomainPath],
+    ) -> RhetResult<()> {
+        let mut boundary_done = vec![false; self.boundaries.len()];
+        let mut gates_to_resume = Vec::new();
+        let mut scopes_done = std::collections::HashSet::new();
+        let mut first_error = None;
+        for path in paths {
+            let reset_scope =
+                path == target || self.power.state(path) == Some(DomainPowerState::On);
+            let gate = self.domain_run_gates.get(path).cloned();
+            if reset_scope {
+                if let Some(gate) = &gate {
+                    gate.request_reset();
+                    gates_to_resume.push(path.clone());
+                }
+            }
+            for index in 0..self.boundaries.len() {
+                if boundary_done[index] {
+                    continue;
+                }
+                let touches = self.boundaries[index]
+                    .sides()
+                    .iter()
+                    .any(|side| &side.domain == path);
+                if !touches {
+                    continue;
+                }
+                boundary_done[index] = true;
+                let boundary = &mut self.boundaries[index];
+                if let Err(error) = boundary.reset().and_then(|_| boundary.arm()) {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+            if let Some(domain) = self.domains.iter_mut().find(|domain| &domain.path == path) {
+                for id in domain.units.all_ids() {
+                    let Some(unit) = domain.units.get(&id) else {
+                        continue;
+                    };
+                    let mut guard = unit.lock_or_recover();
+                    if !guard.reset_on_domain_lifecycle() {
+                        continue;
+                    }
+                    if let Err(error) = guard.reset() {
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
+                    }
+                }
+            }
+            if reset_scope {
+                let scope_ids = self.scopes_for_domain(path);
+                for scope in scope_ids {
+                    if !scopes_done.insert(scope) {
+                        continue;
+                    }
+                    if let Err(error) = crate::power_runtime::apply_scope_power(
+                        &mut self.scopes,
+                        scope,
+                        PowerAction::Reset,
+                    ) {
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
+                    }
+                }
+            }
+        }
+        for path in gates_to_resume {
+            if let Some(gate) = self.domain_run_gates.get(&path) {
+                gate.resume();
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn execute_unrealize_subtree(&mut self, paths: &[DomainPath]) -> RhetResult<()> {
+        for path in paths {
+            let scope_ids = self.scopes_for_domain(path);
+            for id in scope_ids {
+                if let Some(scope) = self.scope(id) {
+                    if scope.state() != rhetsim_kit::ExecutionScopeState::Stopped {
+                        scope.stop()?;
+                    }
+                }
+            }
+            if let Some(gate) = self.domain_run_gates.get(path) {
+                gate.quiesce();
+            }
+        }
+        let mut first_error = None;
+        for path in paths {
+            let Some(domain) = self.domains.iter_mut().find(|domain| &domain.path == path) else {
+                continue;
+            };
+            for id in domain.units.all_ids() {
+                let Some(unit) = domain.units.get(&id) else {
+                    continue;
+                };
+                let result = {
+                    let mut guard = unit.lock_or_recover();
+                    guard.unrealize()
+                };
+                if let Err(error) = result {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        let mut remove_ids = Vec::new();
+        for boundary in &self.boundaries {
+            let Some(desc) = self.expanded.boundary(boundary.id().as_str()) else {
+                continue;
+            };
+            if !desc.owner.is_composite() {
+                continue;
+            }
+            let Some(owner) = desc.owner_unit.as_deref() else {
+                continue;
+            };
+            let owned_by_subtree = paths.iter().any(|path| {
+                self.domains
+                    .iter()
+                    .find(|domain| &domain.path == path)
+                    .is_some_and(|domain| domain.units.get(&path.qualify(owner)).is_some())
+            });
+            if owned_by_subtree {
+                remove_ids.push(boundary.id().as_str().to_string());
+            }
+        }
+        self.boundaries
+            .retain(|boundary| !remove_ids.iter().any(|id| id == boundary.id().as_str()));
+        for path in paths {
+            if let Some(domain) = self.domains.iter_mut().find(|domain| &domain.path == path) {
+                domain.unrealized = true;
+            }
+            self.power.remove_domain(path);
+        }
+        Ok(())
+    }
+
     /// Apply a power action: validate the transition, reset boundaries when
     /// requested, update every scope owned by the domain and commit the state.
     fn apply_power(&mut self, target: &DomainPath, action: PowerAction) -> RhetResult<()> {
@@ -486,6 +801,29 @@ impl Platform {
                 "domain '{}'",
                 target.as_str()
             )));
+        }
+        if action == PowerAction::Reset {
+            let paths = self.subtree_paths(target)?;
+            for path in &paths {
+                if self
+                    .domains
+                    .iter()
+                    .find(|domain| &domain.path == path)
+                    .is_some_and(|domain| domain.unrealized)
+                {
+                    return Err(RhetError::InvalidState(format!(
+                        "domain '{}' in reset subtree is unrealized",
+                        path.as_str()
+                    )));
+                }
+            }
+            self.power.validate(target, action)?;
+            self.quiesce_lifecycle_subtree(&paths)?;
+            let transition = self.power.begin(target, action)?;
+            let result = self.execute_reset_subtree(target, &paths);
+            self.power.finish(&transition, result.is_ok());
+            self.publish_power_states();
+            return result;
         }
         if let Some(primary) = self
             .domain(target)
@@ -511,17 +849,11 @@ impl Platform {
             }
         }
         let result = (|| {
-            if action == PowerAction::Reset {
-                crate::power_runtime::reset_boundaries_touching(&mut self.boundaries, target)?;
-            }
             for scope in self.scopes_for_domain(target) {
                 crate::power_runtime::apply_scope_power(&mut self.scopes, scope, action)?;
             }
             if let Some(gate) = &gate {
-                if matches!(
-                    action,
-                    PowerAction::On | PowerAction::Resume | PowerAction::Reset
-                ) {
+                if matches!(action, PowerAction::On | PowerAction::Resume) {
                     gate.resume();
                 }
             }
@@ -570,30 +902,36 @@ impl Platform {
         &self.root().irq_router
     }
 
-    /// Find a unit in any domain.
+    /// Find a unit in any live domain.
     pub fn unit(&self, id: &UnitId) -> Option<Arc<Mutex<Box<dyn Unit>>>> {
-        self.domains.iter().find_map(|domain| domain.units.get(id))
+        self.domains
+            .iter()
+            .filter(|domain| !domain.unrealized)
+            .find_map(|domain| domain.units.get(id))
     }
 
-    /// Find a host memory view by qualified id.
+    /// Find a host memory view by qualified id in any live domain.
     pub fn host_memory(&self, id: &str) -> Option<Arc<dyn HostMemory>> {
         self.domains
             .iter()
+            .filter(|domain| !domain.unrealized)
             .find_map(|domain| domain.host_memory.get(id).cloned())
     }
 
-    /// All units across domains, in domain order.
+    /// All units across live domains, in domain order.
     pub fn all_units(&self) -> Vec<Arc<Mutex<Box<dyn Unit>>>> {
         self.domains
             .iter()
+            .filter(|domain| !domain.unrealized)
             .flat_map(|domain| domain.units.inner().all_units())
             .collect()
     }
 
-    /// All executable units across domains.
+    /// All executable units across live domains.
     pub fn executable_units(&self) -> Vec<Arc<Mutex<Box<dyn Unit>>>> {
         self.domains
             .iter()
+            .filter(|domain| !domain.unrealized)
             .flat_map(|domain| domain.units.inner().executable_units())
             .collect()
     }

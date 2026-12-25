@@ -115,12 +115,12 @@ impl PowerManager {
         }
     }
 
-    /// Validate a transition and mark the target Transitioning.
-    pub fn begin(
-        &mut self,
+    /// Validate a transition without changing any state.
+    pub fn validate(
+        &self,
         target: &DomainPath,
         action: PowerAction,
-    ) -> RhetResult<PowerTransition> {
+    ) -> RhetResult<(DomainPowerState, DomainPowerState)> {
         let from = self
             .states
             .get(target)
@@ -163,6 +163,16 @@ impl PowerManager {
             PowerAction::Suspend => DomainPowerState::Suspended,
             PowerAction::On | PowerAction::Resume | PowerAction::Reset => DomainPowerState::On,
         };
+        Ok((from, to))
+    }
+
+    /// Validate a transition and mark the target Transitioning.
+    pub fn begin(
+        &mut self,
+        target: &DomainPath,
+        action: PowerAction,
+    ) -> RhetResult<PowerTransition> {
+        let (from, to) = self.validate(target, action)?;
         self.states
             .insert(target.clone(), DomainPowerState::Transitioning);
         Ok(PowerTransition {
@@ -183,5 +193,11 @@ impl PowerManager {
                 DomainPowerState::Error
             },
         );
+    }
+
+    /// Forget a domain after it has been unrealized.
+    pub fn remove_domain(&mut self, target: &DomainPath) {
+        self.states.remove(target);
+        self.always_on.remove(target);
     }
 }

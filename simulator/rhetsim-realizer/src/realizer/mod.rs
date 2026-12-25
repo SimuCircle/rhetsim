@@ -301,6 +301,7 @@ impl Realizer {
                     shared_providers: Vec::new(),
                     shared_timers: Vec::new(),
                     components: Vec::new(),
+                    unrealized: false,
                 });
                 continue;
             }

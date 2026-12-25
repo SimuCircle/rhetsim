@@ -705,6 +705,7 @@ impl Realizer {
             shared_providers,
             shared_timers,
             components,
+            unrealized: false,
         })
     }
 }
