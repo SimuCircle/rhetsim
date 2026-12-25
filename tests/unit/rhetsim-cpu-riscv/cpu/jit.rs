@@ -1254,6 +1254,47 @@ fn j_ram_program(id: &str, memory: &[u32], jit: bool) -> RiscvCpu {
     cpu
 }
 
+fn j_amo_flags(f5: u32, aq: bool, rl: bool, rd: u32, f3: u32, rs1: u32, rs2: u32) -> u32 {
+    (f5 << 27)
+        | ((aq as u32) << 26)
+        | ((rl as u32) << 25)
+        | (rs2 << 20)
+        | (rs1 << 15)
+        | (f3 << 12)
+        | (rd << 7)
+        | 0x2F
+}
+
+#[test]
+fn jit_interpreter_parity_amo_ordering_flags() {
+    let ecall = 0x0000_0073;
+    let program = [
+        i_type(0x13, 2, 0, 0, 0x400),
+        i_type(0x13, 1, 0, 0, 7),
+        j_sw(0, 1, 2),
+        j_amo_flags(0x00, true, true, 3, 2, 2, 1), // amoadd.w.aqrl
+        i_type(0x13, 1, 0, 0, 3),
+        j_amo_flags(0x08, true, false, 4, 2, 2, 1), // amoor.w.aq
+        j_amo_flags(0x01, false, true, 5, 2, 2, 1), // amoswap.w.rl
+        j_amo_flags(0x04, false, false, 6, 2, 2, 1), // amoxor.w
+        ecall,
+    ];
+    let interp = j_ram_program("amo-flags-interp", &program, false);
+    let jit = j_ram_program("amo-flags-jit", &program, true);
+    for cpu in [&interp, &jit] {
+        assert!(cpu.is_halted());
+        assert_eq!(cpu.reg(3), 7, "amoadd old value");
+        assert_eq!(cpu.reg(4), 14, "amoor old value");
+        assert_eq!(cpu.reg(5), 15, "amoswap old value");
+        assert_eq!(cpu.reg(6), 3, "amoxor old value");
+        assert_eq!(cpu.phys_read(0x400, 4), 0);
+    }
+    for reg in 0..32 {
+        assert_eq!(jit.reg(reg), interp.reg(reg), "x{reg}");
+    }
+    assert_eq!(jit.csr().misa, interp.csr().misa);
+}
+
 #[test]
 fn jit_interpreter_parity_lr_sc_and_alignment() {
     let ecall = 0x0000_0073;

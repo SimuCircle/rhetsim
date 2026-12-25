@@ -398,9 +398,7 @@ impl MemoryOps for CpuOps<'_> {
     }
 
     fn fence(&mut self) {
-        if self.mttcg.is_some() {
-            std::sync::atomic::fence(Ordering::SeqCst);
-        }
+        std::sync::atomic::fence(Ordering::SeqCst);
     }
 
     fn invalidate_code(&mut self) {

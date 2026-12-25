@@ -558,8 +558,8 @@ impl ArchState {
             }
             Instruction::Amo {
                 funct5,
-                aq: _,
-                rl: _,
+                aq,
+                rl,
                 funct3,
                 rd,
                 rs1,
@@ -595,7 +595,16 @@ impl ArchState {
                     }
                 };
                 let src = self.regs[rs2 as usize];
-                if mem.amo_checked(self, funct5, funct3, rd, src, pa).is_err() {
+                // aq orders subsequent memory operations after this AMO;
+                // rl orders prior operations before it.
+                if rl {
+                    mem.fence();
+                }
+                let result = mem.amo_checked(self, funct5, funct3, rd, src, pa);
+                if aq {
+                    mem.fence();
+                }
+                if result.is_err() {
                     let cause = if funct5 == 0x02 { 5 } else { 7 };
                     let _ = self.take_trap(cause, va);
                     return;

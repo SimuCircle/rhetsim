@@ -7,12 +7,14 @@ use rhetsim_cpu_riscv::RiscvCpuType;
 
 struct MockMemory {
     bytes: Vec<u8>,
+    events: Vec<&'static str>,
 }
 
 impl MockMemory {
     fn new(size: usize) -> Self {
         Self {
             bytes: vec![0; size],
+            events: Vec::new(),
         }
     }
 }
@@ -68,6 +70,11 @@ impl MemoryOps for MockMemory {
         _src: u64,
         _pa: u64,
     ) {
+        self.events.push("amo");
+    }
+
+    fn fence(&mut self) {
+        self.events.push("fence");
     }
 }
 
@@ -149,4 +156,41 @@ fn arch_state_executes_against_narrow_memory_ops() {
     state.execute(&mut memory, decode(0x0000_a183));
     assert_eq!(state.pc, 0x1008);
     assert_eq!(state.regs[3], 0x1234_5678);
+}
+
+#[test]
+fn amo_acquire_release_bits_emit_ordered_fences() {
+    fn amo_raw(f5: u32, aq: bool, rl: bool, rd: u32, rs1: u32, rs2: u32) -> u32 {
+        (f5 << 27)
+            | (u32::from(aq) << 26)
+            | (u32::from(rl) << 25)
+            | (rs2 << 20)
+            | (rs1 << 15)
+            | (2 << 12)
+            | (rd << 7)
+            | 0x2F
+    }
+    for (aq, rl, expected) in [
+        (false, false, vec!["amo"]),
+        (false, true, vec!["fence", "amo"]),
+        (true, false, vec!["amo", "fence"]),
+        (true, true, vec!["fence", "amo", "fence"]),
+    ] {
+        let raw = amo_raw(0x00, aq, rl, 3, 1, 2);
+        let insn = decode(raw);
+        assert!(matches!(
+            insn,
+            Instruction::Amo {
+                aq: decoded_aq,
+                rl: decoded_rl,
+                ..
+            } if decoded_aq == aq && decoded_rl == rl
+        ));
+        let mut arch = ArchState::new(RiscvCpuType::default(), 0);
+        arch.regs[1] = 0x100;
+        arch.regs[2] = 1;
+        let mut mem = MockMemory::new(0x200);
+        arch.execute(&mut mem, insn);
+        assert_eq!(mem.events, expected, "aq={aq} rl={rl}");
+    }
 }
