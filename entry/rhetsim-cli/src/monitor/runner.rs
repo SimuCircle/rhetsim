@@ -16,7 +16,7 @@ use tracing::{error, info, warn};
 use super::console::{drain_console, find_console, mute_console_output};
 use super::input::{current_mode, spawn_stdin, stop_stdin, take_input, InputMode, InputState};
 use super::markers::MarkerScanner;
-use super::metadata::{evidence_metadata, record_start_and_topology};
+use super::metadata::record_start_and_topology;
 use super::output::{dispatch_events, print_outcome, print_prompt, submit_line};
 use super::qmp::{handle_qmp_request, qmp_status_result, QmpPending, QmpPendingKind};
 use super::MONITOR_QUANTUM_NS;
@@ -103,15 +103,19 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
     session.attach_catalog(shared_catalog);
     session.set_label(document.name());
     session.attach_timeline(Arc::clone(&timeline));
-    let metadata = evidence_metadata(
-        document,
-        &built,
+    let metadata = rhetsim_control::EvidenceMetadata::platform(
+        preparation.manifest_digest.clone(),
+        preparation.overrides_digest.clone(),
         checker_mode,
         source,
         seed,
         Some(options.run_time_ns),
         Some(options.quantum_ns),
         options.max_reboots,
+        built.is_replayable(),
+        crate::options_generated::VERSION,
+        crate::options_generated::BUILD_COMMIT,
+        crate::options_generated::SIMULATOR_PIN,
     );
     session.set_evidence_metadata(metadata.clone());
     session.set_run_dir(run_dir.clone()).map_err(|error| {

@@ -33,7 +33,7 @@ pub use cross_model::{
     write_cross_model_evidence, CanonicalEventRecorder, CrossModelPassEvidence, FanoutTraceSink,
 };
 pub use evidence::{
-    canonical_json, canonical_sha256, EvidenceMetadata, EVIDENCE_DIGEST_ALG,
+    canonical_json, canonical_sha256, checker_mode_name, EvidenceMetadata, EVIDENCE_DIGEST_ALG,
     EVIDENCE_SCHEMA_VERSION,
 };
 pub use execute::{
@@ -49,7 +49,7 @@ pub use free_running::{
     FREE_RUNNING_TIMEBASE_HZ,
 };
 pub use machine_provider::{MachineProvider, MachineRegistry};
-pub use manifest_overrides::{apply_boot_overrides, BootOverrides};
+pub use manifest_overrides::{apply_boot_overrides, expanded_manifest_digest, BootOverrides};
 pub use metrics::{MetricsBundle, UnitModelInfo};
 pub use platform_boot::{
     initialize_scope_power, sync_domain_scope, PlatformBootBackend, PlatformBootOps,

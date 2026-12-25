@@ -169,6 +169,7 @@ pub(crate) fn help_names(outcome: &CommandOutcome) -> Vec<String> {
 pub(crate) fn test_metadata() -> EvidenceMetadata {
     let mut metadata = EvidenceMetadata {
         manifest_digest: Some(rhetsim_core::digest::sha256_prefixed(b"manifest")),
+        overrides_digest: None,
         source: Some("manifest".to_string()),
         backend: Some("platform".to_string()),
         seed: 9,

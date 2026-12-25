@@ -5,10 +5,12 @@
 //! stays a flag parser and providers/manifest remain the single execution
 //! source.
 
+use rhetsim_core::digest::{canonical_json, sha256_prefixed, JsonValue};
 use rhetsim_kit::behavior::{class_has_attach, class_has_role, AttachRole};
 use rhetsim_kit::{ComponentCatalog, ComponentRole};
 use rhetsim_manifest::manifest::{BusDesc, IrqConnectionDesc, MemTargetDesc};
 use rhetsim_virtio_api::{NetBackendKind, VIRTIO_MMIO_SIZE};
+use std::collections::BTreeMap;
 
 /// Cli flags that override a loaded manifest before expansion.
 #[derive(Clone, Debug, Default)]
@@ -58,6 +60,102 @@ impl BootOverrides {
             || self.initrd_addr.is_some()
             || self.append.is_some()
     }
+
+    /// Canonical digest of the non-default override values, if any override
+    /// was supplied. Used to record the applied CLI overrides in evidence.
+    pub fn digest(&self) -> Option<String> {
+        let mut fields = BTreeMap::new();
+        if let Some(memory) = self.memory {
+            fields.insert("memory".to_string(), JsonValue::Number(memory.to_string()));
+        }
+        if let Some(sd_image) = &self.sd_image {
+            fields.insert("sd_image".to_string(), JsonValue::String(sd_image.clone()));
+        }
+        if !self.virtio_blk.is_empty() {
+            fields.insert(
+                "virtio_blk".to_string(),
+                JsonValue::Array(
+                    self.virtio_blk
+                        .iter()
+                        .map(|disk| JsonValue::String(disk.clone()))
+                        .collect(),
+                ),
+            );
+        }
+        if self.virtio_net {
+            fields.insert("virtio_net".to_string(), JsonValue::Bool(true));
+        }
+        if let Some(backend) = &self.net_backend {
+            fields.insert(
+                "net_backend".to_string(),
+                JsonValue::String(backend.clone()),
+            );
+        }
+        if !self.pci_virtio_blk.is_empty() {
+            fields.insert(
+                "pci_virtio_blk".to_string(),
+                JsonValue::Array(
+                    self.pci_virtio_blk
+                        .iter()
+                        .map(|disk| JsonValue::String(disk.clone()))
+                        .collect(),
+                ),
+            );
+        }
+        if self.pci_virtio_net {
+            fields.insert("pci_virtio_net".to_string(), JsonValue::Bool(true));
+        }
+        if let Some(backend) = &self.pci_net_backend {
+            fields.insert(
+                "pci_net_backend".to_string(),
+                JsonValue::String(backend.clone()),
+            );
+        }
+        if let Some(firmware) = &self.firmware {
+            fields.insert("firmware".to_string(), JsonValue::String(firmware.clone()));
+        }
+        if let Some(kernel) = &self.kernel {
+            fields.insert("kernel".to_string(), JsonValue::String(kernel.clone()));
+        }
+        if let Some(initrd) = &self.initrd {
+            fields.insert("initrd".to_string(), JsonValue::String(initrd.clone()));
+        }
+        if let Some(dtb) = &self.dtb {
+            fields.insert("dtb".to_string(), JsonValue::String(dtb.clone()));
+        }
+        if let Some(addr) = self.kernel_addr {
+            fields.insert(
+                "kernel_addr".to_string(),
+                JsonValue::Number(addr.to_string()),
+            );
+        }
+        if let Some(addr) = self.dtb_addr {
+            fields.insert("dtb_addr".to_string(), JsonValue::Number(addr.to_string()));
+        }
+        if let Some(addr) = self.initrd_addr {
+            fields.insert(
+                "initrd_addr".to_string(),
+                JsonValue::Number(addr.to_string()),
+            );
+        }
+        if let Some(append) = &self.append {
+            fields.insert("append".to_string(), JsonValue::String(append.clone()));
+        }
+        if fields.is_empty() {
+            None
+        } else {
+            Some(sha256_prefixed(
+                canonical_json(&JsonValue::Object(fields)).as_bytes(),
+            ))
+        }
+    }
+}
+
+/// SHA-256 digest of an already expanded (and override-applied) manifest.
+pub fn expanded_manifest_digest(expanded: &rhetsim_manifest::ExpandedManifest) -> Option<String> {
+    let canonical = expanded.canonicalized().ok()?;
+    let toml = canonical.to_toml().ok()?;
+    Some(sha256_prefixed(toml.as_bytes()))
 }
 
 const VIRTIO_MMIO_FIRST_BASE: u64 = 0x1000_1000;

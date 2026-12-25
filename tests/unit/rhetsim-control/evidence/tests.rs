@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 fn metadata() -> EvidenceMetadata {
     let mut metadata = EvidenceMetadata {
         manifest_digest: Some(sha256_prefixed(b"manifest")),
+        overrides_digest: None,
         source: Some("scenario".to_string()),
         backend: Some("platform".to_string()),
         seed: 7,
@@ -73,14 +74,14 @@ fn canonical_json_sorts_keys_and_is_compact() {
 
 #[test]
 fn evidence_digest_excludes_observed_and_digest_fields() {
-    let metadata = metadata();
+    let base_metadata = metadata();
     let artifacts = [ArtifactRecord {
         path: "logs/guest.log".to_string(),
         bytes: 5,
         sha256: sha256_prefixed(b"hello"),
         observed: None,
     }];
-    let text = evidence_json(&input(&metadata), &artifacts).expect("evidence JSON");
+    let text = evidence_json(&input(&base_metadata), &artifacts).expect("evidence JSON");
     let value: Value = serde_json::from_str(&text).expect("parse evidence");
     assert_eq!(value["schema_version"], json!(1));
     assert_eq!(value["digest_alg"], json!("sha256"));
@@ -103,11 +104,24 @@ fn evidence_digest_excludes_observed_and_digest_fields() {
     object.remove("observed");
     assert_eq!(digest, canonical_sha256(&body));
 
-    let mut later = input(&metadata);
+    let mut later = input(&base_metadata);
     later.ended_at_unix_ns = 999;
     let later_text = evidence_json(&later, &artifacts).expect("later evidence");
     let later_value: Value = serde_json::from_str(&later_text).expect("parse later");
     assert_eq!(later_value["digest"], value["digest"]);
+
+    // overrides_digest is additive: omitted when no overrides were applied so
+    // existing evidence digests remain stable, and recorded when present.
+    assert!(value["replay"].get("overrides_digest").is_none());
+    let mut with_overrides = metadata();
+    with_overrides.overrides_digest = Some(sha256_prefixed(b"overrides"));
+    let override_text =
+        evidence_json(&input(&with_overrides), &artifacts).expect("override evidence");
+    let override_value: Value = serde_json::from_str(&override_text).expect("parse overrides");
+    assert_eq!(
+        override_value["replay"]["overrides_digest"],
+        json!(sha256_prefixed(b"overrides"))
+    );
 }
 
 #[test]
@@ -137,4 +151,19 @@ fn report_is_deterministic_and_lists_artifacts() {
     assert!(report.contains("logs/guest.log"));
     assert!(report.contains(&sha256_prefixed(b"hello")));
     assert_eq!(report, report_markdown(&input(&metadata), &artifacts));
+}
+
+#[test]
+fn canonical_json_matches_serde_json_escaping_for_control_characters() {
+    let control: String = (0u8..=0x1f).map(char::from).collect();
+    let text = format!("{control}\"\\/中文");
+    let value = json!({"text": text});
+    assert_eq!(
+        canonical_json(&value),
+        serde_json::to_string(&json!({"text": text})).expect("serde_json string")
+    );
+    assert_eq!(
+        canonical_json(&json!({"text": "\u{0008}\u{000c}"})),
+        r#"{"text":"\b\f"}"#
+    );
 }

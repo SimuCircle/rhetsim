@@ -1,7 +1,6 @@
 //! Monitor evidence metadata and deterministic topology event recording.
 
 use rhetsim_control::{Audience, BuiltPlatform, EvidenceMetadata, Session};
-use rhetsim_core::checker::CheckerMode;
 use rhetsim_manifest::ManifestDocument;
 
 /// Build the session IP registry from startup-preloaded packages.
@@ -102,83 +101,5 @@ pub fn record_start_and_topology(
 
 pub fn manifest_digest(document: &ManifestDocument) -> Option<String> {
     let expanded = crate::expand_document(document).ok()?;
-    let canonical = expanded.canonicalized().ok()?;
-    let toml = canonical.to_toml().ok()?;
-    Some(rhetsim_core::digest::sha256_prefixed(toml.as_bytes()))
-}
-
-pub fn checker_mode_name(mode: CheckerMode) -> &'static str {
-    match mode {
-        CheckerMode::Off => "off",
-        CheckerMode::Warn => "warn",
-        CheckerMode::Fail => "fail",
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn evidence_metadata(
-    document: &ManifestDocument,
-    built: &BuiltPlatform,
-    checker_mode: CheckerMode,
-    source: Option<&str>,
-    seed: u64,
-    run_time_ns: Option<u64>,
-    quantum_ns: Option<u64>,
-    max_reboots: u64,
-) -> EvidenceMetadata {
-    evidence_metadata_with_replayable(
-        document,
-        checker_mode,
-        source,
-        seed,
-        run_time_ns,
-        quantum_ns,
-        max_reboots,
-        built.is_replayable(),
-    )
-}
-
-/// Build evidence metadata with an explicit replayability flag (used for
-/// aborted batch runs where no realized platform is available).
-#[allow(clippy::too_many_arguments)]
-pub fn evidence_metadata_with_replayable(
-    document: &ManifestDocument,
-    checker_mode: CheckerMode,
-    source: Option<&str>,
-    seed: u64,
-    run_time_ns: Option<u64>,
-    quantum_ns: Option<u64>,
-    max_reboots: u64,
-    replayable: bool,
-) -> EvidenceMetadata {
-    let mut metadata = EvidenceMetadata {
-        manifest_digest: manifest_digest(document),
-        source: source.map(str::to_string),
-        backend: Some("platform".to_string()),
-        seed,
-        checker_mode: Some(checker_mode_name(checker_mode).to_string()),
-        run_time_ns,
-        quantum_ns,
-        max_reboots,
-        replayable,
-        component_pins: std::collections::BTreeMap::new(),
-        env: std::collections::BTreeMap::new(),
-    };
-    metadata.component_pins.insert(
-        "rhetsim".to_string(),
-        crate::options_generated::BUILD_COMMIT.to_string(),
-    );
-    metadata.env.insert(
-        "RHETSIM_BUILD_VERSION".to_string(),
-        crate::options_generated::VERSION.to_string(),
-    );
-    metadata.env.insert(
-        "RHETSIM_BUILD_COMMIT".to_string(),
-        crate::options_generated::BUILD_COMMIT.to_string(),
-    );
-    metadata.env.insert(
-        "RHETSIM_SIMULATOR_PIN".to_string(),
-        crate::options_generated::SIMULATOR_PIN.to_string(),
-    );
-    metadata
+    rhetsim_control::expanded_manifest_digest(&expanded)
 }

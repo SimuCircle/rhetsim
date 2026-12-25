@@ -300,3 +300,94 @@ fn parse_commands_accepts_multi_word_names() {
     assert_eq!(expected.commands[0].args, json!({}));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn rewrite_evidence(path: &Path, update: impl FnOnce(&mut Value)) {
+    let mut document: Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("read evidence"))
+            .expect("parse");
+    update(&mut document);
+    let mut body = document.clone();
+    let object = body.as_object_mut().expect("object");
+    object.remove("digest");
+    object.remove("digest_alg");
+    object.remove("observed");
+    let digest = canonical_sha256(&body);
+    let object = document.as_object_mut().expect("object");
+    object.insert("digest_alg".to_string(), json!("sha256"));
+    object.insert("digest".to_string(), json!(digest));
+    object.insert("observed".to_string(), json!({"host": "x"}));
+    std::fs::write(
+        path,
+        serde_json::to_string_pretty(&document).expect("serialize"),
+    )
+    .expect("write evidence");
+}
+
+#[test]
+fn control_character_events_keep_canonical_timeline_digest_replayable() {
+    let dir = temp_dir("control-chars");
+    let detail = "state=\u{0008}\u{000c}";
+    let path = write_bundle(&dir, 7, detail, true, true);
+    let jsonl = std::fs::read_to_string(dir.join("timeline.jsonl")).expect("read timeline");
+    assert!(jsonl.contains("\\b"), "{jsonl}");
+    assert!(jsonl.contains("\\f"), "{jsonl}");
+    let expected = ReplayEvidence::load(&path).expect("load control-character timeline");
+    assert!(expected
+        .timeline_events
+        .iter()
+        .any(|event| event.detail == detail));
+    let comparison = compare(&expected, &expected.clone());
+    assert!(
+        comparison.matched,
+        "control-character digest must round-trip"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn rejects_timeline_paths_outside_evidence_bundle() {
+    let dir = temp_dir("timeline-path");
+    let path = write_bundle(&dir, 7, "state=destroyed", true, true);
+    let outside = dir.join("outside.jsonl");
+    std::fs::write(&outside, "{}\n").expect("write outside file");
+    let outside_text = outside.to_string_lossy().into_owned();
+    for bad in [
+        outside_text,
+        "../outside.jsonl".to_string(),
+        "nested/../../outside.jsonl".to_string(),
+    ] {
+        rewrite_evidence(&path, |document| {
+            document["timeline"]["path"] = json!(bad);
+        });
+        let error = ReplayEvidence::load(&path).expect_err("escape must be rejected");
+        assert!(
+            error.to_string().contains("escapes the bundle"),
+            "{bad}: {error}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn compare_reports_override_digest_divergence() {
+    let dir_a = temp_dir("overrides-a");
+    let dir_b = temp_dir("overrides-b");
+    let path_a = write_bundle(&dir_a, 7, "state=destroyed", true, true);
+    rewrite_evidence(&path_a, |document| {
+        document["replay"]["overrides_digest"] = json!("sha256:overrides");
+    });
+    let expected = ReplayEvidence::load(&path_a).expect("load override evidence");
+    assert_eq!(
+        expected.overrides_digest.as_deref(),
+        Some("sha256:overrides")
+    );
+    let actual =
+        ReplayEvidence::load(&write_bundle(&dir_b, 7, "state=destroyed", true, true)).unwrap();
+    let comparison = compare(&expected, &actual);
+    assert!(!comparison.matched);
+    let diff = comparison.first_divergence.expect("override digest diff");
+    assert_eq!(diff.kind, "replay_input");
+    assert_eq!(diff.field.as_deref(), Some("overrides_digest"));
+    let _ = std::fs::remove_dir_all(dir_a);
+    let _ = std::fs::remove_dir_all(dir_b);
+}

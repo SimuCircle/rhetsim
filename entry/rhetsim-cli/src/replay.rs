@@ -390,7 +390,7 @@ pub fn run(
         }
     };
     let document = &preparation.document;
-    let actual_manifest_digest = monitor::manifest_digest(document);
+    let actual_manifest_digest = preparation.manifest_digest.clone();
     if expected.manifest_digest != actual_manifest_digest {
         let comparison = error_comparison(
             &expected,
@@ -401,6 +401,31 @@ pub fn run(
                 "replay input 'manifest_digest' differs: expected {}, actual {}",
                 json!(expected.manifest_digest),
                 json!(actual_manifest_digest)
+            ),
+        );
+        let message = comparison.mismatch_message();
+        let replay_value = comparison.to_json();
+        return ReplayRun {
+            replay: replay_value,
+            executed: false,
+            passed: false,
+            exit_code: EXIT_RUNTIME,
+            checker_mode: Some(checker_mode),
+            comparison: Some(comparison),
+            result: Err(CliError::runtime(message)),
+        };
+    }
+    let actual_overrides_digest = preparation.overrides_digest.clone();
+    if expected.overrides_digest != actual_overrides_digest {
+        let comparison = error_comparison(
+            &expected,
+            "overrides_digest",
+            json!(expected.overrides_digest),
+            json!(actual_overrides_digest),
+            format!(
+                "replay input 'overrides_digest' differs: expected {}, actual {}",
+                json!(expected.overrides_digest),
+                json!(actual_overrides_digest)
             ),
         );
         let message = comparison.mismatch_message();
@@ -504,15 +529,19 @@ pub fn run(
     session.attach_catalog(shared_catalog);
     session.set_label(document.name());
     session.attach_timeline(Arc::clone(&timeline));
-    let mut metadata = monitor::evidence_metadata(
-        document,
-        &built,
+    let mut metadata = rhetsim_control::EvidenceMetadata::platform(
+        preparation.manifest_digest.clone(),
+        preparation.overrides_digest.clone(),
         checker_mode,
         Some(source_kind(source)),
         expected.seed,
         expected.run_time_ns,
         expected.quantum_ns,
         expected.max_reboots,
+        built.is_replayable(),
+        crate::options_generated::VERSION,
+        crate::options_generated::BUILD_COMMIT,
+        crate::options_generated::SIMULATOR_PIN,
     );
     // The source kind is a metadata label; keep the original bundle's label so
     // replaying a manifest-scoped bundle through the shared `run` command still

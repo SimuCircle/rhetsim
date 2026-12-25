@@ -20,9 +20,10 @@ pub const MONITOR_QUANTUM_NS: u64 = 1_000_000;
 pub use console::find_console;
 pub use markers::MarkerScanner;
 pub use metadata::{
-    checker_mode_name, evidence_metadata, evidence_metadata_with_replayable, manifest_digest,
-    prepare_ip_session, record_preloaded_ips, record_start_and_topology,
+    manifest_digest, prepare_ip_session, record_preloaded_ips, record_start_and_topology,
 };
+pub use rhetsim_control::evidence::checker_mode_name;
+pub use rhetsim_control::manifest_overrides::expanded_manifest_digest;
 // Keep the original crate-visible monitor path for event helpers.
 #[allow(unused_imports)]
 pub(crate) use output::{dispatch_events, event_json};

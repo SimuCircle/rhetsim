@@ -10,7 +10,7 @@ use crate::evidence::{canonical_json, canonical_sha256};
 use rhetsim_core::digest::sha256_prefixed;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 /// Replay evidence schema version.
 pub const REPLAY_SCHEMA_VERSION: u32 = 1;
@@ -183,8 +183,10 @@ pub struct ReplayEvidence {
     pub replayable: bool,
     /// Manifest name.
     pub manifest_name: String,
-    /// Canonical manifest/scenario digest.
+    /// Canonical manifest/scenario digest after CLI overrides.
     pub manifest_digest: Option<String>,
+    /// Digest of the CLI overrides applied to the manifest, if any.
+    pub overrides_digest: Option<String>,
     /// Source kind (`manifest`, `scenario`, `quick`).
     pub source: Option<String>,
     /// Execution backend label.
@@ -292,6 +294,10 @@ impl ReplayEvidence {
             .and_then(Value::as_str)
             .map(str::to_string);
         let replay = object.get("replay").and_then(Value::as_object);
+        let overrides_digest = replay
+            .and_then(|replay| replay.get("overrides_digest"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let backend = replay
             .and_then(|replay| replay.get("backend"))
             .and_then(Value::as_str)
@@ -333,13 +339,11 @@ impl ReplayEvidence {
             .and_then(|timeline| timeline.get("digest"))
             .and_then(Value::as_str)
             .map(str::to_string);
-        let timeline_path = if Path::new(timeline_rel).is_absolute() {
-            PathBuf::from(timeline_rel)
-        } else {
-            path.parent()
-                .unwrap_or_else(|| Path::new(""))
-                .join(timeline_rel)
-        };
+        let timeline_relative = safe_artifact_path(timeline_rel)?;
+        let timeline_path = path
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .join(timeline_relative);
 
         let mut timeline_present = false;
         let mut timeline_digest = summary_digest.clone();
@@ -408,6 +412,7 @@ impl ReplayEvidence {
             replayable,
             manifest_name,
             manifest_digest,
+            overrides_digest,
             source,
             backend,
             seed,
@@ -840,6 +845,7 @@ impl ReplayComparison {
 fn input_values(evidence: &ReplayEvidence, field: &str) -> Value {
     match field {
         "manifest_digest" => json!(evidence.manifest_digest),
+        "overrides_digest" => json!(evidence.overrides_digest),
         "manifest_name" => json!(evidence.manifest_name),
         "source" => json!(evidence.source),
         "backend" => json!(evidence.backend),
@@ -855,6 +861,7 @@ fn input_values(evidence: &ReplayEvidence, field: &str) -> Value {
 
 const INPUT_FIELDS: &[&str] = &[
     "manifest_digest",
+    "overrides_digest",
     "manifest_name",
     "source",
     "backend",

@@ -1,6 +1,7 @@
 //! A6 evidence schema v1: canonical JSON, SHA-256 digest and report rendering.
 
-use rhetsim_core::digest::sha256_prefixed;
+use rhetsim_core::checker::CheckerMode;
+use rhetsim_core::digest::{canonical_json as core_canonical_json, sha256_prefixed, JsonValue};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -14,6 +15,8 @@ pub const EVIDENCE_DIGEST_ALG: &str = "sha256";
 pub struct EvidenceMetadata {
     /// SHA-256 digest of the canonical manifest/scenario (`sha256:<hex>`).
     pub manifest_digest: Option<String>,
+    /// SHA-256 digest of the CLI overrides applied to the manifest, if any.
+    pub overrides_digest: Option<String>,
     /// Source kind (`manifest`, `scenario` or `quick`).
     pub source: Option<String>,
     /// Execution route/backend label.
@@ -36,10 +39,69 @@ pub struct EvidenceMetadata {
     pub env: BTreeMap<String, String>,
 }
 
+impl EvidenceMetadata {
+    /// Build platform-run metadata with CLI build provenance.
+    #[allow(clippy::too_many_arguments)]
+    pub fn platform(
+        manifest_digest: Option<String>,
+        overrides_digest: Option<String>,
+        checker_mode: CheckerMode,
+        source: Option<&str>,
+        seed: u64,
+        run_time_ns: Option<u64>,
+        quantum_ns: Option<u64>,
+        max_reboots: u64,
+        replayable: bool,
+        build_version: &str,
+        build_commit: &str,
+        simulator_pin: &str,
+    ) -> Self {
+        let mut metadata = Self {
+            manifest_digest,
+            overrides_digest,
+            source: source.map(str::to_string),
+            backend: Some("platform".to_string()),
+            seed,
+            checker_mode: Some(checker_mode_name(checker_mode).to_string()),
+            run_time_ns,
+            quantum_ns,
+            max_reboots,
+            replayable,
+            component_pins: BTreeMap::new(),
+            env: BTreeMap::new(),
+        };
+        metadata
+            .component_pins
+            .insert("rhetsim".to_string(), build_commit.to_string());
+        metadata.env.insert(
+            "RHETSIM_BUILD_VERSION".to_string(),
+            build_version.to_string(),
+        );
+        metadata
+            .env
+            .insert("RHETSIM_BUILD_COMMIT".to_string(), build_commit.to_string());
+        metadata.env.insert(
+            "RHETSIM_SIMULATOR_PIN".to_string(),
+            simulator_pin.to_string(),
+        );
+        metadata
+    }
+}
+
+/// Stable checker mode label recorded in evidence.
+pub fn checker_mode_name(mode: CheckerMode) -> &'static str {
+    match mode {
+        CheckerMode::Off => "off",
+        CheckerMode::Warn => "warn",
+        CheckerMode::Fail => "fail",
+    }
+}
+
 impl Default for EvidenceMetadata {
     fn default() -> Self {
         Self {
             manifest_digest: None,
+            overrides_digest: None,
             source: None,
             backend: None,
             seed: 0,
@@ -113,49 +175,27 @@ pub struct EvidenceInput<'a> {
 
 /// Render deterministic compact canonical JSON with sorted object keys.
 pub fn canonical_json(value: &Value) -> String {
-    let mut out = String::new();
-    write_canonical(value, &mut out);
-    out
+    core_canonical_json(&json_value(value))
+}
+
+fn json_value(value: &Value) -> JsonValue {
+    match value {
+        Value::Null => JsonValue::Null,
+        Value::Bool(flag) => JsonValue::Bool(*flag),
+        Value::Number(number) => JsonValue::Number(number.to_string()),
+        Value::String(text) => JsonValue::String(text.clone()),
+        Value::Array(items) => JsonValue::Array(items.iter().map(json_value).collect()),
+        Value::Object(map) => JsonValue::Object(
+            map.iter()
+                .map(|(key, item)| (key.clone(), json_value(item)))
+                .collect(),
+        ),
+    }
 }
 
 /// SHA-256 digest (`sha256:<hex>`) of the canonical JSON form of `value`.
 pub fn canonical_sha256(value: &Value) -> String {
     sha256_prefixed(canonical_json(value).as_bytes())
-}
-
-fn write_canonical(value: &Value, out: &mut String) {
-    match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
-        Value::Number(number) => out.push_str(&number.to_string()),
-        Value::String(text) => {
-            out.push_str(&serde_json::to_string(text).expect("serialize JSON string"))
-        }
-        Value::Array(items) => {
-            out.push('[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                write_canonical(item, out);
-            }
-            out.push(']');
-        }
-        Value::Object(map) => {
-            let mut entries: Vec<_> = map.iter().collect();
-            entries.sort_by_key(|(left, _)| *left);
-            out.push('{');
-            for (index, (key, item)) in entries.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                out.push_str(&serde_json::to_string(key).expect("serialize JSON key"));
-                out.push(':');
-                write_canonical(item, out);
-            }
-            out.push('}');
-        }
-    }
 }
 
 fn exit_status(complete: bool, exit_code: i32) -> &'static str {
@@ -331,6 +371,19 @@ pub fn evidence_json_with_observed(
         })
         .collect();
     let status = exit_status(input.complete, input.exit_code);
+    let mut replay_json = json!({
+        "backend": input.metadata.backend,
+        "seed": input.metadata.seed,
+        "checker_mode": input.metadata.checker_mode,
+        "run_time_ns": input.metadata.run_time_ns,
+        "quantum_ns": input.metadata.quantum_ns,
+        "max_reboots": input.metadata.max_reboots,
+        "component_pins": input.metadata.component_pins,
+        "env": input.metadata.env,
+    });
+    if let Some(digest) = &input.metadata.overrides_digest {
+        replay_json["overrides_digest"] = json!(digest);
+    }
     let mut document = json!({
         "schema_version": EVIDENCE_SCHEMA_VERSION,
         "complete": input.complete,
@@ -340,16 +393,7 @@ pub fn evidence_json_with_observed(
             "digest": input.metadata.manifest_digest,
             "source": input.metadata.source,
         },
-        "replay": {
-            "backend": input.metadata.backend,
-            "seed": input.metadata.seed,
-            "checker_mode": input.metadata.checker_mode,
-            "run_time_ns": input.metadata.run_time_ns,
-            "quantum_ns": input.metadata.quantum_ns,
-            "max_reboots": input.metadata.max_reboots,
-            "component_pins": input.metadata.component_pins,
-            "env": input.metadata.env,
-        },
+        "replay": replay_json,
         "session": {
             "state": input.state,
             "steps": input.steps,

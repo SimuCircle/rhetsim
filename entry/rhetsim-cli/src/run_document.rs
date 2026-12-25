@@ -492,7 +492,7 @@ fn run_document_inner(
             let exit_code = i32::from(checker_failed || finish_result.is_err());
             let evidence_result = match &run_dir {
                 Some(run_dir) if batch_evidence => finalize_batch_evidence(
-                    document,
+                    &preparation,
                     source,
                     parsed,
                     None,
@@ -529,7 +529,7 @@ fn run_document_inner(
         }
         Err(rhetsim_control::execute::ExecuteError::Build(error)) => {
             record_partial_batch_evidence(
-                document,
+                &preparation,
                 source,
                 parsed,
                 checker_mode,
@@ -544,7 +544,7 @@ fn run_document_inner(
         }
         Err(rhetsim_control::execute::ExecuteError::StartScope(error)) => {
             record_partial_batch_evidence(
-                document,
+                &preparation,
                 source,
                 parsed,
                 checker_mode,
@@ -559,7 +559,7 @@ fn run_document_inner(
         }
         Err(rhetsim_control::execute::ExecuteError::Run(error)) => {
             record_partial_batch_evidence(
-                document,
+                &preparation,
                 source,
                 parsed,
                 checker_mode,
@@ -580,7 +580,7 @@ fn run_document_inner(
         }
         Err(rhetsim_control::execute::ExecuteError::Boot(error)) => {
             record_partial_batch_evidence(
-                document,
+                &preparation,
                 source,
                 parsed,
                 checker_mode,
@@ -614,7 +614,7 @@ fn batch_run_dir(document: &ManifestDocument, parsed: &crate::cli::args::ParsedA
 
 #[allow(clippy::too_many_arguments)]
 fn finalize_batch_evidence(
-    document: &ManifestDocument,
+    preparation: &boot::platform::RunPreparation,
     source: &rhetsim_control::ManifestSource,
     _parsed: &crate::cli::args::ParsedArgs,
     source_override: Option<&str>,
@@ -631,28 +631,22 @@ fn finalize_batch_evidence(
     exit_code: i32,
     complete: bool,
 ) -> Result<(), cli::CliError> {
-    let metadata = match built {
-        Some(built) => monitor::evidence_metadata(
-            document,
-            built,
-            checker_mode,
-            source_override.or(Some(source_kind(source))),
-            seed,
-            Some(run_time_ns),
-            Some(quantum_ns),
-            max_reboots,
-        ),
-        None => monitor::evidence_metadata_with_replayable(
-            document,
-            checker_mode,
-            source_override.or(Some(source_kind(source))),
-            seed,
-            Some(run_time_ns),
-            Some(quantum_ns),
-            max_reboots,
-            false,
-        ),
-    };
+    let document = &preparation.document;
+    let replayable = built.is_some_and(BuiltPlatform::is_replayable);
+    let metadata = rhetsim_control::EvidenceMetadata::platform(
+        preparation.manifest_digest.clone(),
+        preparation.overrides_digest.clone(),
+        checker_mode,
+        source_override.or(Some(source_kind(source))),
+        seed,
+        Some(run_time_ns),
+        Some(quantum_ns),
+        max_reboots,
+        replayable,
+        crate::options_generated::VERSION,
+        crate::options_generated::BUILD_COMMIT,
+        crate::options_generated::SIMULATOR_PIN,
+    );
     let (ip_session, preloaded_ips) = monitor::prepare_ip_session().map_err(|error| {
         cli::CliError::runtime(format!("prepare IP session for batch evidence: {error}"))
     })?;
@@ -706,7 +700,6 @@ pub(crate) fn replay_batch_run(
     quantum_ns: u64,
     run_dir: &RunDir,
 ) -> Result<(), cli::CliError> {
-    let document = &preparation.document;
     let timeline = rhetsim_core::time::Timeline::handle(seed);
     let options = rhetsim_control::execute::RunOptions {
         run_time_ns,
@@ -737,7 +730,7 @@ pub(crate) fn replay_batch_run(
     let checker_failed = checker_bundle.failed();
     let exit_code = i32::from(checker_failed || finish_result.is_err());
     finalize_batch_evidence(
-        document,
+        preparation,
         source,
         parsed,
         source_override,
@@ -767,7 +760,7 @@ pub(crate) fn replay_batch_run(
 
 #[allow(clippy::too_many_arguments)]
 fn record_partial_batch_evidence(
-    document: &ManifestDocument,
+    preparation: &boot::platform::RunPreparation,
     source: &rhetsim_control::ManifestSource,
     parsed: &crate::cli::args::ParsedArgs,
     checker_mode: CheckerMode,
@@ -782,7 +775,7 @@ fn record_partial_batch_evidence(
         return;
     };
     if let Err(error) = finalize_batch_evidence(
-        document,
+        preparation,
         source,
         parsed,
         None,

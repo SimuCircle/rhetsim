@@ -165,3 +165,38 @@ fn empty_initrd_override_clears_manifest_default() {
     assert_eq!(boot.initrd, None);
     assert_eq!(boot.initrd_addr, None);
 }
+
+#[test]
+fn boot_override_digest_and_expanded_digest_track_overrides() {
+    assert_eq!(BootOverrides::default().digest(), None);
+
+    let catalog = catalog();
+    let base = expanded_manifest(true);
+    let base_digest = rhetsim_cli::monitor::expanded_manifest_digest(&base).expect("base digest");
+
+    let memory = BootOverrides {
+        memory: Some(0x0800_0000),
+        ..BootOverrides::default()
+    };
+    let memory_digest = memory.digest().expect("memory override digest");
+    assert!(memory_digest.starts_with("sha256:"));
+    let mut memory_manifest = base.clone();
+    apply_boot_overrides(&mut memory_manifest, &memory, &catalog).expect("memory override");
+    let memory_manifest_digest =
+        rhetsim_cli::monitor::expanded_manifest_digest(&memory_manifest).expect("memory digest");
+    assert_ne!(base_digest, memory_manifest_digest);
+    assert_ne!(memory_digest, base_digest);
+
+    let append = BootOverrides {
+        append: Some("console=ttyS0".to_string()),
+        ..BootOverrides::default()
+    };
+    let append_digest = append.digest().expect("append override digest");
+    assert_ne!(memory_digest, append_digest);
+    let mut append_manifest = base.clone();
+    apply_boot_overrides(&mut append_manifest, &append, &catalog).expect("append override");
+    let append_manifest_digest =
+        rhetsim_cli::monitor::expanded_manifest_digest(&append_manifest).expect("append digest");
+    assert_ne!(base_digest, append_manifest_digest);
+    assert_ne!(memory_manifest_digest, append_manifest_digest);
+}

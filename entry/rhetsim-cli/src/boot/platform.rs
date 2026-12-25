@@ -154,6 +154,10 @@ pub struct RunPreparation {
     pub(crate) canonical: Option<Arc<rhetsim_control::CanonicalEventRecorder>>,
     pub(crate) expanded: Option<Arc<ExpandedManifest>>,
     pub(crate) boot: Option<Arc<PreparedBoot>>,
+    /// Digest of the effective manifest after applied CLI overrides.
+    pub manifest_digest: Option<String>,
+    /// Digest of the applied CLI overrides, if any.
+    pub overrides_digest: Option<String>,
     /// Explicit `-m` memory override for DTB memory-node patching.
     pub(crate) memory_override: Option<u64>,
     buffers: Arc<Mutex<OutputBuffers>>,
@@ -189,6 +193,8 @@ impl RunPreparation {
             let catalog = crate::catalog().map_err(crate::cli::CliError::runtime)?;
             rhetsim_control::apply_boot_overrides(&mut expanded, &overrides, &catalog)
                 .map_err(crate::cli::CliError::usage)?;
+            let manifest_digest = crate::monitor::expanded_manifest_digest(&expanded);
+            let overrides_digest = overrides.digest();
             let memory_override = overrides.memory;
             let expanded = Arc::new(expanded);
             let plan = boot_plan(&expanded, manifest_dir).map_err(crate::cli::CliError::runtime)?;
@@ -233,17 +239,22 @@ impl RunPreparation {
                 canonical,
                 expanded: Some(expanded),
                 boot: Some(Arc::new(prep)),
+                manifest_digest,
+                overrides_digest,
                 memory_override,
                 buffers,
                 shared: Some(shared),
             })
         } else {
+            let manifest_digest = crate::monitor::manifest_digest(&document);
             Ok(Self {
                 document,
                 manifest_dir: manifest_dir.to_path_buf(),
                 canonical,
                 expanded: None,
                 boot: None,
+                manifest_digest,
+                overrides_digest: None,
                 memory_override: None,
                 buffers: Arc::new(Mutex::new(buffers)),
                 shared: None,

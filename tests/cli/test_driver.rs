@@ -825,3 +825,203 @@ fn test_replay_skips_partial_and_non_replayable_evidence() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn replay_guard_uses_effective_manifest_and_override_digests() {
+    use rhetsim_cli::boot::platform::{BootPreparationOptions, RunPreparation};
+    use rhetsim_cli::cli::args::ParsedArgs;
+    use rhetsim_cli::cli::logging::Options as DiagOptions;
+
+    let dir = temp_dir("override-replay");
+    let manifest = r#"schema_version = 2
+name = "override-digest"
+
+[boot]
+firmware = "missing.bin"
+
+[[domains]]
+id = "root"
+
+[[domains.units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+
+[domains.units.config]
+base = 2147483648
+size = 1048576
+
+[[domains.units]]
+id = "clint0"
+kind = "rhetsim-intc-clint"
+
+[[domains.units]]
+id = "plic0"
+kind = "rhetsim-intc-plic"
+
+[[domains.units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+
+[[domains.units]]
+id = "rv-core0"
+kind = "rhetsim-cpu-riscv"
+"#;
+    let manifest_path = dir.join("boot.toml");
+    std::fs::write(&manifest_path, manifest).expect("write manifest");
+    let document = rhetsim_manifest::load_document_from_str(manifest)
+        .expect("parse manifest")
+        .document;
+    let parsed = ParsedArgs::parse(&[
+        "rhetsim".to_string(),
+        manifest_path.to_string_lossy().into_owned(),
+        "--batch".to_string(),
+        "-m".to_string(),
+        "128M".to_string(),
+    ])
+    .expect("parse args");
+    let diag = DiagOptions {
+        level: rhetsim_core::diag::LogLevel::Error,
+        log_file: None,
+        trace: Vec::new(),
+        trace_file: None,
+    };
+    let preparation = RunPreparation::new(
+        &document,
+        &dir,
+        &parsed,
+        &diag,
+        BootPreparationOptions::default(),
+        None,
+    )
+    .expect("prepare manifest");
+    let manifest_digest = preparation
+        .manifest_digest
+        .clone()
+        .expect("effective digest");
+    let overrides_digest = preparation
+        .overrides_digest
+        .clone()
+        .expect("override digest");
+
+    let timeline = rhetsim_core::time::Timeline::new(7);
+    let timeline_text = timeline.to_jsonl();
+    std::fs::write(dir.join("timeline.jsonl"), &timeline_text).expect("write timeline");
+    let timeline_sha = rhetsim_core::digest::sha256_prefixed(timeline_text.as_bytes());
+    let mut evidence = serde_json::json!({
+        "schema_version": 1,
+        "complete": true,
+        "replayable": true,
+        "manifest": {
+            "name": "override-digest",
+            "digest": manifest_digest,
+            "source": "manifest",
+        },
+        "replay": {
+            "backend": "platform",
+            "seed": 7,
+            "checker_mode": "off",
+            "run_time_ns": 1000,
+            "quantum_ns": 100,
+            "max_reboots": 0,
+            "overrides_digest": overrides_digest,
+            "component_pins": {},
+            "env": {},
+        },
+        "session": {
+            "state": "destroyed",
+            "steps": 0,
+            "simulated_ns": 0,
+            "command_count": 0,
+            "event_count": 0,
+            "exit_code": 0,
+            "exit_status": "ok",
+        },
+        "commands": [],
+        "artifacts": [{
+            "path": "timeline.jsonl",
+            "bytes": timeline_text.len(),
+            "sha256": timeline_sha,
+        }],
+        "timeline": {
+            "path": "timeline.jsonl",
+            "digest": timeline.canonical_sha256(),
+            "events": 0,
+            "canonical": 0,
+            "observed": 0,
+        },
+    });
+    let sign = |document: &mut serde_json::Value| {
+        let mut body = document.clone();
+        let object = body.as_object_mut().expect("object");
+        object.remove("digest");
+        object.remove("digest_alg");
+        object.remove("observed");
+        let digest = rhetsim_control::canonical_sha256(&body);
+        let object = document.as_object_mut().expect("object");
+        object.insert("digest_alg".to_string(), serde_json::json!("sha256"));
+        object.insert("digest".to_string(), serde_json::json!(digest));
+        object.insert("observed".to_string(), serde_json::json!({}));
+    };
+    sign(&mut evidence);
+    let evidence_path = dir.join("evidence.json");
+    std::fs::write(
+        &evidence_path,
+        serde_json::to_string_pretty(&evidence).expect("serialize evidence"),
+    )
+    .expect("write evidence");
+
+    // Different memory override: effective manifest digest mismatch stops
+    // replay before platform realization.
+    let mismatch = Command::new(support::cli_bin())
+        .arg("run")
+        .arg(&manifest_path)
+        .arg("--replay")
+        .arg(&evidence_path)
+        .arg("-m")
+        .arg("64M")
+        .output()
+        .expect("run replay mismatch");
+    assert_eq!(mismatch.status.code(), Some(1), "{}", stderr(&mismatch));
+    let text = stderr(&mismatch);
+    assert!(text.contains("manifest_digest"), "{text}");
+
+    // Same override reaches the bundle digest checks; only the missing
+    // firmware asset fails afterwards.
+    let matched = Command::new(support::cli_bin())
+        .arg("run")
+        .arg(&manifest_path)
+        .arg("--replay")
+        .arg(&evidence_path)
+        .arg("-m")
+        .arg("128M")
+        .output()
+        .expect("run replay same override");
+    let text = stderr(&matched);
+    assert!(
+        !text.contains("replay input") && !text.contains("overrides_digest"),
+        "{text}"
+    );
+
+    // Tampering the recorded override digest is rejected explicitly even
+    // when the effective manifest digest matches.
+    evidence["replay"]["overrides_digest"] = serde_json::json!("sha256:other");
+    sign(&mut evidence);
+    std::fs::write(
+        &evidence_path,
+        serde_json::to_string_pretty(&evidence).expect("serialize evidence"),
+    )
+    .expect("rewrite evidence");
+    let tampered = Command::new(support::cli_bin())
+        .arg("run")
+        .arg(&manifest_path)
+        .arg("--replay")
+        .arg(&evidence_path)
+        .arg("-m")
+        .arg("128M")
+        .output()
+        .expect("run replay override mismatch");
+    assert_eq!(tampered.status.code(), Some(1), "{}", stderr(&tampered));
+    let text = stderr(&tampered);
+    assert!(text.contains("overrides_digest"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
