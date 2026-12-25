@@ -249,39 +249,82 @@ where
                 .timeline
                 .as_ref()
                 .map(|_| HostTimeBridge::new(scheduler.now_ns()));
-            if let Err(error) = built.platform.sync_boundaries(scheduler.now_ns()) {
-                on_checker(built.checker.as_ref());
-                return Err(ExecuteError::Run(error.to_string()));
-            }
-            let result = scheduler.run_until(options.run_time_ns, options.quantum_ns, || {
+            let mut quanta = 0u64;
+            let mut elapsed_ns = 0u64;
+            let mut remaining = options.run_time_ns;
+            while remaining > 0 {
                 if pending_exit.is_none() {
                     pending_exit = built.take_exit_request();
                 }
-                pending_exit.is_some()
-            });
-            match result {
-                Ok(stats) => {
-                    total_steps = total_steps.saturating_add(stats.quanta_executed);
-                    info!(target: "sched", "Simulation complete:");
-                    info!(target: "sched", "  Quanta executed: {}", stats.quanta_executed);
-                    info!(target: "sched", "  Total ns elapsed: {}", stats.total_ns_elapsed);
-                    if let (Some(timeline), Some(bridge)) = (&options.timeline, &host_bridge) {
-                        let (host_ns, sim_ns) = bridge.observe();
-                        {
-                            let mut timeline = timeline.lock_or_recover();
-                            let _ = timeline.record_observed_domain_sample(
-                                sim_ns,
-                                ClockDomain::KvmHost,
-                                sim_ns,
-                                "kvm.host_sample",
-                                format!("host_elapsed_ns={host_ns} sim_ns={sim_ns}"),
-                            );
-                        }
-                    }
+                if pending_exit.is_some() {
+                    break;
                 }
-                Err(error) => {
+                let now = scheduler.now_ns();
+                if let Err(error) = built.platform.sync_boundaries(now) {
                     on_checker(built.checker.as_ref());
                     return Err(ExecuteError::Run(error.to_string()));
+                }
+                let mut budget = remaining.min(options.quantum_ns.max(1));
+                if let Some(next) = built.platform.next_boundary_event_ns() {
+                    let cap = next.saturating_sub(now);
+                    if cap > 0 && cap < budget {
+                        budget = cap;
+                    }
+                }
+                let result = scheduler.run_until(budget, options.quantum_ns, || {
+                    if pending_exit.is_none() {
+                        pending_exit = built.take_exit_request();
+                    }
+                    pending_exit.is_some()
+                });
+                match result {
+                    Ok(stats) => {
+                        quanta = quanta.saturating_add(stats.quanta_executed);
+                        elapsed_ns = elapsed_ns.saturating_add(stats.total_ns_elapsed);
+                    }
+                    Err(error) => {
+                        on_checker(built.checker.as_ref());
+                        return Err(ExecuteError::Run(error.to_string()));
+                    }
+                }
+                remaining = remaining.saturating_sub(budget);
+                if let Err(error) = built.platform.sync_boundaries(scheduler.now_ns()) {
+                    on_checker(built.checker.as_ref());
+                    return Err(ExecuteError::Run(error.to_string()));
+                }
+                if let Some(hooks) = hooks.as_mut() {
+                    let mut ctx = RuntimeContext {
+                        built: &mut built,
+                        scheduler: &mut scheduler,
+                    };
+                    if let Err(error) = hooks.after_quantum(&mut ctx) {
+                        on_checker(built.checker.as_ref());
+                        return Err(ExecuteError::Run(error));
+                    }
+                }
+                let _ = built.hotplug_step();
+                if pending_exit.is_none() {
+                    pending_exit = built.take_exit_request();
+                }
+                if pending_exit.is_some() {
+                    break;
+                }
+            }
+            total_steps = total_steps.saturating_add(quanta);
+            info!(target: "sched", "Simulation complete:");
+            info!(target: "sched", "  Quanta executed: {quanta}");
+            info!(target: "sched", "  Total ns elapsed: {elapsed_ns}");
+            if let (Some(timeline), Some(bridge)) = (&options.timeline, &host_bridge) {
+                let (host_ns, sim_ns) = bridge.observe();
+                {
+                    let mut timeline = timeline.lock_or_recover();
+                    let _ = timeline.record_observed_domain_sample(
+                        sim_ns,
+                        ClockDomain::KvmHost,
+                        sim_ns,
+                        "kvm.host_sample",
+                        format!("host_elapsed_ns={host_ns} sim_ns={sim_ns}"),
+                    );
                 }
             }
         }
