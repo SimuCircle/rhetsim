@@ -28,6 +28,19 @@ pub trait MemoryOps {
         Ok(self.phys_read(state, addr, size))
     }
 
+    /// Fetch read for a translated instruction at `va`/`pa`; backends may
+    /// serve it through a direct-memory page cache after the caller has
+    /// completed MMU/PMP translation.
+    fn fetch_read(
+        &mut self,
+        state: &mut ArchState,
+        _va: u64,
+        pa: u64,
+        size: usize,
+    ) -> RhetResult<u64> {
+        self.phys_read_checked(state, pa, size)
+    }
+
     /// Fallible physical write; bus errors must propagate to guest faults.
     fn phys_write_checked(
         &mut self,

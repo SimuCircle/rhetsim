@@ -1,24 +1,17 @@
 //! JIT runner, fetch/execute loop and execution-backend implementation.
 
-use crate::cpu::memory::access_world;
+use crate::cpu::memory::fill_direct_fast_tlb;
 use crate::cpu::ops::{fence_i_impl, invalidate_code_impl};
 use crate::cpu::state::RiscvCpu;
 use crate::csr::{self, CsrFile};
-use crate::engine::jit::{
-    FastTlbEntry, HelperContext, JitCpuState, EXIT_BLOCK_END, FAST_TLB_FLAG_PMP_PAGE,
-    FAST_TLB_FLAG_READ, FAST_TLB_FLAG_WORLD_NORMAL, FAST_TLB_FLAG_WORLD_SECURE,
-    FAST_TLB_FLAG_WRITE, FAST_TLB_SIZE, MAX_TB_INSNS,
-};
+use crate::engine::jit::{HelperContext, JitCpuState, EXIT_BLOCK_END, MAX_TB_INSNS};
 use crate::isa::arch::priv_name;
-use crate::isa::arch::FastTlb;
 use crate::isa::fp_math;
 use crate::isa::mmu;
 use crate::isa::pmp;
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::diag::trace as trace_cat;
 use rhetsim_kit::error::{RhetError, RhetResult};
-use rhetsim_kit::mem::MemAccessKind;
-use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::unit::Unit;
 use std::sync::atomic::Ordering;
 
@@ -56,53 +49,22 @@ impl RiscvCpu {
     /// Install a direct-memory fast-TLB entry when the whole guest page is
     /// backed by the validated single-hart DRAM handle and allowed by
     /// MMU/PMP/MemBus permissions for this access and security world.
-    fn fill_fast_tlb(&self, tlb: &FastTlb, va: u64, pa: u64, access: mmu::AccessType) {
+    fn fill_fast_tlb(&self, va: u64, pa: u64, access: mmu::AccessType) {
         let Some(direct) = self.direct_memory else {
             return;
         };
         if self.mttcg.is_some() {
             return;
         }
-        let page = pa & !0xFFF;
-        // A fast-TLB entry covers a whole 4 KiB page. Only install it when
-        // PMP grants the access type for the entire page; pages with
-        // sub-page PMP rules must keep taking the checked slow path.
-        let mode = self.effective_priv(access);
-        if !pmp::check(&self.csr, mode, page, 0x1000, access) {
-            return;
-        }
-        let (kind, flag) = match access {
-            mmu::AccessType::Load => (MemAccessKind::Read, FAST_TLB_FLAG_READ),
-            mmu::AccessType::Store => (MemAccessKind::Write, FAST_TLB_FLAG_WRITE),
-            _ => return,
-        };
-        let world = access_world(self.priv_mode);
-        let Some(host_page) =
-            self.bus
-                .direct_page_host_addr(direct, page, kind, self.initiator, world)
-        else {
-            return;
-        };
-        let va_page = va >> 12;
-        let addend = host_page.wrapping_sub(va_page << 12);
-        let mut flags = flag | FAST_TLB_FLAG_PMP_PAGE;
-        flags |= match world {
-            SecurityWorld::Secure => FAST_TLB_FLAG_WORLD_SECURE,
-            _ => FAST_TLB_FLAG_WORLD_NORMAL,
-        };
-        let idx = (va_page as usize) & (FAST_TLB_SIZE - 1);
-        let entry = FastTlbEntry {
-            tag: va_page,
-            addend,
-            flags,
-            aux: pa >> 12,
-        };
-        // SAFETY: entries are interior-mutable storage shared with JIT code;
-        // this hart is executing on its own thread and no JIT block is using
-        // the slot concurrently.
-        unsafe {
-            std::ptr::write(tlb.entry_ptr(idx), entry);
-        }
+        let _ = fill_direct_fast_tlb(
+            &self.arch,
+            &self.bus,
+            self.initiator,
+            direct,
+            va,
+            pa,
+            access,
+        );
     }
 
     fn jit_load(cpu_ptr: *mut u8, va: u64, size: usize, fault_out: *mut u64) -> u64 {
@@ -138,7 +100,7 @@ impl RiscvCpu {
         };
         if segments.len() == 1 {
             if let Some(pa) = segments.first_pa() {
-                cpu.fill_fast_tlb(&cpu.read_fast_tlb, va, pa, mmu::AccessType::Load);
+                cpu.fill_fast_tlb(va, pa, mmu::AccessType::Load);
             }
         }
         cpu.sync_fast_tlb();
@@ -171,7 +133,7 @@ impl RiscvCpu {
         }
         if segments.len() == 1 {
             if let Some(pa) = segments.first_pa() {
-                cpu.fill_fast_tlb(&cpu.write_fast_tlb, va, pa, mmu::AccessType::Store);
+                cpu.fill_fast_tlb(va, pa, mmu::AccessType::Store);
             }
         }
         cpu.sync_fast_tlb();

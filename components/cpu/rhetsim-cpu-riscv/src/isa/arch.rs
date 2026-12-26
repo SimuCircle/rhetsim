@@ -43,6 +43,28 @@ impl FastTlb {
     pub(crate) fn entry_ptr(&self, index: usize) -> *mut FastTlbEntry {
         self.entries[index].get()
     }
+
+    /// Host address for an interpreter direct-memory access whose virtual
+    /// page is covered by a validated fast-TLB entry for `pa_page` and the
+    /// current security world.
+    pub(crate) fn direct_host_addr(&self, va: u64, secure: bool, pa_page: u64) -> Option<u64> {
+        let va_page = va >> 12;
+        let idx = (va_page as usize) & (FAST_TLB_SIZE - 1);
+        // SAFETY: entries are interior-mutable storage written under &mut self
+        // or by the single executing thread; read a copy atomically with
+        // respect to this hart's execution.
+        let entry = unsafe { std::ptr::read(self.entries[idx].get()) };
+        if entry.tag != va_page || entry.aux != pa_page {
+            return None;
+        }
+        if entry.flags & mmu::FAST_TLB_FLAG_PMP_PAGE == 0 {
+            return None;
+        }
+        if (entry.flags & mmu::FAST_TLB_FLAG_WORLD_SECURE != 0) != secure {
+            return None;
+        }
+        Some(entry.addend.wrapping_add(va))
+    }
 }
 
 /// Result of executing one instruction or taking a trap.

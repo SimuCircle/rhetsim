@@ -5,12 +5,16 @@ use crate::isa::arch::ArchState;
 use crate::isa::csr;
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::{self, AccessType, PageFault};
+use crate::isa::mmu::{
+    FastTlbEntry, FAST_TLB_FLAG_PMP_PAGE, FAST_TLB_FLAG_READ, FAST_TLB_FLAG_WORLD_SECURE,
+    FAST_TLB_FLAG_WRITE, FAST_TLB_SIZE,
+};
 use crate::isa::pmp;
 use crate::isa::profile::RiscvCpuType;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::diag::trace as trace_cat;
 use rhetsim_kit::error::RhetResult;
-use rhetsim_kit::mem::MemAccessSize;
+use rhetsim_kit::mem::{DirectMemory, MemAccessKind, MemAccessSize};
 use rhetsim_kit::security::SecurityWorld;
 
 /// Security world derived from the current privilege (SEC-DEC-A:
@@ -196,6 +200,109 @@ pub(crate) fn sfence_page_mask_mem(
         phys_read_mem_checked(bus, initiator, state, addr, 8)
             .map_err(|_| PageFault::access_fault(AccessType::Load, va))
     })
+}
+
+/// Fill one validated direct-memory fast-TLB entry for a full 4 KiB guest
+/// page. Mirrors the JIT fast-path contract: whole-page PMP pass, MemBus
+/// direct-page validation (mapping attributes, security world, initiator,
+/// checker/overlap/direct-handle identity) and current world tagging.
+pub(crate) fn fill_direct_fast_tlb(
+    state: &ArchState,
+    bus: &MemBus,
+    initiator: u32,
+    direct: DirectMemory,
+    va: u64,
+    pa: u64,
+    access: AccessType,
+) -> bool {
+    let (kind, flag, table) = match access {
+        AccessType::Load => (
+            MemAccessKind::Read,
+            FAST_TLB_FLAG_READ,
+            &state.read_fast_tlb,
+        ),
+        AccessType::Store => (
+            MemAccessKind::Write,
+            FAST_TLB_FLAG_WRITE,
+            &state.write_fast_tlb,
+        ),
+        AccessType::Fetch => return false,
+    };
+    let page = pa & !0xFFF;
+    let mode = state.effective_priv(access);
+    if !pmp::check(&state.csr, mode, page, 0x1000, access) {
+        return false;
+    }
+    let world = access_world(state.priv_mode);
+    let Some(host_page) = bus.direct_page_host_addr(direct, page, kind, initiator, world) else {
+        return false;
+    };
+    let va_page = va >> 12;
+    let addend = host_page.wrapping_sub(va_page << 12);
+    let mut flags = flag | FAST_TLB_FLAG_PMP_PAGE;
+    if world == SecurityWorld::Secure {
+        flags |= FAST_TLB_FLAG_WORLD_SECURE;
+    }
+    let entry = FastTlbEntry {
+        tag: va_page,
+        addend,
+        flags,
+        aux: pa >> 12,
+    };
+    let idx = (va_page as usize) & (FAST_TLB_SIZE - 1);
+    // SAFETY: interior-mutable fast-TLB storage shared with generated code;
+    // interpreter execution is confined to this single hart's thread and no
+    // JIT block is executing concurrently.
+    unsafe {
+        std::ptr::write(table.entry_ptr(idx), entry);
+    }
+    true
+}
+
+/// Host pointer for a validated physical direct-memory access.
+fn direct_host_ptr(direct: DirectMemory, pa: u64, size: usize) -> Option<*mut u8> {
+    let offset = direct.offset_of(pa)?;
+    let end = offset.checked_add(size)?;
+    if end as u64 > direct.size() {
+        return None;
+    }
+    // SAFETY: offset/end were validated against the stable buffer contract of
+    // DirectMemory; the caller only uses the pointer for this access.
+    Some(unsafe { direct.ptr().add(offset) })
+}
+
+pub(crate) fn direct_read(direct: DirectMemory, pa: u64, size: usize) -> Option<u64> {
+    let ptr = direct_host_ptr(direct, pa, size)?;
+    // SAFETY: host and guest are little-endian and the range was validated
+    // against the direct buffer above; unaligned accesses are supported.
+    let value = unsafe {
+        match size {
+            1 => u64::from(std::ptr::read_unaligned(ptr)),
+            2 => u64::from(std::ptr::read_unaligned(ptr.cast::<u16>())),
+            4 => u64::from(std::ptr::read_unaligned(ptr.cast::<u32>())),
+            8 => std::ptr::read_unaligned(ptr.cast::<u64>()),
+            _ => return None,
+        }
+    };
+    Some(value)
+}
+
+pub(crate) fn direct_write(direct: DirectMemory, pa: u64, size: usize, value: u64) -> bool {
+    let Some(ptr) = direct_host_ptr(direct, pa, size) else {
+        return false;
+    };
+    // SAFETY: range validated above; unaligned guest stores are byte-order
+    // little-endian on supported hosts.
+    unsafe {
+        match size {
+            1 => std::ptr::write_unaligned(ptr, value as u8),
+            2 => std::ptr::write_unaligned(ptr.cast::<u16>(), value as u16),
+            4 => std::ptr::write_unaligned(ptr.cast::<u32>(), value as u32),
+            8 => std::ptr::write_unaligned(ptr.cast::<u64>(), value),
+            _ => return false,
+        }
+    }
+    true
 }
 
 pub(crate) fn translate_mem(

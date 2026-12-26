@@ -19,7 +19,7 @@ impl RiscvCpu {
         let (arch, mut ops) = self.split_for_isa();
         let pc = arch.pc;
         let pa = ops.translate(arch, pc, mmu::AccessType::Fetch, 2).ok()?;
-        let half = ops.phys_read_checked(arch, pa, 2).ok()? as u16;
+        let half = ops.fetch_read(arch, pc, pa, 2).ok()? as u16;
         if half & 0x3 != 0x3 {
             return Some(half as u32);
         }
@@ -29,7 +29,8 @@ impl RiscvCpu {
         } else {
             pa.checked_add(2)?
         };
-        Some(((ops.phys_read_checked(arch, hi_pa, 2).ok()? as u32) << 16) | half as u32)
+        let hi = ops.fetch_read(arch, pc.wrapping_add(2), hi_pa, 2).ok()? as u32;
+        Some((hi << 16) | half as u32)
     }
 
     pub(crate) fn step_one_interp(&mut self) {
@@ -52,10 +53,9 @@ impl RiscvCpu {
         // fault semantics stay identical.
         let fast_word = if pc & 0xfff <= 0xffc {
             match ops.translate(arch, pc, mmu::AccessType::Fetch, 4) {
-                Ok(pa) if pa & 0x3 == 0 => ops
-                    .phys_read_checked(arch, pa, 4)
-                    .ok()
-                    .map(|word| word as u32),
+                Ok(pa) if pa & 0x3 == 0 => {
+                    ops.fetch_read(arch, pc, pa, 4).ok().map(|word| word as u32)
+                }
                 _ => None,
             }
         } else {
@@ -73,7 +73,7 @@ impl RiscvCpu {
                     return;
                 }
             };
-            let half = match ops.phys_read_checked(arch, fetch_pa, 2) {
+            let half = match ops.fetch_read(arch, pc, fetch_pa, 2) {
                 Ok(value) => value as u16,
                 Err(_) => {
                     let _ = arch.take_trap(1, pc);
@@ -107,7 +107,7 @@ impl RiscvCpu {
                     let _ = arch.take_trap(1, pc);
                     return;
                 }
-                let hi = match ops.phys_read_checked(arch, hi_pa, 2) {
+                let hi = match ops.fetch_read(arch, pc.wrapping_add(2), hi_pa, 2) {
                     Ok(value) => value as u16,
                     Err(_) => {
                         let _ = arch.take_trap(1, pc);

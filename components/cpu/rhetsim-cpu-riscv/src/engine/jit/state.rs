@@ -14,11 +14,7 @@ pub(crate) const EXIT_EBREAK: u64 = 11;
 pub(crate) const EXIT_FAULT: u64 = 12;
 pub(crate) const EXIT_FENCE: u64 = 13;
 
-pub use crate::isa::mmu::{
-    FastTlbEntry, FAST_TLB_ENTRY_SHIFT, FAST_TLB_FLAG_PMP_PAGE, FAST_TLB_FLAG_READ,
-    FAST_TLB_FLAG_WORLD_NORMAL, FAST_TLB_FLAG_WORLD_SECURE, FAST_TLB_FLAG_WRITE, FAST_TLB_MASK,
-    FAST_TLB_SIZE,
-};
+pub use crate::isa::mmu::{FastTlbEntry, FAST_TLB_ENTRY_SHIFT, FAST_TLB_MASK, FAST_TLB_SIZE};
 
 pub(crate) const STATE_FREGS: i32 = 304;
 pub(crate) const STATE_FCSR: i32 = 312;

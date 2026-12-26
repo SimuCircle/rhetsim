@@ -1,7 +1,8 @@
 //! Machine-side implementation of the ISA memory/environment contract.
 
 use crate::cpu::memory::{
-    access_world, phys_read_mem, phys_read_mem_checked, phys_write_mem, phys_write_mem_checked,
+    access_world, clear_reservation_overlap, direct_read, direct_write, fill_direct_fast_tlb,
+    phys_read_mem, phys_read_mem_checked, phys_write_mem, phys_write_mem_checked,
     read_segments_mem, translate_mem, translate_segments_mem, write_segments_reserved,
     AccessSegments,
 };
@@ -14,8 +15,9 @@ use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::{AccessType, PageFault};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::RhetResult;
-use rhetsim_kit::mem::{AtomicOp, MemAccessSize};
+use rhetsim_kit::mem::{AtomicOp, DirectMemory, MemAccessSize};
 use rhetsim_kit::rhetsim_core::irq::IrqLineSource;
+use rhetsim_kit::security::SecurityWorld;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -30,6 +32,52 @@ pub(crate) struct CpuOps<'a> {
     pub(crate) ssip_line_owned: &'a mut bool,
     pub(crate) seip_line_owned: &'a mut bool,
     pub(crate) satp_writes: &'a mut u64,
+    /// Single-hart exclusive direct-memory lease (same handle as the CPU).
+    pub(crate) direct: Option<DirectMemory>,
+    /// Shared fast-TLB mapping epoch cell for interpreter direct accesses.
+    pub(crate) bus_epoch: &'a mut u64,
+}
+
+impl CpuOps<'_> {
+    /// Refresh the fast-TLB epoch so interpreter direct accesses observe any
+    /// MemBus mapping/policy change.
+    fn sync_direct_epoch(&mut self, state: &mut ArchState) {
+        let epoch = self.bus.mapping_epoch();
+        if epoch != *self.bus_epoch {
+            *self.bus_epoch = epoch;
+            state.flush_fast_tlb();
+        }
+    }
+
+    fn direct_access_shape(va: u64, size: usize) -> bool {
+        matches!(size, 1 | 2 | 4 | 8) && (va & 0xFFF) as usize + size <= 0x1000
+    }
+
+    fn direct_host_ready(
+        &self,
+        state: &ArchState,
+        direct: DirectMemory,
+        va: u64,
+        pa: u64,
+        size: usize,
+        access: AccessType,
+    ) -> bool {
+        let secure = access_world(state.priv_mode) == SecurityWorld::Secure;
+        let table = match access {
+            AccessType::Load => &state.read_fast_tlb,
+            AccessType::Store => &state.write_fast_tlb,
+            AccessType::Fetch => &state.read_fast_tlb,
+        };
+        if table.direct_host_addr(va, secure, pa >> 12).is_some() {
+            return true;
+        }
+        let fill_access = match access {
+            AccessType::Fetch => AccessType::Load,
+            other => other,
+        };
+        let _ = size;
+        fill_direct_fast_tlb(state, self.bus, self.initiator, direct, va, pa, fill_access)
+    }
 }
 
 pub(crate) fn fence_i_impl(mttcg: &mut Option<MttcgContext>, jit: &mut Option<JitEngine>) {
@@ -155,7 +203,50 @@ impl MemoryOps for CpuOps<'_> {
         phys_write_mem_checked(self.bus, self.initiator, state, addr, size, value)
     }
 
+    fn fetch_read(
+        &mut self,
+        state: &mut ArchState,
+        va: u64,
+        pa: u64,
+        size: usize,
+    ) -> RhetResult<u64> {
+        if let Some(direct) = self.direct {
+            if self.mttcg.is_none() && Self::direct_access_shape(va, size) {
+                self.sync_direct_epoch(state);
+                // Fetch translation already checked PMP for the exact
+                // instruction bytes; a validated read-table entry (or a
+                // whole-page load fill) proves the direct host mapping.
+                if self.direct_host_ready(state, direct, va, pa, size, AccessType::Fetch) {
+                    if let Some(value) = direct_read(direct, pa, size) {
+                        return Ok(value);
+                    }
+                }
+            }
+        }
+        phys_read_mem_checked(self.bus, self.initiator, state, pa, size)
+    }
+
     fn load(&mut self, state: &mut ArchState, va: u64, size: usize) -> Result<u64, PageFault> {
+        if let Some(direct) = self.direct {
+            if self.mttcg.is_none() && Self::direct_access_shape(va, size) {
+                self.sync_direct_epoch(state);
+                let pa = translate_mem(
+                    state,
+                    self.bus,
+                    self.initiator,
+                    va,
+                    AccessType::Load,
+                    size as u64,
+                )?;
+                if self.direct_host_ready(state, direct, va, pa, size, AccessType::Load) {
+                    if let Some(value) = direct_read(direct, pa, size) {
+                        return Ok(value);
+                    }
+                }
+                return phys_read_mem_checked(self.bus, self.initiator, state, pa, size)
+                    .map_err(|_| PageFault::access_fault(AccessType::Load, va));
+            }
+        }
         let segments = self.translate_segments(state, va, AccessType::Load, size as u64)?;
         read_segments_mem(self.bus, self.initiator, state, &segments)
             .map_err(|_| PageFault::access_fault(AccessType::Load, va))
@@ -168,6 +259,30 @@ impl MemoryOps for CpuOps<'_> {
         size: usize,
         value: u64,
     ) -> Result<(), PageFault> {
+        if let Some(direct) = self.direct {
+            if self.mttcg.is_none() && Self::direct_access_shape(va, size) {
+                self.sync_direct_epoch(state);
+                let pa = translate_mem(
+                    state,
+                    self.bus,
+                    self.initiator,
+                    va,
+                    AccessType::Store,
+                    size as u64,
+                )?;
+                if self.direct_host_ready(state, direct, va, pa, size, AccessType::Store)
+                    && direct_write(direct, pa, size, value)
+                {
+                    clear_reservation_overlap(state, pa, size as u64);
+                    return Ok(());
+                }
+                let result =
+                    phys_write_mem_checked(self.bus, self.initiator, state, pa, size, value)
+                        .map_err(|_| PageFault::access_fault(AccessType::Store, va));
+                clear_reservation_overlap(state, pa, size as u64);
+                return result;
+            }
+        }
         let segments = self.translate_segments(state, va, AccessType::Store, size as u64)?;
         write_segments_reserved(
             self.bus,

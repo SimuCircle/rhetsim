@@ -328,6 +328,8 @@ impl RiscvCpu {
             ssip_line_owned,
             seip_line_owned,
             satp_writes,
+            direct_memory,
+            fast_tlb_bus_epoch,
             ..
         } = self;
         (
@@ -343,6 +345,8 @@ impl RiscvCpu {
                 ssip_line_owned,
                 seip_line_owned,
                 satp_writes,
+                direct: *direct_memory,
+                bus_epoch: fast_tlb_bus_epoch,
             },
         )
     }
@@ -365,6 +369,8 @@ impl RiscvCpu {
             ssip_line_owned,
             seip_line_owned,
             satp_writes,
+            direct_memory,
+            fast_tlb_bus_epoch,
             ..
         } = self;
         (
@@ -380,6 +386,8 @@ impl RiscvCpu {
                 ssip_line_owned,
                 seip_line_owned,
                 satp_writes,
+                direct: *direct_memory,
+                bus_epoch: fast_tlb_bus_epoch,
             },
         )
     }

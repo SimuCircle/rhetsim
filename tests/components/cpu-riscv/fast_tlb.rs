@@ -459,3 +459,31 @@ fn mem_bus_direct_page_validation() {
         None
     );
 }
+
+/// The interpreter path also uses the validated direct-memory fast TLB for
+/// fetch/load/store while keeping MMU/PMP/mapping checks and fallbacks intact.
+#[test]
+fn interpreter_direct_path_load_store_roundtrip() {
+    let dram = Arc::new(Dram::with_base("interp-direct-ram", 0x4000, 0));
+    let program = [
+        lui(5, 2), // x5 = 0x2000
+        addi(6, 0, 0x33),
+        sd(6, 5, 0),   // store direct
+        ld(4, 5, 0),   // load back through direct path
+        addi(2, 0, 0), // loop counter
+        addi(3, 0, 64),
+        ld(7, 5, 0), // hot loop load
+        addi(2, 2, 1),
+        bne(2, 3, -8),
+        ecall(),
+    ];
+    dram.write_bytes(0, &code_bytes(&program)).unwrap();
+    let bus = Arc::new(rw_bus(&dram));
+    let mut cpu = build_cpu("interp-direct", &dram, bus, true, false);
+    cpu.set_pc(0);
+    cpu.exec(100_000).expect("run");
+    assert!(cpu.is_halted(), "program should halt");
+    assert_eq!(cpu.reg(4), 0x33);
+    assert_eq!(cpu.reg(7), 0x33);
+    assert_eq!(cpu.phys_read(0x2000, 8), 0x33);
+}
