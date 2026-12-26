@@ -20,7 +20,7 @@ pub const MAX_TB_ENTRIES: usize = 32768;
 /// Reaching it also rebuilds the module so finalized code is reclaimed.
 pub const MAX_JIT_FUNCTIONS: usize = 32768;
 /// Default JIT tiering threshold (interpreter visits before compilation).
-pub const DEFAULT_HOT_THRESHOLD: u32 = 64;
+pub const DEFAULT_HOT_THRESHOLD: u32 = 256;
 
 #[derive(Clone, Copy)]
 struct FastTbEntry<K: Copy, B: Copy> {

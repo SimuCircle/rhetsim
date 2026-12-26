@@ -29,13 +29,13 @@ fn j_type(opcode: u32, rd: u32, offset: i32) -> u32 {
         | opcode
 }
 
-/// With the default `hot_threshold=64`: phase 1 makes the target hot
+/// With the default `hot_threshold=256`: phase 1 makes the target hot
 /// (compiled), the host patches it, and phase 2 executes one cold FENCE.I
 /// before re-entering the target. The patched code must run afterwards.
 #[test]
 fn cold_fence_i_invalidates_compiled_code_at_default_threshold() {
     // Phase 1 program:
-    // 0x00: li t0, 100
+    // 0x00: li t0, 300
     // 0x04: li a0, 0
     // 0x08: lui t2, 1               (t2 = 0x1000)
     // 0x0C: jal ra, 0x40
@@ -53,12 +53,12 @@ fn cold_fence_i_invalidates_compiled_code_at_default_threshold() {
     // 0x208: ecall
     let mut cpu = cpu_with_ram("cold-fence-i", 65536, 0);
     cpu.set_jit_enabled(true);
-    // Default hot_threshold (64) is left untouched.
+    // Default hot_threshold (256) is left untouched.
     let load = |cpu: &mut RiscvCpu, addr: u64, insn: u32| {
         cpu.load_binary(&insn.to_le_bytes(), addr)
             .expect("load binary");
     };
-    load(&mut cpu, 0x00, i_type(0x13, 5, 0, 0, 100));
+    load(&mut cpu, 0x00, i_type(0x13, 5, 0, 0, 300));
     load(&mut cpu, 0x04, i_type(0x13, 10, 0, 0, 0));
     load(&mut cpu, 0x08, (1 << 12) | (7 << 7) | 0x37); // lui t2, 1
     load(&mut cpu, 0x0C, j_type(0x6F, 1, 0x40 - 0x0C));
@@ -74,8 +74,8 @@ fn cold_fence_i_invalidates_compiled_code_at_default_threshold() {
     assert!(cpu.is_halted(), "phase 1 must halt (pc=0x{:X})", cpu.pc());
     assert_eq!(
         cpu.phys_read(0x1000, 4),
-        101,
-        "100 loop + 1 verification call"
+        301,
+        "300 loop + 1 verification call"
     );
 
     // The host patches the compiled target: addi a0, a0, 2.
@@ -89,12 +89,12 @@ fn cold_fence_i_invalidates_compiled_code_at_default_threshold() {
     cpu.exec(100_000).unwrap();
     assert!(cpu.is_halted(), "phase 2 must halt (pc=0x{:X})", cpu.pc());
 
-    // 103 means the patched (+2) code ran after the cold FENCE.I; 102 would
+    // 303 means the patched (+2) code ran after the cold FENCE.I; 302 would
     // mean the stale compiled block (+1) survived.
     let counter = cpu.phys_read(0x1000, 4);
     assert_eq!(
         counter,
-        103,
+        303,
         "cold FENCE.I must invalidate the compiled target (pc=0x{:X}, a0={})",
         cpu.pc(),
         cpu.reg(10)

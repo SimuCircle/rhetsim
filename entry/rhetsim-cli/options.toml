@@ -471,7 +471,7 @@ name = "--jit-hot-threshold"
 arg = "<n>"
 audience = "user"
 help_section = "debug"
-help = "Compile a JIT block after this many executions (default: 64)"
+help = "Compile a JIT block after this many executions (default: 256)"
 
 [[option]]
 name = "--mttcg"
