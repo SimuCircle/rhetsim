@@ -194,6 +194,17 @@ fn skip_reason_handles_partial_and_non_replayable() {
 }
 
 #[test]
+fn partial_bundle_without_artifacts_still_loads_for_skip() {
+    let dir = temp_dir("partial-missing-artifacts");
+    let path = write_bundle(&dir, 1, "state=destroyed", false, true);
+    std::fs::remove_file(dir.join("timeline.jsonl")).unwrap();
+    let evidence = ReplayEvidence::load(&path).expect("partial evidence loads for skip");
+    assert!(!evidence.complete);
+    assert!(evidence.skip_reason().unwrap().contains("complete=false"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn rejects_tampered_evidence_digest() {
     let dir = temp_dir("tampered");
     let path = write_bundle(&dir, 1, "state=destroyed", true, true);

@@ -269,8 +269,6 @@ impl ReplayEvidence {
             )));
         }
 
-        verify_artifacts(&document, path)?;
-
         let complete = object
             .get("complete")
             .and_then(Value::as_bool)
@@ -279,6 +277,12 @@ impl ReplayEvidence {
             .get("replayable")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        // Partial or non-replayable evidence is skipped by the caller, so its
+        // bundle artifacts may legitimately be absent; only replayable,
+        // complete bundles need full artifact verification.
+        if complete && replayable {
+            verify_artifacts(&document, path)?;
+        }
         let manifest = object.get("manifest").and_then(Value::as_object);
         let manifest_name = manifest
             .and_then(|manifest| manifest.get("name"))
