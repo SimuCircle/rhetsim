@@ -841,23 +841,34 @@ impl RiscvCpu {
                         pending_minstret = 0;
                         self.commit_jit_registers(&state, fregs);
                         // Batch consecutive Deferred (cold/fallback) instructions
-                        // while keeping the CPU state authoritative. Each step
-                        // still resolves its PC so tiering/hotness semantics are
-                        // unchanged; state commit/restore and JIT engine moves
-                        // happen once per batch.
+                        // while keeping the CPU state authoritative. Tiering
+                        // hotness only needs resolution at control-flow
+                        // boundaries (branch/jump/trap targets); sequential
+                        // fallthrough instructions stay inside the same cold
+                        // run. State commit/restore and JIT engine moves happen
+                        // once per batch.
                         let mut jit_opt = Some(jit);
+                        let mut resolve_next = true;
                         loop {
-                            let pc_now = self.pc;
-                            let ready = match jit_opt.as_mut() {
-                                Some(engine) => engine
-                                    .resolve_block(pc_now, self.priv_mode, self.csr.satp, &fetch_fn)
-                                    .is_ok(),
-                                None => break,
-                            };
-                            if ready {
-                                break;
+                            if resolve_next {
+                                let pc_now = self.pc;
+                                let ready = match jit_opt.as_mut() {
+                                    Some(engine) => engine
+                                        .resolve_block(
+                                            pc_now,
+                                            self.priv_mode,
+                                            self.csr.satp,
+                                            &fetch_fn,
+                                        )
+                                        .is_ok(),
+                                    None => break,
+                                };
+                                if ready {
+                                    break;
+                                }
                             }
                             let before_step = self.insn_count;
+                            let before_pc = self.pc;
                             self.step_one_interp_with_jit(&mut jit_opt);
                             let ran_step = self.insn_count - before_step;
                             let minstret_ran = if self.suppress_instret {
@@ -868,6 +879,7 @@ impl RiscvCpu {
                             };
                             self.csr.advance_counters_split(ran_step, minstret_ran);
                             executed += ran_step.max(1);
+                            resolve_next = self.pc != before_pc.wrapping_add(self.insn_size);
                             if self.wfi_pulse || self.halted {
                                 break;
                             }
