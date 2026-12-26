@@ -755,31 +755,55 @@ impl RiscvCpu {
                 let block = match resolved {
                     Ok(block) => block,
                     Err(_) => {
-                        let before = self.insn_count;
                         self.csr
                             .advance_counters_split(pending_steps, pending_minstret);
                         pending_steps = 0;
                         pending_minstret = 0;
                         self.commit_jit_registers(&state, fregs);
-                        self.jit = Some(jit);
-                        self.step_one_interp();
-                        jit = match self.jit.take() {
+                        // Batch consecutive Deferred (cold/fallback) instructions
+                        // while keeping the CPU state authoritative. Each step
+                        // still resolves its PC so tiering/hotness semantics are
+                        // unchanged; state commit/restore and JIT engine moves
+                        // happen once per batch.
+                        let mut jit_opt = Some(jit);
+                        loop {
+                            let pc_now = self.pc;
+                            let ready = match jit_opt.as_mut() {
+                                Some(engine) => engine
+                                    .resolve_block(pc_now, self.priv_mode, self.csr.satp, &fetch_fn)
+                                    .is_ok(),
+                                None => break,
+                            };
+                            if ready {
+                                break;
+                            }
+                            let before_step = self.insn_count;
+                            self.step_one_interp_with_jit(&mut jit_opt);
+                            let ran_step = self.insn_count - before_step;
+                            let minstret_ran = if self.suppress_instret {
+                                self.suppress_instret = false;
+                                ran_step.saturating_sub(1)
+                            } else {
+                                ran_step
+                            };
+                            self.csr.advance_counters_split(ran_step, minstret_ran);
+                            executed += ran_step.max(1);
+                            if self.wfi_pulse || self.halted {
+                                break;
+                            }
+                            if self.irq_check_pending {
+                                self.irq_check_pending = false;
+                                next_irq_check = executed;
+                                break;
+                            }
+                            if executed >= next_irq_check || executed >= budget_ns {
+                                break;
+                            }
+                        }
+                        jit = match jit_opt.take() {
                             Some(jit) => jit,
                             None => return Ok(executed),
                         };
-                        let ran = self.insn_count - before;
-                        let minstret_ran = if self.suppress_instret {
-                            self.suppress_instret = false;
-                            ran.saturating_sub(1)
-                        } else {
-                            ran
-                        };
-                        self.csr.advance_counters_split(ran, minstret_ran);
-                        executed += ran.max(1);
-                        if self.irq_check_pending {
-                            self.irq_check_pending = false;
-                            next_irq_check = executed;
-                        }
                         state = self.new_jit_state(&mut fregs);
                         self.jit_fault = None;
                         if self.wfi_pulse {

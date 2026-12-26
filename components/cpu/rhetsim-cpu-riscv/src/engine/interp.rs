@@ -1,8 +1,11 @@
 //! Interpreter instruction fetch and step loop for the RISC-V CPU.
 
+use crate::cpu::ops::CpuOps;
 use crate::cpu::state::RiscvCpu;
 use crate::decode::{decode, decode_compressed};
+use crate::engine::jit::JitEngine;
 use crate::isa::arch::priv_name;
+use crate::isa::arch::ArchState;
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu;
 use crate::isa::pmp;
@@ -31,6 +34,16 @@ impl RiscvCpu {
 
     pub(crate) fn step_one_interp(&mut self) {
         let (arch, mut ops) = self.split_for_isa();
+        Self::step_one_interp_body(arch, &mut ops);
+    }
+
+    /// Interpret one instruction while a batched caller owns the JIT engine.
+    pub(crate) fn step_one_interp_with_jit(&mut self, jit: &mut Option<JitEngine>) {
+        let (arch, mut ops) = self.split_for_isa_with(jit);
+        Self::step_one_interp_body(arch, &mut ops);
+    }
+
+    fn step_one_interp_body(arch: &mut ArchState, ops: &mut CpuOps<'_>) {
         let pc = arch.pc;
         let mode = arch.effective_priv(mmu::AccessType::Fetch);
         // Fast path: fetch an aligned 32-bit word in one bus access when it
@@ -132,7 +145,7 @@ impl RiscvCpu {
             "exec"
         );
 
-        arch.execute(&mut ops, insn);
+        arch.execute(ops, insn);
         arch.regs[0] = 0;
         arch.insn_count += 1;
 

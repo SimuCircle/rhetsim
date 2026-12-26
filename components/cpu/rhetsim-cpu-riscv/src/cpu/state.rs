@@ -347,6 +347,43 @@ impl RiscvCpu {
         )
     }
 
+    /// Split the hart with an externally owned JIT engine slot. Used by the
+    /// batched cold-interpreter path so the engine stays out of `self.jit`
+    /// while still observing FENCE.I/CSR invalidation hooks.
+    pub(crate) fn split_for_isa_with<'a>(
+        &'a mut self,
+        jit: &'a mut Option<JitEngine>,
+    ) -> (&'a mut ArchState, CpuOps<'a>) {
+        let RiscvCpu {
+            arch,
+            initiator,
+            bus,
+            mttcg,
+            time_source,
+            irq_lines,
+            stip_line_owned,
+            ssip_line_owned,
+            seip_line_owned,
+            satp_writes,
+            ..
+        } = self;
+        (
+            arch,
+            CpuOps {
+                bus,
+                initiator: *initiator,
+                mttcg,
+                jit,
+                time_source,
+                irq_lines,
+                stip_line_owned,
+                ssip_line_owned,
+                seip_line_owned,
+                satp_writes,
+            },
+        )
+    }
+
     /// Carry-less multiply helper kept at the CPU API for compatibility.
     pub fn clmul(a: u64, b: u64) -> (u64, u64) {
         ArchState::clmul(a, b)
