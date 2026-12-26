@@ -8,8 +8,8 @@ use super::domain::{
 use super::lifecycle::boot_tuning;
 use super::sink::SinkWriter;
 use rhetsim_control::{
-    build_free_running_scope, discover_console, free_running_platform, BoundarySyncPoller,
-    FreeRunningPlatformGroup, FreeRunningSpec,
+    build_free_running_scope, discover_console, BoundarySyncPoller, FreeRunningPlatformGroup,
+    FreeRunningSpec,
 };
 use rhetsim_core::irq::TimerSource;
 use rhetsim_core::sync::MutexExt;
@@ -181,6 +181,7 @@ pub(super) fn attach_root(
         }
     }
     let timing = Arc::new(TimingCoordinator::new("boot-timing"));
+    let has_timed_units = !timed_units.is_empty();
     for (id, kind, handle) in timed_units {
         timing
             .add_model(
@@ -337,9 +338,16 @@ pub(super) fn attach_root(
             MttcgMode::Safe
         };
         let root_multi = root_cpus.len() > 1;
-        // Boot harts run in the threaded free-running engine, so the
-        // single-thread direct-memory fast TLB must stay disabled; all guest
-        // RAM accesses go through the synchronized MemBus.
+        let blocked = poll_io_fn.is_some() || !fabric_qos.is_empty() || has_timed_units;
+        let platform = rhetsim_control::prepare_root_platform(
+            &mut root_cpus,
+            root_dram_host.as_ref(),
+            shared_group.as_ref(),
+            root_providers.clone(),
+            root_timers.clone(),
+            Arc::clone(&root_uart),
+            blocked || !prep.active_children.is_empty() || prep.jit_disabled || prep.mttcg_active,
+        );
         let mut big_entry = None;
         if let Some(big) = &prep.big_core {
             if root_cpus.len() < 2 {
@@ -386,16 +394,6 @@ pub(super) fn attach_root(
             slice: prep.mttcg.slice,
         };
         let root_engine_interactive = prep.root_engine_interactive;
-        let platform = if let Some(group) = &shared_group {
-            group.platform(root_cpus.len(), Some(Arc::clone(&root_uart)), false)
-        } else {
-            free_running_platform(
-                root_cpus.len(),
-                root_providers.clone(),
-                root_timers.clone(),
-                Some(Arc::clone(&root_uart)),
-            )
-        };
         let units: Vec<Box<dyn Unit>> = root_cpus;
         let console_out: Option<Box<dyn IoWrite + Send>> = if root_engine_interactive {
             None

@@ -1,7 +1,7 @@
 //! MemTarget adapter for a unit held by the unit registry.
 
 use crate::error::{RhetError, RhetResult};
-use crate::mem::{AtomicOp, MemAccessSize, MemTarget};
+use crate::mem::{AtomicOp, DirectMemory, MemAccessSize, MemTarget};
 use crate::sync::MutexExt;
 use crate::unit::Unit;
 use std::cell::RefCell;
@@ -136,6 +136,12 @@ impl MemTarget for UnitMemTarget {
 
     fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
         self.with_target(|target| target.write_bulk(offset, buf))?
+    }
+
+    fn direct_memory(&self) -> Option<DirectMemory> {
+        self.with_target(|target| target.direct_memory())
+            .ok()
+            .flatten()
     }
 
     fn write_bulk_chunks(&self, chunks: &[(u64, &[u8])]) -> RhetResult<()> {

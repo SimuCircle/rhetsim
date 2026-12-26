@@ -209,6 +209,10 @@ name = "components-cpu-riscv-cross_page"
 path = "components/cpu-riscv/cross_page.rs"
 
 [[test]]
+name = "components-cpu-riscv-fast_tlb"
+path = "components/cpu-riscv/fast_tlb.rs"
+
+[[test]]
 name = "components-cpu-riscv-conformance"
 path = "components/cpu-riscv/conformance.rs"
 

@@ -149,9 +149,9 @@ impl DramInner {
             return None;
         }
         // SAFETY: the Vec buffer is stable for the Dram's lifetime (it is never
-        // resized). Raw MTTCG accesses are disabled; this handle is only kept
-        // for API compatibility and single-thread callers that clear it on
-        // entering MTTCG.
+        // resized). The engine/CPU callers keep this handle only for
+        // single-hart scopes that own the backing exclusively; multi-hart and
+        // shared-monitor scopes clear it and stay on the locked MemBus path.
         Some(unsafe { DirectMemory::new(ptr, base, size) })
     }
 
@@ -395,6 +395,10 @@ impl MemTarget for Dram {
     fn atomic_load(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         validate_access_size(size)?;
         self.inner.read(offset, size)
+    }
+
+    fn direct_memory(&self) -> Option<DirectMemory> {
+        self.inner.enable_mttcg_raw()
     }
 
     fn atomic_rmw(

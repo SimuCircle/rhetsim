@@ -16,8 +16,8 @@ pub(crate) fn emit_guest_load(
     let va_page = builder.ins().ushr(va, twelve);
     let tlb_mask = builder.ins().iconst(I64, FAST_TLB_MASK);
     let tlb_idx = builder.ins().band(va_page, tlb_mask);
-    let four = builder.ins().iconst(I64, 4);
-    let entry_offset = builder.ins().ishl(tlb_idx, four);
+    let shift = builder.ins().iconst(I64, FAST_TLB_ENTRY_SHIFT);
+    let entry_offset = builder.ins().ishl(tlb_idx, shift);
     let entry_ptr = builder.ins().iadd(ctx.read_tlb_base, entry_offset);
     let tag = builder.ins().load(I64, memflags(), entry_ptr, 0);
     let hit = builder.ins().icmp(IntCC::Equal, tag, va_page);
@@ -105,8 +105,8 @@ pub(crate) fn emit_guest_store(
     let va_page = builder.ins().ushr(va, twelve);
     let tlb_mask = builder.ins().iconst(I64, FAST_TLB_MASK);
     let tlb_idx = builder.ins().band(va_page, tlb_mask);
-    let four = builder.ins().iconst(I64, 4);
-    let entry_offset = builder.ins().ishl(tlb_idx, four);
+    let shift = builder.ins().iconst(I64, FAST_TLB_ENTRY_SHIFT);
+    let entry_offset = builder.ins().ishl(tlb_idx, shift);
     let entry_ptr = builder.ins().iadd(ctx.write_tlb_base, entry_offset);
     let tag = builder.ins().load(I64, memflags(), entry_ptr, 0);
     let hit = builder.ins().icmp(IntCC::Equal, tag, va_page);

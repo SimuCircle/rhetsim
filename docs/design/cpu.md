@@ -165,11 +165,23 @@ harts = 1
   ISA 语义。
 - MTTCG 通过 `MttcgHart`/`MttcgPlatform` 并行推进 disjoint harts；没有
   per-hart 锁；deterministic scope 按 quantum 顺序执行。MTTCG 只有 Safe
-  模式（原 fast/direct-DRAM 宣称已移除）：free-running 引擎在执行前无条件
-  清除单线程 JIT fast-TLB 的 direct-memory 句柄（无论 hart 数与
-  `MttcgConfig::enabled`），所有 guest 访问走 MemBus 同步路径，避免 worker
-  线程与 supervisor 设备轮询并发裸指针访问共享 RAM；`RiscvCpu` 不再依赖
+  模式（多 hart 共享内存语义不再提供并发裸指针 direct 路径）：free-running
+  引擎在多 hart 或 `MttcgConfig::enabled`（共享 monitor）时清除所有 hart 的
+  JIT fast-TLB direct-memory 句柄，所有 guest 访问走 MemBus 同步路径，避免
+  worker 线程与 supervisor 设备轮询并发裸指针访问共享 RAM；`RiscvCpu` 不依赖
   `unsafe impl Send/Sync`。
+- 单 hart 独占 direct 租约（V2.1）：仅当 scope 只有一个 hart、平台通过
+  `MttcgPlatform::direct_memory_allowed()` 声明该 scope 独占 DRAM backing，
+  且 CLI 侧无 child scope、host poll/IO/DMA hook、timed unit、QoS fabric、
+  MTTCG 共享 monitor（`RHETSIM_FAST_TLB=0` 可关闭）时，引擎保留该 hart 的
+  fast-TLB direct 句柄；supervisor 仅轮询 host timer/console 元数据，不触碰
+  DRAM backing。fast-TLB 只在整页映射校验通过后填充：PMP 对整页放行、MemBus
+  `direct_page_host_addr` 确认整页落在单个可缓存、具备对应 read/write 属性、
+  security world/initiator 可见且 target direct 句柄与 CPU 句柄一致的映射中
+  （checker 启用、Shadow overlap、MMIO/设备 target、只读写等一律拒绝并回落
+  MemBus 慢路径）。MemBus 映射/策略变化递增 `mapping_epoch`，CPU 在每次
+  exec 入口及慢路径 helper 返回后同步并在 epoch 变化时刷新 fast-TLB；satp/
+  PMP/MPRV/PMP 相关 CSR 写、特权级切换与 snapshot 加载继续刷新 fast-TLB。
 - 早期草案中的 `CpuExec`/`CpuContainer` 名称不再作为独立 trait 契约；对应
   语义由 `ExecutionBackend`、`MttcgHart`、CPU 组件内的 `CpuProfile` 与
   组件内部实现承载。
@@ -255,6 +267,9 @@ harts = 1
   指令计 1 ns 伪时间），设备引擎拿等价 ns budget；free-running scope 的
   `SimClock` 跟随 guest timer tick 轴推进（guest timer 未推进的暂挂 slice
   按 quantum 兜底），hooks 与组件共享同一时钟；全 WFI 跳到 deadline。
+  free-running supervisor 在有 hart 运行时的安全轮询用 `WakeHub` 条件变量
+  带超时等待，worker 退出（预算耗尽/halt/stop/error）时立即 `notify`，避免
+  quantum 边界等待纳秒级 sleep 超时导致的空转延迟。
 - domain 的 `execution` binding 选 scope kind；CPU class 声明支持的
   backend；validator 拒绝不兼容组合。
 - **TCG 与 host-driven 在执行层分开**：

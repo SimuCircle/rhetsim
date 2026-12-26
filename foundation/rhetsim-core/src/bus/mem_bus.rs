@@ -4,12 +4,12 @@ use crate::checker::{Checker, Violation};
 use crate::dma_port::{check_dma_len, DMA_CHUNK_BYTES};
 use crate::error::{RhetError, RhetResult};
 use crate::mem::{
-    validate_access_size, AtomicOp, MemAccessKind, MemAccessSize, MemAttrs, MemTarget,
+    validate_access_size, AtomicOp, DirectMemory, MemAccessKind, MemAccessSize, MemAttrs, MemTarget,
 };
 use crate::memory_model::{FenceKind, MemoryModel};
 use crate::security::{MemSecurity, SecurityWorld};
 use crate::sync::RwLockExt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// 地址映射重叠策略
@@ -61,6 +61,9 @@ pub struct MemBus {
     checker: RwLock<Option<Arc<dyn Checker>>>,
     checker_enabled: AtomicBool,
     memory_model: RwLock<MemoryModel>,
+    /// Bumped whenever the effective mapping table or access-check policy
+    /// changes, so cached direct fast-TLB entries can be invalidated.
+    mapping_epoch: AtomicU64,
 }
 
 impl MemBus {
@@ -79,6 +82,7 @@ impl MemBus {
             checker: RwLock::new(None),
             checker_enabled: AtomicBool::new(false),
             memory_model: RwLock::new(MemoryModel::default()),
+            mapping_epoch: AtomicU64::new(0),
         }
     }
 
@@ -90,6 +94,16 @@ impl MemBus {
     /// 修改地址重叠策略；仅影响之后注册的映射
     pub fn set_overlap_policy(&mut self, overlap_policy: OverlapPolicy) {
         self.overlap_policy = overlap_policy;
+        self.bump_mapping_epoch();
+    }
+
+    /// Current mapping/policy generation for fast-TLB invalidation.
+    pub fn mapping_epoch(&self) -> u64 {
+        self.mapping_epoch.load(Ordering::Acquire)
+    }
+
+    fn bump_mapping_epoch(&self) {
+        self.mapping_epoch.fetch_add(1, Ordering::Release);
     }
 
     /// Set the memory-consistency model used by this bus.
@@ -114,6 +128,7 @@ impl MemBus {
     pub fn set_checker(&self, checker: Arc<dyn Checker>) {
         *self.checker.write_or_recover() = Some(checker);
         self.checker_enabled.store(true, Ordering::Release);
+        self.bump_mapping_epoch();
     }
 
     /// The attached checker, if any.
@@ -365,12 +380,14 @@ impl MemBus {
             attrs,
             visible_to,
         });
+        self.bump_mapping_epoch();
         Ok(())
     }
 
     /// 移除指定基址的映射
     pub fn unmap(&mut self, base: u64) -> RhetResult<()> {
         self.mappings.retain(|m| m.base != base);
+        self.bump_mapping_epoch();
         Ok(())
     }
 
@@ -414,13 +431,18 @@ impl MemBus {
             attrs,
             visible_to,
         });
+        drop(dynamic);
+        self.bump_mapping_epoch();
         Ok(())
     }
 
     /// Remove a runtime-added mapping by base address.
     pub fn unmap_dynamic(&self, base: u64) -> RhetResult<()> {
-        let mut dynamic = self.dynamic_mappings.write_or_recover();
-        dynamic.retain(|m| m.base != base);
+        {
+            let mut dynamic = self.dynamic_mappings.write_or_recover();
+            dynamic.retain(|m| m.base != base);
+        }
+        self.bump_mapping_epoch();
         Ok(())
     }
 
@@ -739,6 +761,57 @@ impl MemBus {
             .find(matches)
             .cloned()
             .ok_or(RhetError::AddressNotMapped(addr))
+    }
+
+    /// Validate a full guest page for the JIT direct-memory fast path.
+    ///
+    /// Returns the host address of the physical page backing `page` when the
+    /// page is fully covered by one cacheable mapping that grants `kind` to
+    /// `initiator_id` in `world`, no access checker is active (so slow-path
+    /// error reporting is not bypassed), and the mapping target's direct
+    /// backing matches `direct`. Otherwise returns `None` and the caller must
+    /// use the synchronized MemBus slow path.
+    pub fn direct_page_host_addr(
+        &self,
+        direct: DirectMemory,
+        page: u64,
+        kind: MemAccessKind,
+        initiator_id: u32,
+        world: SecurityWorld,
+    ) -> Option<u64> {
+        if self.checker_enabled.load(Ordering::Acquire)
+            || direct.ptr().is_null()
+            || self.overlap_policy == OverlapPolicy::Shadow
+        {
+            return None;
+        }
+        let page_start = page & !0xFFF;
+        let page_end = page_start.checked_add(0x1000)?;
+        let mapping = self.find(page_start, initiator_id).ok()?;
+        let mapping_end = mapping.base.checked_add(mapping.size)?;
+        if mapping.base > page_start || mapping_end < page_end {
+            return None;
+        }
+        if !mapping.attrs.cacheable {
+            return None;
+        }
+        match kind {
+            MemAccessKind::Read if !mapping.attrs.readable => return None,
+            MemAccessKind::Write if !mapping.attrs.writable => return None,
+            MemAccessKind::Read | MemAccessKind::Write => {}
+            _ => return None,
+        }
+        Self::check_mapping_security(&mapping, world).ok()?;
+        let target_direct = mapping.target.direct_memory()?;
+        if target_direct.ptr() != direct.ptr()
+            || target_direct.base() != direct.base()
+            || target_direct.size() != direct.size()
+        {
+            return None;
+        }
+        let offset = direct.offset_of(page_start)?;
+        let host_addr = (direct.ptr() as usize).checked_add(offset)? as u64;
+        Some(host_addr)
     }
 
     /// Check that `world` may access the mapping at `addr` as `initiator_id`.

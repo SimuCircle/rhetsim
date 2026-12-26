@@ -55,6 +55,7 @@ struct TestPlatform {
     clock: Arc<AtomicU64>,
     wake_hooks: AtomicUsize,
     smp_claim: AtomicBool,
+    direct_allowed: bool,
 }
 
 impl TestPlatform {
@@ -68,6 +69,14 @@ impl TestPlatform {
             clock: Arc::new(AtomicU64::new(0)),
             wake_hooks: AtomicUsize::new(0),
             smp_claim: AtomicBool::new(false),
+            direct_allowed: false,
+        }
+    }
+
+    fn with_direct_allowed(num_harts: usize) -> Self {
+        Self {
+            direct_allowed: true,
+            ..Self::with_harts(num_harts)
         }
     }
 }
@@ -99,6 +108,10 @@ impl MttcgPlatform for TestPlatform {
 
     fn take_uart_output(&self) -> Vec<u8> {
         Vec::new()
+    }
+
+    fn direct_memory_allowed(&self) -> bool {
+        self.direct_allowed
     }
 }
 
@@ -561,6 +574,64 @@ fn free_running_engine_disables_direct_memory_when_shared_policy_is_off() {
     assert!(
         cleared.load(Ordering::Acquire),
         "worker-thread execution must clear raw direct-memory handles even when config.enabled is false"
+    );
+}
+
+#[test]
+fn direct_memory_lease_requires_single_hart_platform_allowance() {
+    let run = |harts: usize, config_enabled: bool, platform_allowed: bool| {
+        let cleared = Arc::new(AtomicBool::new(false));
+        let platform: Arc<dyn MttcgPlatform> = Arc::new(if platform_allowed {
+            TestPlatform::with_direct_allowed(harts)
+        } else {
+            TestPlatform::with_harts(harts)
+        });
+        let mut harts_vec: Vec<Box<dyn MttcgHart>> = Vec::new();
+        for _ in 0..harts {
+            harts_vec.push(Box::new(
+                StepHart::new(1).with_direct_memory_tracker(Arc::clone(&cleared)),
+            ));
+        }
+        let mut config = config();
+        config.enabled = config_enabled;
+        let (_, result) = run_mttcg_boot(
+            harts_vec,
+            platform,
+            rhetsim_runtime::mttcg::MttcgBootSpec {
+                stop: Arc::new(AtomicBool::new(false)),
+                max_steps: harts as u64,
+                interactive: false,
+                config: &config,
+                mode: MttcgMode::Safe,
+                tuning: &tuning(),
+                console_out: &mut None,
+                all_output: &mut Vec::new(),
+                poll_io: None,
+                device_poll: None,
+                device_next_event: None,
+                timeline: None,
+                fence_epoch: Arc::new(AtomicU64::new(0)),
+            },
+        );
+        result.expect("run");
+        cleared.load(Ordering::Acquire)
+    };
+
+    assert!(
+        !run(1, false, true),
+        "single-hart platform-granted lease keeps direct memory"
+    );
+    assert!(
+        run(1, false, false),
+        "platform default must not grant a direct-memory lease"
+    );
+    assert!(
+        run(2, false, true),
+        "multi-hart execution silently drops direct memory"
+    );
+    assert!(
+        run(1, true, true),
+        "shared-monitor MTTCG drops direct memory"
     );
 }
 

@@ -370,12 +370,31 @@ pub const FAST_TLB_SIZE: usize = 1024;
 /// Bitmask for indexing the JIT fast-TLB arrays.
 pub const FAST_TLB_MASK: i64 = (FAST_TLB_SIZE - 1) as i64;
 
-/// One JIT fast-TLB entry (virtual page tag and host-address addend).
+/// Fast-TLB entry permission/world metadata bits.
+pub const FAST_TLB_FLAG_READ: u64 = 1 << 0;
+pub const FAST_TLB_FLAG_WRITE: u64 = 1 << 1;
+pub const FAST_TLB_FLAG_WORLD_NORMAL: u64 = 0;
+pub const FAST_TLB_FLAG_WORLD_SECURE: u64 = 1 << 8;
+/// The fill path verified PMP permission for the entire page.
+pub const FAST_TLB_FLAG_PMP_PAGE: u64 = 1 << 16;
+/// Reserved for entries that would target MMIO; direct RAM fills keep it 0.
+pub const FAST_TLB_FLAG_MMIO: u64 = 1 << 17;
+/// Bit shift of the entry stride (32 bytes) used by generated code.
+pub const FAST_TLB_ENTRY_SHIFT: i64 = 5;
+
+/// One JIT fast-TLB entry (virtual page tag, host-address addend and
+/// permission/world/PMP/MMIO metadata).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FastTlbEntry {
+    /// Guest virtual page number (`va >> 12`), `u64::MAX` when invalid.
     pub tag: u64,
+    /// Host address addend: `host_addr = addend + va`.
     pub addend: u64,
+    /// Permission/world/PMP/MMIO metadata validated at fill time.
+    pub flags: u64,
+    /// Guest physical page number backing this entry (diagnostics/tests).
+    pub aux: u64,
 }
 
 impl FastTlbEntry {
@@ -383,6 +402,10 @@ impl FastTlbEntry {
         Self {
             tag: u64::MAX,
             addend: 0,
+            flags: 0,
+            aux: 0,
         }
     }
 }
+
+const _: () = assert!(std::mem::size_of::<FastTlbEntry>() == (1 << FAST_TLB_ENTRY_SHIFT));

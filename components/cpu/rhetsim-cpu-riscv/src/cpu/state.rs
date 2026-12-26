@@ -10,7 +10,7 @@ use crate::isa::arch::ArchState;
 use crate::isa::profile::RiscvCpuType;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::{RhetError, RhetResult};
-use rhetsim_kit::mem::MemAccessSize;
+use rhetsim_kit::mem::{DirectMemory, MemAccessSize};
 use rhetsim_kit::rhetsim_core::irq::IrqLineSource;
 use rhetsim_kit::unit::UnitId;
 use std::ops::{Deref, DerefMut};
@@ -46,9 +46,14 @@ pub struct RiscvCpu {
     pub(crate) bus: Arc<MemBus>,
     pub(crate) mttcg: Option<MttcgContext>,
     pub jit: Option<JitEngine>,
-    /// Single-thread JIT fast-TLB backing store (host address, guest base, size).
-    /// Disabled whenever MTTCG multi-thread execution is enabled.
-    pub(crate) dram_host_ptr: Option<(usize, u64, u64)>,
+    /// Single-hart JIT fast-TLB direct backing store, also validated by the
+    /// MemBus mapping on every fill (full-page mapping, attributes, security
+    /// world, initiator visibility, PMP and direct-handle identity). Disabled
+    /// for MTTCG shared-monitor runs, multi-hart scopes and any platform that
+    /// does not grant the exclusive direct-memory lease.
+    pub(crate) direct_memory: Option<DirectMemory>,
+    /// Last MemBus mapping generation observed for fast-TLB invalidation.
+    pub(crate) fast_tlb_bus_epoch: u64,
     /// Page fault raised by a JIT data-access helper, delivered on block exit.
     pub(crate) jit_fault: Option<(u64, u64)>,
     // Diagnostic counters emitted at DEBUG under the `rhetsim::jit` target.
@@ -103,7 +108,8 @@ impl RiscvCpu {
             bus,
             mttcg: None,
             jit: Some(JitEngine::new_for(cpu_type)),
-            dram_host_ptr: None,
+            direct_memory: None,
+            fast_tlb_bus_epoch: 0,
             jit_fault: None,
             slow_loads: 0,
             slow_stores: 0,
@@ -263,13 +269,40 @@ impl RiscvCpu {
         }
     }
 
+    /// Arm the single-hart direct-memory fast-TLB handle.
+    ///
+    /// The handle carries the stable-backing contract supplied by
+    /// `MachineCoreControl::set_direct_memory`. MTTCG shared-monitor harts
+    /// ignore the request and keep the synchronized MemBus path.
+    pub fn enable_direct_memory(&mut self, direct: DirectMemory) {
+        if self.mttcg.is_some() || direct.ptr().is_null() || direct.size() == 0 {
+            return;
+        }
+        self.direct_memory = Some(direct);
+        self.fast_tlb_bus_epoch = self.bus.mapping_epoch();
+        self.arch.flush_fast_tlb();
+    }
+
     /// Drop the single-thread raw direct-memory fast-TLB handle and flush
     /// cached direct entries. The free-running engine calls this for every
-    /// hart before spawning worker threads, regardless of whether MTTCG
-    /// shared-monitor policy is enabled.
+    /// hart unless the scope holds an exclusive single-hart direct lease.
     pub fn disable_direct_memory(&mut self) {
-        self.dram_host_ptr = None;
+        self.direct_memory = None;
         self.arch.flush_fast_tlb();
+    }
+
+    /// Flush cached fast-TLB entries when the MemBus mapping table or access
+    /// policy epoch changed (dynamic map/unmap, checker enable, ...).
+    #[inline]
+    pub(crate) fn sync_fast_tlb(&mut self) {
+        if self.direct_memory.is_none() {
+            return;
+        }
+        let epoch = self.bus.mapping_epoch();
+        if epoch != self.fast_tlb_bus_epoch {
+            self.fast_tlb_bus_epoch = epoch;
+            self.arch.flush_fast_tlb();
+        }
     }
 
     pub fn is_mttcg(&self) -> bool {

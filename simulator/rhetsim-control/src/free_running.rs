@@ -14,12 +14,12 @@
 use crate::execute::UnitArc;
 use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::boot::BootContext;
-use rhetsim_core::host::{ConsoleIo, ShutdownSink};
+use rhetsim_core::host::{ConsoleIo, HostMemory, ShutdownSink};
 use rhetsim_core::irq::{IrqProvider, TimerSource};
 use rhetsim_core::qos::TimedQosAdapter;
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::TimelineHandle;
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_core::unit::{MachineCoreControlCapability, Unit, UnitCaps, UnitId};
 use rhetsim_core::wake::WakeHook;
 use rhetsim_kit::behavior::class_has_role;
 use rhetsim_kit::{ComponentCatalog, ComponentRole, DomainPath, ExecutionScopeKind, ScopeId};
@@ -88,6 +88,9 @@ struct PlatformGroupInner {
     /// Serializes group activity transitions with idle clock advancement.
     idle_gate: Mutex<()>,
     slots: Mutex<Vec<GroupSlot>>,
+    /// Set by the CLI boot adapter when a single-hart scope exclusively owns
+    /// its DRAM backing and may keep direct fast-TLB access armed.
+    direct_memory_allowed: AtomicBool,
 }
 
 /// Shared wake/resource group for one or more free-running scopes that use
@@ -114,6 +117,7 @@ impl FreeRunningPlatformGroup {
             fallback_clock: Arc::new(AtomicU64::new(0)),
             idle_gate: Mutex::new(()),
             slots: Mutex::new(Vec::new()),
+            direct_memory_allowed: AtomicBool::new(false),
         });
         let hooks = {
             let inner = Arc::clone(&inner);
@@ -141,6 +145,14 @@ impl FreeRunningPlatformGroup {
         Self { inner }
     }
 
+    /// Allow (or forbid) the single-hart direct-memory fast-TLB lease for
+    /// scopes created from this group.
+    pub fn set_direct_memory_allowed(&self, allowed: bool) {
+        self.inner
+            .direct_memory_allowed
+            .store(allowed, Ordering::Release);
+    }
+
     /// Create a per-scope platform view. Each scope owns its clock
     /// fractional remainder and hook slot while sharing the underlying
     /// providers and timers with the group.
@@ -164,6 +176,45 @@ impl FreeRunningPlatformGroup {
             div_remainder: Mutex::new(0),
         })
     }
+}
+
+/// Arm the single-hart direct-memory fast-TLB lease when eligible and build
+/// the root free-running platform (or a view over an existing shared group).
+///
+/// `blocked` carries the caller's structural disqualifiers (child domains,
+/// timed units, host poll/DMA hooks, QoS fabric, disabled JIT or MTTCG
+/// shared-monitor mode). The `RHETSIM_FAST_TLB` environment switch can opt
+/// out of the lease without changing the platform shape.
+pub fn prepare_root_platform(
+    cpus: &mut [Box<dyn Unit>],
+    dram_host: &dyn HostMemory,
+    shared_group: Option<&FreeRunningPlatformGroup>,
+    providers: Vec<Arc<dyn IrqProvider>>,
+    timers: Vec<Arc<dyn TimerSource>>,
+    uart: Arc<dyn ConsoleIo>,
+    blocked: bool,
+) -> Arc<dyn MttcgPlatform> {
+    if let Some(group) = shared_group {
+        return group.platform(cpus.len(), Some(uart), false);
+    }
+    let fast_tlb_requested = std::env::var_os("RHETSIM_FAST_TLB").is_none_or(|value| {
+        let text = value.to_string_lossy();
+        !text.is_empty() && text != "0" && !text.eq_ignore_ascii_case("false")
+    });
+    let mut direct_wired = false;
+    if !blocked && cpus.len() == 1 && fast_tlb_requested {
+        if let Some(direct) = dram_host.enable_mttcg_raw() {
+            for unit in cpus.iter_mut() {
+                if let Some(control) = unit.capability_mut::<MachineCoreControlCapability>() {
+                    control.set_direct_memory(direct.ptr(), direct.base(), direct.size());
+                    direct_wired = true;
+                }
+            }
+        }
+    }
+    let group = FreeRunningPlatformGroup::new(providers, timers, Some(Arc::clone(&uart)));
+    group.set_direct_memory_allowed(direct_wired);
+    group.platform(cpus.len(), Some(uart), true)
 }
 
 struct DomainMttcgPlatform {
@@ -349,6 +400,10 @@ impl MttcgPlatform for DomainMttcgPlatform {
 
     fn leave_scope_slice(&self) {
         self.set_activity(SlotActivity::Inactive);
+    }
+
+    fn direct_memory_allowed(&self) -> bool {
+        self.group.direct_memory_allowed.load(Ordering::Acquire)
     }
 }
 

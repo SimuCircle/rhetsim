@@ -141,4 +141,15 @@ pub trait MttcgPlatform: Send + Sync + 'static {
 
     /// Mark the scope engine slice as inactive (returned to the scheduler).
     fn leave_scope_slice(&self) {}
+
+    /// Whether the engine may keep a single hart's direct-memory fast-TLB
+    /// handle armed instead of dropping it before worker execution.
+    ///
+    /// Platforms return `true` only when this single-hart scope is the sole
+    /// owner of the direct backing buffer and no host-poll hook, DMA engine
+    /// or second free-running scope can touch that buffer concurrently. The
+    /// default is `false`.
+    fn direct_memory_allowed(&self) -> bool {
+        false
+    }
 }

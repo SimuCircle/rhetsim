@@ -677,12 +677,16 @@ pub fn run_mttcg_boot(
         .map(|_| Arc::new(HartStatus::new()))
         .collect();
 
-    // Free-running harts always execute on worker threads while the engine
-    // supervisor polls host devices. Drop any single-thread raw direct-memory
-    // fast-TLB handle unconditionally; `config.enabled` only controls the
-    // shared-monitor policy and is not a memory-safety switch.
-    for cpu in cpus.iter_mut() {
-        cpu.disable_direct_memory();
+    // Free-running harts execute on worker threads while the supervisor
+    // polls timers/console/devices. A single-hart scope whose platform
+    // declares exclusive ownership of its direct backing (no host-poll DMA
+    // hook or concurrent scope) keeps its fast-TLB handle; multi-hart and
+    // shared-monitor scopes always drop it and use the synchronized MemBus.
+    let keep_direct = num_harts == 1 && !config.enabled && platform.direct_memory_allowed();
+    if !keep_direct {
+        for cpu in cpus.iter_mut() {
+            cpu.disable_direct_memory();
+        }
     }
 
     if config.enabled {

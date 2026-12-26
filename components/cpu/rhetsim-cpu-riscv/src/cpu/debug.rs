@@ -60,6 +60,11 @@ impl RiscvCpu {
         })
     }
 
+    /// Diagnostic counters for JIT slow memory helpers: `(slow_loads, slow_stores)`.
+    pub fn slow_memory_counts(&self) -> (u64, u64) {
+        (self.slow_loads, self.slow_stores)
+    }
+
     fn debug_write_csr(&mut self, addr: u16, val: u64) {
         let old_mstatus = self.arch.csr.mstatus;
         self.arch.csr.write(addr, val);

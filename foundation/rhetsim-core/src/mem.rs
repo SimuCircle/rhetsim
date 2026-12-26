@@ -279,6 +279,13 @@ pub trait MemTarget: Send + Sync {
     fn as_raw_ptr(&self) -> Option<*mut u8> {
         None
     }
+
+    /// Stable host backing view for the JIT fast-TLB direct path, if this
+    /// target is plain RAM whose buffer never moves. Device/MMIO targets keep
+    /// the default `None` and always take the slow MemBus path.
+    fn direct_memory(&self) -> Option<DirectMemory> {
+        None
+    }
 }
 
 /// Reject access widths the 64-bit `MemTarget` interface cannot represent.

@@ -44,10 +44,10 @@ pub use execute::{
 pub use free_running::{
     build_domain_lifecycle, build_free_running_scope, collect_platform_exit_sinks,
     default_free_running_tuning, discover_console, discover_console_writer,
-    discover_platform_console, discover_shutdown_sinks, free_running_platform, BootContextProvider,
-    FreeRunningPlatformGroup, FreeRunningSpec, FREE_RUNNING_IDLE_BATCH_JUMP,
-    FREE_RUNNING_IDLE_BATCH_ROUNDS, FREE_RUNNING_IDLE_HORIZON_TICKS, FREE_RUNNING_IDLE_SLICE_TICKS,
-    FREE_RUNNING_TIMEBASE_HZ,
+    discover_platform_console, discover_shutdown_sinks, free_running_platform,
+    prepare_root_platform, BootContextProvider, FreeRunningPlatformGroup, FreeRunningSpec,
+    FREE_RUNNING_IDLE_BATCH_JUMP, FREE_RUNNING_IDLE_BATCH_ROUNDS, FREE_RUNNING_IDLE_HORIZON_TICKS,
+    FREE_RUNNING_IDLE_SLICE_TICKS, FREE_RUNNING_TIMEBASE_HZ,
 };
 pub use machine_provider::{MachineProvider, MachineRegistry};
 pub use manifest_overrides::{apply_boot_overrides, expanded_manifest_digest, BootOverrides};

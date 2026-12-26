@@ -6,6 +6,7 @@ use crate::engine::jit::JitEngine;
 use crate::engine::mttcg::RiscvMttcgHart;
 use rhetsim_kit::boot::MachineCoreControl;
 use rhetsim_kit::error::{RhetError, RhetResult};
+use rhetsim_kit::mem::DirectMemory;
 use rhetsim_kit::rhetsim_core::snapshot::UnitSnapshot;
 use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, SnapshotStore, Unit, UnitId};
 
@@ -31,10 +32,18 @@ impl MachineCoreControl for RiscvCpu {
         }
     }
 
+    // The trait hands a raw pointer across the component boundary; this
+    // implementation only wraps it in a handle (no dereference here), under
+    // the documented `set_direct_memory` backing-lifetime contract.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn set_direct_memory(&mut self, ptr: *mut u8, base: u64, size: u64) {
-        if self.mttcg.is_none() {
-            self.dram_host_ptr = Some((ptr as usize, base, size));
-        }
+        // SAFETY: the `MachineCoreControl::set_direct_memory` contract
+        // requires `ptr` to address a stable `size`-byte buffer mapped at
+        // guest physical `base` that outlives the CPU (or until it is
+        // disabled); the handle never dereferences outside that range and is
+        // cleared by `disable_direct_memory`.
+        let direct = unsafe { DirectMemory::new(ptr, base, size) };
+        self.enable_direct_memory(direct);
     }
 
     fn configure_boot_handoff(
