@@ -47,20 +47,11 @@ impl RiscvCpu {
     fn step_one_interp_body(arch: &mut ArchState, ops: &mut CpuOps<'_>) {
         let pc = arch.pc;
         let mode = arch.effective_priv(mmu::AccessType::Fetch);
-        // Fast path: fetch an aligned 32-bit word in one bus access when it
-        // stays inside the page and the translated physical address is aligned.
+        // Fast path: fetch a word inside the current page through the cached
+        // direct translation (or the existing translate/fetch_read path).
         // Fall back to the two-halfword path on any failure so boundary and
         // fault semantics stay identical.
-        let fast_word = if pc & 0xfff <= 0xffc {
-            match ops.translate(arch, pc, mmu::AccessType::Fetch, 4) {
-                Ok(pa) if pa & 0x3 == 0 => {
-                    ops.fetch_read(arch, pc, pa, 4).ok().map(|word| word as u32)
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
+        let fast_word = ops.interpreter_fetch_word(arch, pc);
         let (half, hi_opt) = if let Some(word) = fast_word {
             let half = word as u16;
             let hi = (word & 0x3 == 0x3).then_some((word >> 16) as u16);

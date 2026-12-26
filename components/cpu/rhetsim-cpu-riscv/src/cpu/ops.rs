@@ -13,9 +13,10 @@ use crate::engine::jit::JitEngine;
 use crate::isa::arch::{ArchState, Reservation};
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::{AccessType, PageFault};
+use crate::isa::pmp;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::RhetResult;
-use rhetsim_kit::mem::{AtomicOp, DirectMemory, MemAccessSize};
+use rhetsim_kit::mem::{AtomicOp, DirectMemory, MemAccessKind, MemAccessSize};
 use rhetsim_kit::rhetsim_core::irq::IrqLineSource;
 use rhetsim_kit::security::SecurityWorld;
 use std::sync::atomic::Ordering;
@@ -77,6 +78,61 @@ impl CpuOps<'_> {
         };
         let _ = size;
         fill_direct_fast_tlb(state, self.bus, self.initiator, direct, va, pa, fill_access)
+    }
+
+    /// Interpreter instruction fetch fast path: serve a cached direct page
+    /// translation, or validate and cache one after a normal fetch
+    /// translation. Returns `None` on faults or unsupported page boundaries so
+    /// the existing slow fetch path reports exact trap state.
+    pub(crate) fn interpreter_fetch_word(&mut self, state: &mut ArchState, pc: u64) -> Option<u32> {
+        if (pc & 0xFFF) > 0xFFC || pc & 1 != 0 {
+            return None;
+        }
+        if let Some(direct) = self.direct {
+            if self.mttcg.is_none() {
+                self.sync_direct_epoch(state);
+                if let Some(host_addr) = state.fetch_cache_lookup(pc) {
+                    // SAFETY: entries are filled only after whole-page fetch
+                    // PMP and direct-mapping validation; the page-offset check
+                    // above keeps this 4-byte read inside the validated page.
+                    return Some(unsafe { std::ptr::read_unaligned(host_addr as *const u32) });
+                }
+                let pa = self.translate(state, pc, AccessType::Fetch, 4).ok()?;
+                let va_page = pc >> 12;
+                let pa_page = pa & !0xFFF;
+                let mode = state.effective_priv(AccessType::Fetch);
+                if pmp::check(&state.csr, mode, pa_page, 0x1000, AccessType::Fetch) {
+                    let world = access_world(state.priv_mode);
+                    if let Some(host_page) = self.bus.direct_page_host_addr(
+                        direct,
+                        pa_page,
+                        MemAccessKind::Read,
+                        self.initiator,
+                        world,
+                    ) {
+                        let addend = host_page.wrapping_sub(va_page << 12);
+                        state.fetch_cache_fill(pc, addend);
+                        let host_addr = addend.wrapping_add(pc);
+                        // SAFETY: same validated direct page mapping as above.
+                        return Some(unsafe { std::ptr::read_unaligned(host_addr as *const u32) });
+                    }
+                }
+                if pa & 3 != 0 {
+                    return None;
+                }
+                return self
+                    .fetch_read(state, pc, pa, 4)
+                    .ok()
+                    .map(|word| word as u32);
+            }
+        }
+        let pa = self.translate(state, pc, AccessType::Fetch, 4).ok()?;
+        if pa & 3 != 0 {
+            return None;
+        }
+        self.fetch_read(state, pc, pa, 4)
+            .ok()
+            .map(|word| word as u32)
     }
 }
 

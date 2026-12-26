@@ -67,6 +67,26 @@ impl FastTlb {
     }
 }
 
+/// Number of entries in the interpreter fetch-translation cache.
+const FETCH_CACHE_SIZE: usize = 256;
+
+#[derive(Clone, Copy)]
+struct FetchCacheEntry {
+    tag: u64,
+    addend: u64,
+    generation: u64,
+}
+
+impl FetchCacheEntry {
+    const fn empty() -> Self {
+        Self {
+            tag: u64::MAX,
+            addend: 0,
+            generation: 0,
+        }
+    }
+}
+
 /// Result of executing one instruction or taking a trap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepOutcome {
@@ -121,6 +141,10 @@ pub struct ArchState {
     pub(crate) tlb: Tlb,
     pub(crate) read_fast_tlb: FastTlb,
     pub(crate) write_fast_tlb: FastTlb,
+    /// Interpreter-only direct fetch translation cache, cleared by
+    /// `flush_fast_tlb` (privilege/CSR/SFENCE/mapping-epoch/lease changes).
+    fetch_cache: [FetchCacheEntry; FETCH_CACHE_SIZE],
+    fetch_cache_generation: u64,
 }
 
 impl ArchState {
@@ -146,6 +170,8 @@ impl ArchState {
             tlb: mmu::Tlb::new(),
             read_fast_tlb: FastTlb::new(),
             write_fast_tlb: FastTlb::new(),
+            fetch_cache: [FetchCacheEntry::empty(); FETCH_CACHE_SIZE],
+            fetch_cache_generation: 1,
         }
     }
 
@@ -251,6 +277,35 @@ impl ArchState {
             // SAFETY: same as above.
             unsafe { std::ptr::write(e.get(), FastTlbEntry::invalid()) };
         }
+        let next = self.fetch_cache_generation.wrapping_add(1);
+        if next == 0 {
+            self.fetch_cache = [FetchCacheEntry::empty(); FETCH_CACHE_SIZE];
+            self.fetch_cache_generation = 1;
+        } else {
+            self.fetch_cache_generation = next;
+        }
+    }
+
+    /// Host address for a validated interpreter fetch translation, or `None`.
+    pub(crate) fn fetch_cache_lookup(&self, va: u64) -> Option<u64> {
+        let va_page = va >> 12;
+        let entry = &self.fetch_cache[(va_page as usize) & (FETCH_CACHE_SIZE - 1)];
+        if entry.tag == va_page && entry.generation == self.fetch_cache_generation {
+            Some(entry.addend.wrapping_add(va))
+        } else {
+            None
+        }
+    }
+
+    /// Record a validated direct host translation for an instruction page.
+    pub(crate) fn fetch_cache_fill(&mut self, va: u64, addend: u64) {
+        let va_page = va >> 12;
+        let generation = self.fetch_cache_generation;
+        self.fetch_cache[(va_page as usize) & (FETCH_CACHE_SIZE - 1)] = FetchCacheEntry {
+            tag: va_page,
+            addend,
+            generation,
+        };
     }
 
     /// Flush translation caches when a privilege transition changed the
