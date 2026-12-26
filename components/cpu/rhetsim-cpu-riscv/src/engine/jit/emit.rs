@@ -52,6 +52,7 @@ pub(crate) struct EmitCtx {
     pub(crate) load_ref: FuncRef,
     pub(crate) store_ref: FuncRef,
     pub(crate) cbo_zero_ref: FuncRef,
+    pub(crate) amo_ref: FuncRef,
     pub(crate) clmul_refs: [FuncRef; 3],
     pub(crate) fp_begin_ref: FuncRef,
     pub(crate) fp_end_ref: FuncRef,

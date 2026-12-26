@@ -266,6 +266,40 @@ fn jit_interpreter_parity_csr() {
 }
 
 #[test]
+fn jit_interpreter_parity_fast_csr_whitelist() {
+    let insns = [
+        0x0020_0113,              // addi x2, x0, 2 (SIE/SSIE bit)
+        csr_enc(2, 3, 2, 0x100),  // csrrs x3, sstatus, x2
+        csr_enc(3, 4, 2, 0x100),  // csrrc x4, sstatus, x2
+        csr_enc(1, 5, 2, 0x104),  // csrrw x5, sie, x2
+        csr_enc(2, 6, 0, 0x104),  // csrrs x6, sie, x0 (read only)
+        csr_enc(1, 7, 2, 0x304),  // csrrw x7, mie, x2
+        csr_enc(2, 8, 0, 0x304),  // csrrs x8, mie, x0
+        csr_enc(1, 9, 2, 0x144),  // csrrw x9, sip, x2
+        csr_enc(2, 10, 0, 0x144), // csrrs x10, sip, x0
+        csr_enc(5, 11, 5, 0x140), // csrrwi x11, sscratch, 5
+        csr_enc(6, 12, 0, 0x140), // csrrsi x12, sscratch, 0 (no write)
+        csr_enc(7, 13, 1, 0x140), // csrrci x13, sscratch, 1
+        csr_enc(2, 14, 0, 0x140), // csrrs x14, sscratch, x0
+        0x0000_0073,              // ecall
+    ];
+    let jit_cpu = run_jit_parity_program(&insns, true);
+    let interp_cpu = run_jit_parity_program(&insns, false);
+
+    assert!(jit_cpu.is_halted());
+    assert_eq!(jit_cpu.reg(11), 0, "sscratch old value");
+    assert_eq!(jit_cpu.reg(12), 5, "csrrsi with uimm=0 must not write");
+    assert_eq!(jit_cpu.reg(13), 5, "csrrci read old value");
+    assert_eq!(jit_cpu.reg(14), 4, "csrrci cleared bit 0");
+    assert_eq!(jit_cpu.csr().sscratch, 4);
+    assert_eq!(jit_cpu.csr().mstatus, interp_cpu.csr().mstatus);
+    assert_eq!(jit_cpu.csr().mie, interp_cpu.csr().mie);
+    assert_eq!(jit_cpu.csr().mip, interp_cpu.csr().mip);
+
+    assert_jit_parity(&jit_cpu, &interp_cpu);
+}
+
+#[test]
 fn fp_double_arithmetic() {
     let mut cpu = cpu_with(&[
         fp_op(0x01, 0, 3, 1, 2), // FADD.D f3, f1, f2

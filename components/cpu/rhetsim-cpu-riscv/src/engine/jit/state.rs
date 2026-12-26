@@ -8,7 +8,6 @@ pub(crate) const EXIT_MRET: u64 = 5;
 pub(crate) const EXIT_SRET: u64 = 6;
 pub(crate) const EXIT_WFI: u64 = 7;
 pub(crate) const EXIT_SFENCE: u64 = 8;
-pub(crate) const EXIT_AMO: u64 = 9;
 pub(crate) const EXIT_FENCEI: u64 = 10;
 pub(crate) const EXIT_EBREAK: u64 = 11;
 pub(crate) const EXIT_FAULT: u64 = 12;

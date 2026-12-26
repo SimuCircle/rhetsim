@@ -423,12 +423,45 @@ pub(crate) fn emit_instruction(
             builder.switch_to_block(nb);
             builder.seal_block(nb);
         }
-        Instruction::Amo { .. } => {
-            emit_exit_insn(builder, ctx, insn_pc, EXIT_AMO, idx, raw);
+        Instruction::Amo {
+            funct5,
+            aq,
+            rl,
+            funct3,
+            rd,
+            rs1,
+            rs2,
+        } => {
+            let va = load_reg(builder, ctx, *rs1);
+            let src = load_reg(builder, ctx, *rs2);
+            let encoded = ((*funct5 as u64) & 0x1F)
+                | (((*funct3 as u64) & 0x7) << 5)
+                | (u64::from(*aq) << 8)
+                | (u64::from(*rl) << 9);
+            let encoded_val = builder.ins().iconst(I64, encoded as i64);
+            let call = builder.ins().call(
+                ctx.amo_ref,
+                &[ctx.state_ptr, ctx.mem_ctx, encoded_val, va, src],
+            );
+            let value = builder.inst_results(call)[0];
+            let fault_ptr = builder.ins().iadd_imm_s(ctx.mem_ctx, 40);
+            let fault = builder.ins().load(I64, memflags(), fault_ptr, 0);
+            let zero = builder.ins().iconst(I64, 0);
+            let faulted = builder.ins().icmp(IntCC::NotEqual, fault, zero);
+            let fault_block = builder.create_block();
+            let ok_block = builder.create_block();
+            let cont_block = builder.create_block();
+            builder.ins().brif(faulted, fault_block, &[], ok_block, &[]);
+            builder.switch_to_block(fault_block);
+            builder.seal_block(fault_block);
+            emit_exit_insn(builder, ctx, insn_pc, EXIT_FAULT, idx + 1, 0);
             builder.ins().jump(exit_block, &[]);
-            let nb = builder.create_block();
-            builder.switch_to_block(nb);
-            builder.seal_block(nb);
+            builder.switch_to_block(ok_block);
+            builder.seal_block(ok_block);
+            store_rd(builder, ctx, *rd, value);
+            builder.ins().jump(cont_block, &[]);
+            builder.switch_to_block(cont_block);
+            builder.seal_block(cont_block);
         }
         Instruction::FenceI => {
             emit_exit_insn(builder, ctx, insn_pc, EXIT_FENCEI, idx, raw);

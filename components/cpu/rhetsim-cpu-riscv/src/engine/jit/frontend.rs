@@ -234,7 +234,6 @@ impl RiscvFrontend {
                 | Instruction::Wfi
                 | Instruction::SfenceVma { .. }
                 | Instruction::Csr { .. }
-                | Instruction::Amo { .. }
                 | Instruction::FenceI
                 | Instruction::Unknown(_)
         ) || (smp && matches!(insn, Instruction::Fence))
@@ -401,7 +400,6 @@ impl RiscvFrontend {
                     | Instruction::Wfi
                     | Instruction::Csr { .. }
                     | Instruction::SfenceVma { .. }
-                    | Instruction::Amo { .. }
                     | Instruction::FenceI
                     | Instruction::Unknown(_)
             ) || (self.smp && matches!(insn, Instruction::Fence));
@@ -458,6 +456,7 @@ impl RiscvFrontend {
         let load_ref = backend.declare_helper(&mut func, "helper_load");
         let store_ref = backend.declare_helper(&mut func, "helper_store");
         let cbo_zero_ref = backend.declare_helper(&mut func, "helper_cbo_zero");
+        let amo_ref = backend.declare_helper(&mut func, "helper_amo");
         let clmul_refs = [
             backend.declare_helper(&mut func, "helper_clmul"),
             backend.declare_helper(&mut func, "helper_clmulh"),
@@ -517,6 +516,7 @@ impl RiscvFrontend {
                 load_ref,
                 store_ref,
                 cbo_zero_ref,
+                amo_ref,
                 clmul_refs,
                 fp_begin_ref,
                 fp_end_ref,

@@ -270,6 +270,98 @@ impl RiscvCpu {
         true
     }
 
+    /// Execute a plain system CSR instruction directly instead of round-
+    /// tripping through the interpreter. Handles a whitelist of non-counter
+    /// CSRs with at most status/translation-flush/interrupt-poll side effects;
+    /// anything else returns `false` and uses the interpreter.
+    fn try_fast_csr(&mut self) -> bool {
+        if tracing::enabled!(target: trace_cat::EXEC, tracing::Level::TRACE)
+            || tracing::enabled!(target: trace_cat::CPU, tracing::Level::TRACE)
+        {
+            return false;
+        }
+        let raw = self.cur_raw;
+        if raw & 0x7F != 0x73 {
+            return false;
+        }
+        let funct3 = ((raw >> 12) & 0x7) as u8;
+        if !matches!(funct3, 1 | 2 | 3 | 5 | 6 | 7) {
+            return false;
+        }
+        let rd = ((raw >> 7) & 0x1F) as usize;
+        let rs1 = ((raw >> 15) & 0x1F) as usize;
+        let csr_addr = ((raw >> 20) & 0xFFF) as u16;
+        if !matches!(
+            csr_addr,
+            csr::STVEC
+                | csr::SSCRATCH
+                | csr::SEPC
+                | csr::SCAUSE
+                | csr::STVAL
+                | csr::MTVEC
+                | csr::MSCRATCH
+                | csr::MEPC
+                | csr::MCAUSE
+                | csr::MTVAL
+                | csr::SSTATUS
+                | csr::SIE
+                | csr::SIP
+                | csr::MSTATUS
+                | csr::MIE
+                | csr::MIP
+        ) {
+            return false;
+        }
+        let csr_priv = ((csr_addr >> 8) & 0x3) as u8;
+        if csr_priv > self.priv_mode {
+            self.illegal_insn();
+            self.insn_count += 1;
+            self.regs[0] = 0;
+            return true;
+        }
+        let Some(old) = self.csr.read(csr_addr, self.insn_count) else {
+            return false;
+        };
+        let old_mstatus = self.csr.mstatus;
+        let src = self.regs[rs1];
+        let write_value = match funct3 {
+            1 => Some(src),
+            2 if rs1 != 0 => Some(old | src),
+            3 if rs1 != 0 => Some(old & !src),
+            5 => Some(rs1 as u64),
+            6 if rs1 != 0 => Some(old | rs1 as u64),
+            7 if rs1 != 0 => Some(old & !(rs1 as u64)),
+            _ => None,
+        };
+        if rd != 0 {
+            self.regs[rd] = old;
+        }
+        if let Some(value) = write_value {
+            self.csr.write(csr_addr, value);
+            match csr_addr {
+                csr::MSTATUS | csr::SSTATUS => {
+                    let changed = csr::MSTATUS_MPRV
+                        | csr::MSTATUS_MPP_MASK
+                        | csr::MSTATUS_SUM
+                        | csr::MSTATUS_MXR;
+                    if (old_mstatus ^ self.csr.mstatus) & changed != 0 {
+                        self.tlb.flush();
+                        self.flush_fast_tlb();
+                    }
+                    self.irq_check_pending = true;
+                }
+                csr::MIE | csr::SIE | csr::MIP | csr::SIP => {
+                    self.irq_check_pending = true;
+                }
+                _ => {}
+            }
+        }
+        self.pc = self.pc.wrapping_add(4);
+        self.insn_count += 1;
+        self.regs[0] = 0;
+        true
+    }
+
     /// Commit a finished JIT block's state to the CPU and perform the
     /// architectural exit-reason handling. Shared by V1 `jit_step` and
     /// the V2 batched executor.
@@ -322,9 +414,13 @@ impl RiscvCpu {
                 self.illegal_insn();
             }
             4 => {
-                // CSR — fall back to interpreter for this instruction
+                // CSR — execute plain whitelisted CSRs directly, otherwise
+                // fall back to the interpreter.
                 self.pc = state.exit_pc;
-                self.step_one_interp_with_jit(jit);
+                self.cur_raw = state.raw_insn as u32;
+                if !self.try_fast_csr() {
+                    self.step_one_interp_with_jit(jit);
+                }
             }
             5 => {
                 // MRET
