@@ -4,7 +4,7 @@ use crate::cpu::memory::fill_direct_fast_tlb;
 use crate::cpu::ops::{fence_i_impl, invalidate_code_impl};
 use crate::cpu::state::RiscvCpu;
 use crate::csr::{self, CsrFile};
-use crate::engine::jit::{HelperContext, JitCpuState, EXIT_BLOCK_END, MAX_TB_INSNS};
+use crate::engine::jit::{HelperContext, JitCpuState, JitEngine, EXIT_BLOCK_END, MAX_TB_INSNS};
 use crate::isa::arch::priv_name;
 use crate::isa::fp_math;
 use crate::isa::mmu;
@@ -16,12 +16,6 @@ use rhetsim_kit::unit::Unit;
 use std::sync::atomic::Ordering;
 
 impl RiscvCpu {
-    /// Drop local translated code after a FENCE.I and publish the change so
-    /// other harts invalidate their caches at the next interrupt poll.
-    pub(crate) fn fence_i(&mut self) {
-        fence_i_impl(&mut self.mttcg, &mut self.jit);
-    }
-
     /// A remote FENCE.I bumps the shared epoch; drop this hart's cached blocks
     /// when the epoch changed since the last interrupt poll.
     fn maybe_invalidate_remote_code(&mut self) {
@@ -265,29 +259,37 @@ impl RiscvCpu {
             &fetch_fn,
             max_insns,
         );
-        self.jit = Some(jit);
+        let mut jit_opt = Some(jit);
         if !ok {
+            self.jit = jit_opt.take();
             return false;
         }
 
-        self.apply_jit_exit(&state, fregs);
+        self.apply_jit_exit_with_jit(&state, fregs, &mut jit_opt);
+        self.jit = jit_opt.take();
         true
     }
 
     /// Commit a finished JIT block's state to the CPU and perform the
     /// architectural exit-reason handling. Shared by V1 `jit_step` and
     /// the V2 batched executor.
-    fn apply_jit_exit(&mut self, state: &JitCpuState, fregs: [u64; 32]) {
-        // FP registers were updated in place through `state.fregs`; the
-        // control/status register travels by value.
-        self.fregs = fregs;
-        self.csr.fcsr = state.fcsr as u32;
+    fn apply_jit_exit_with_jit(
+        &mut self,
+        state: &JitCpuState,
+        fregs: [u64; 32],
+        jit: &mut Option<JitEngine>,
+    ) {
+        // FP registers were updated in place through `state.fregs`; only
+        // copy the 32-register file back when this block actually dirtied it.
+        // The control/status register travels by value.
         if state.fp_dirty != 0 {
+            self.fregs = fregs;
             self.csr.mstatus |= csr::MSTATUS_FS_DIRTY;
             // Translation blocks leave round-to-nearest set per operation; a
             // stray host flag (from min/max/compare) must not leak.
             fp_math::reset_host();
         }
+        self.csr.fcsr = state.fcsr as u32;
         self.regs = state.regs;
         self.regs[0] = 0;
         self.insn_count += state.insn_count;
@@ -322,7 +324,7 @@ impl RiscvCpu {
             4 => {
                 // CSR — fall back to interpreter for this instruction
                 self.pc = state.exit_pc;
-                self.step_one_interp();
+                self.step_one_interp_with_jit(jit);
             }
             5 => {
                 // MRET
@@ -413,21 +415,21 @@ impl RiscvCpu {
                         if let Some(mask) = leaf_mask {
                             let base = va_val & !mask;
                             let end = base.saturating_add(mask).saturating_add(1);
-                            if let Some(jit) = self.jit.as_mut() {
-                                jit.invalidate_pc_range(base.saturating_sub(4), end);
+                            if let Some(engine) = jit.as_mut() {
+                                engine.invalidate_pc_range(base.saturating_sub(4), end);
                             }
                         } else {
-                            invalidate_code_impl(&mut self.jit);
+                            invalidate_code_impl(jit);
                         }
                     } else {
-                        invalidate_code_impl(&mut self.jit);
+                        invalidate_code_impl(jit);
                     }
                 }
             }
             9 => {
                 // AMO — fall back to interpreter
                 self.pc = state.exit_pc;
-                self.step_one_interp();
+                self.step_one_interp_with_jit(jit);
             }
             10 => {
                 // FENCE.I
@@ -435,7 +437,7 @@ impl RiscvCpu {
                 self.cur_raw = state.raw_insn as u32;
                 self.pc = self.pc.wrapping_add(4);
                 self.insn_count += 1;
-                self.fence_i();
+                fence_i_impl(&mut self.mttcg, jit);
             }
             11 => {
                 // EBREAK
@@ -582,6 +584,26 @@ impl RiscvCpu {
             fs: self.csr.mstatus & csr::MSTATUS_FS_MASK,
             reservation_active: u64::from(self.arch.reservation.is_some()),
         }
+    }
+
+    /// Refresh the batched JIT state after a non-block-end exit without
+    /// copying the full integer/FP register files back: the CPU and JIT
+    /// register arrays only differ when an interpreted CSR/AMO step changed a
+    /// GPR, and FP registers stay in the existing local `fregs` buffer.
+    fn refresh_jit_state_after_exit(&self, state: &mut JitCpuState, regs_changed: bool) {
+        if regs_changed {
+            state.regs = self.regs;
+        }
+        state.pc = self.pc;
+        state.exit_reason = 0;
+        state.exit_pc = 0;
+        state._pad = 0;
+        state.insn_count = 0;
+        state.raw_insn = 0;
+        state.fcsr = self.csr.fcsr as u64;
+        state.fp_dirty = 0;
+        state.fs = self.csr.mstatus & csr::MSTATUS_FS_MASK;
+        state.reservation_active = u64::from(self.arch.reservation.is_some());
     }
 
     /// Commit register/FP state to the CPU for an interpreter fallback step.
@@ -839,9 +861,9 @@ impl RiscvCpu {
                 pending_steps = 0;
                 pending_minstret = 0;
                 let before = self.insn_count;
-                self.jit = Some(jit);
-                self.apply_jit_exit(&state, fregs);
-                jit = match self.jit.take() {
+                let mut jit_opt = Some(jit);
+                self.apply_jit_exit_with_jit(&state, fregs, &mut jit_opt);
+                jit = match jit_opt.take() {
                     Some(jit) => jit,
                     None => return Ok(executed),
                 };
@@ -858,7 +880,8 @@ impl RiscvCpu {
                     self.irq_check_pending = false;
                     next_irq_check = executed;
                 }
-                state = self.new_jit_state(&mut fregs);
+                let exit_reason = state.exit_reason;
+                self.refresh_jit_state_after_exit(&mut state, matches!(exit_reason, 4 | 9));
                 self.jit_fault = None;
                 if self.wfi_pulse || self.halted {
                     break;
@@ -898,11 +921,9 @@ impl RiscvCpu {
                 pending_minstret = 0;
                 // Commit batched register state before the interpreter step.
                 self.commit_jit_registers(&state, fregs);
-                // Restore the engine so an interpreted FENCE.I / CSR can
-                // invalidate or reconfigure the cached blocks.
-                self.jit = Some(jit);
-                self.step_one_interp();
-                jit = match self.jit.take() {
+                let mut jit_opt = Some(jit);
+                self.step_one_interp_with_jit(&mut jit_opt);
+                jit = match jit_opt.take() {
                     Some(jit) => jit,
                     None => return Ok(executed),
                 };
@@ -967,10 +988,11 @@ impl RiscvCpu {
             pending_steps = 0;
             pending_minstret = 0;
             // Non-block-end exit: run the existing architectural exit handler
-            // with the engine restored so code invalidation/fence paths work.
-            self.jit = Some(jit);
-            self.apply_jit_exit(&state, fregs);
-            jit = match self.jit.take() {
+            // with the external engine slot so code invalidation/fence paths
+            // work without moving JitEngine through self.jit.
+            let mut jit_opt = Some(jit);
+            self.apply_jit_exit_with_jit(&state, fregs, &mut jit_opt);
+            jit = match jit_opt.take() {
                 Some(jit) => jit,
                 None => return Ok(executed),
             };
@@ -996,7 +1018,8 @@ impl RiscvCpu {
                 self.irq_check_pending = false;
                 next_irq_check = executed;
             }
-            state = self.new_jit_state(&mut fregs);
+            let exit_reason = state.exit_reason;
+            self.refresh_jit_state_after_exit(&mut state, matches!(exit_reason, 4 | 9));
             self.jit_fault = None;
             if self.wfi_pulse || self.halted {
                 break;
