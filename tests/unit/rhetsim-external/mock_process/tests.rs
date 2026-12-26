@@ -276,7 +276,15 @@ fn connect_failures_return_realize_failed_and_cleanup() {
 }
 
 fn process_alive(pid: u32) -> bool {
-    std::path::Path::new(&format!("/proc/{pid}")).exists()
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    // A killed orphan grandchild can remain a zombie until the runner's
+    // subreaper reaps it; treat zombie/exiting entries as dead.
+    match stat.rsplit_once(')') {
+        Some((_, rest)) => !matches!(rest.trim_start().chars().next(), Some('Z' | 'X')),
+        None => true,
+    }
 }
 
 #[test]
