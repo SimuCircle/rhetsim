@@ -550,6 +550,29 @@ fn jit_interpreter_parity_fp_arith() {
 }
 
 #[test]
+fn interpreter_fsqrt_reports_inexact_not_reordered() {
+    let insns = [
+        fp_op(0x2D, 0, 3, 1, 0), // fsqrt.d f3, f1
+        fp_op(0x2C, 0, 4, 5, 0), // fsqrt.s f4, f5
+        0x0000_0073,             // ecall
+    ];
+    let setup = |cpu: &mut RiscvCpu| {
+        cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
+        cpu.set_fp64(1, 1.5);
+        cpu.set_fp32(5, 1.5);
+    };
+    let jit_cpu = run_jit_parity_program_setup(&insns, true, setup);
+    let interp_cpu = run_jit_parity_program_setup(&insns, false, setup);
+    assert_ne!(jit_cpu.csr().fcsr & 1, 0, "JIT fsqrt NX missing");
+    assert_ne!(interp_cpu.csr().fcsr & 1, 0, "interpreter fsqrt NX missing");
+    assert_eq!(jit_cpu.csr().fcsr, interp_cpu.csr().fcsr);
+    assert_eq!(jit_cpu.fp64(3), 1.5f64.sqrt());
+    assert_eq!(jit_cpu.fp32(4), 1.5f32.sqrt());
+    assert_eq!(interp_cpu.fp64(3), 1.5f64.sqrt());
+    assert_eq!(interp_cpu.fp32(4), 1.5f32.sqrt());
+}
+
+#[test]
 fn jit_interpreter_parity_fp_convert() {
     let insns = [
         0xFF60_0093,               // addi x1, x0, -10

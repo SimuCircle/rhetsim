@@ -377,12 +377,13 @@ impl ArchState {
                     continue;
                 }
                 if double {
-                    let value = f64::from_bits(self.vreg_read_elem(vs2, i, sew));
-                    let result = fp_math::canonical_f64(value.sqrt());
+                    let value = fp_math::barrier(f64::from_bits(self.vreg_read_elem(vs2, i, sew)));
+                    let result = fp_math::canonical_f64(fp_math::barrier(value.sqrt()));
                     self.vreg_write_elem(vd, i, sew, result.to_bits());
                 } else {
-                    let value = f32::from_bits(self.vreg_read_elem(vs2, i, sew) as u32);
-                    let result = fp_math::canonical_f32(value.sqrt());
+                    let value =
+                        fp_math::barrier(f32::from_bits(self.vreg_read_elem(vs2, i, sew) as u32));
+                    let result = fp_math::canonical_f32(fp_math::barrier(value.sqrt()));
                     self.vreg_write_elem(vd, i, sew, u64::from(result.to_bits()));
                 }
             }
@@ -476,37 +477,38 @@ impl ArchState {
                     continue;
                 }
                 if double {
-                    let a = f64::from_bits(self.vreg_read_elem(vs2, i, sew));
-                    let b = if funct3 == 5 {
+                    let a = fp_math::barrier(f64::from_bits(self.vreg_read_elem(vs2, i, sew)));
+                    let b = fp_math::barrier(if funct3 == 5 {
                         f64::from_bits(scalar)
                     } else {
                         f64::from_bits(self.vreg_read_elem(rs1, i, sew))
-                    };
-                    let result = match funct6 {
+                    });
+                    let result = fp_math::barrier(match funct6 {
                         0x00 => a + b,
                         0x02 => a - b,
                         0x20 => a / b,
                         0x21 => b / a,
                         0x24 => a * b,
                         _ => b - a,
-                    };
+                    });
                     let result = fp_math::canonical_f64(result);
                     self.vreg_write_elem(vd, i, sew, result.to_bits());
                 } else {
-                    let a = f32::from_bits(self.vreg_read_elem(vs2, i, sew) as u32);
-                    let b = if funct3 == 5 {
+                    let a =
+                        fp_math::barrier(f32::from_bits(self.vreg_read_elem(vs2, i, sew) as u32));
+                    let b = fp_math::barrier(if funct3 == 5 {
                         fp_math::single_value(scalar)
                     } else {
                         f32::from_bits(self.vreg_read_elem(rs1, i, sew) as u32)
-                    };
-                    let result = match funct6 {
+                    });
+                    let result = fp_math::barrier(match funct6 {
                         0x00 => a + b,
                         0x02 => a - b,
                         0x20 => a / b,
                         0x21 => b / a,
                         0x24 => a * b,
                         _ => b - a,
-                    };
+                    });
                     let result = fp_math::canonical_f32(result);
                     self.vreg_write_elem(vd, i, sew, u64::from(result.to_bits()));
                 }
@@ -600,24 +602,24 @@ impl ArchState {
                     continue;
                 }
                 if double {
-                    let addend = if funct6 <= 0x2B {
+                    let addend = fp_math::barrier(if funct6 <= 0x2B {
                         f64::from_bits(self.vreg_read_elem(vs2, i, sew))
                     } else {
                         f64::from_bits(self.vreg_read_elem(vd, i, sew))
-                    };
-                    let product = if funct6 <= 0x2B {
+                    });
+                    let product = fp_math::barrier(if funct6 <= 0x2B {
                         f64::from_bits(self.vreg_read_elem(vd, i, sew))
                     } else {
                         f64::from_bits(self.vreg_read_elem(vs2, i, sew))
-                    };
-                    let factor = if funct3 == 5 {
+                    });
+                    let factor = fp_math::barrier(if funct3 == 5 {
                         f64::from_bits(scalar)
                     } else {
                         f64::from_bits(self.vreg_read_elem(rs1, i, sew))
-                    };
+                    });
                     let negate = matches!(funct6, 0x29 | 0x2B | 0x2D | 0x2F);
                     let subtract = matches!(funct6, 0x29 | 0x2A | 0x2D | 0x2E);
-                    let result = if negate {
+                    let result = fp_math::barrier(if negate {
                         if subtract {
                             fp_math::fma_f64(-product, factor, -addend)
                         } else {
@@ -627,28 +629,28 @@ impl ArchState {
                         fp_math::fma_f64(product, factor, -addend)
                     } else {
                         fp_math::fma_f64(product, factor, addend)
-                    };
+                    });
                     let result = fp_math::canonical_f64(result);
                     self.vreg_write_elem(vd, i, sew, result.to_bits());
                 } else {
-                    let addend = if funct6 <= 0x2B {
+                    let addend = fp_math::barrier(if funct6 <= 0x2B {
                         f32::from_bits(self.vreg_read_elem(vs2, i, sew) as u32)
                     } else {
                         f32::from_bits(self.vreg_read_elem(vd, i, sew) as u32)
-                    };
-                    let product = if funct6 <= 0x2B {
+                    });
+                    let product = fp_math::barrier(if funct6 <= 0x2B {
                         f32::from_bits(self.vreg_read_elem(vd, i, sew) as u32)
                     } else {
                         f32::from_bits(self.vreg_read_elem(vs2, i, sew) as u32)
-                    };
-                    let factor = if funct3 == 5 {
+                    });
+                    let factor = fp_math::barrier(if funct3 == 5 {
                         fp_math::single_value(scalar)
                     } else {
                         f32::from_bits(self.vreg_read_elem(rs1, i, sew) as u32)
-                    };
+                    });
                     let negate = matches!(funct6, 0x29 | 0x2B | 0x2D | 0x2F);
                     let subtract = matches!(funct6, 0x29 | 0x2A | 0x2D | 0x2E);
-                    let result = if negate {
+                    let result = fp_math::barrier(if negate {
                         if subtract {
                             fp_math::fma_f32(-product, factor, -addend)
                         } else {
@@ -658,7 +660,7 @@ impl ArchState {
                         fp_math::fma_f32(product, factor, -addend)
                     } else {
                         fp_math::fma_f32(product, factor, addend)
-                    };
+                    });
                     let result = fp_math::canonical_f32(result);
                     self.vreg_write_elem(vd, i, sew, u64::from(result.to_bits()));
                 }
@@ -682,27 +684,30 @@ impl ArchState {
                 if funct6 == 0x01 || funct6 == 0x03 {
                     fp_math::begin(7, frm);
                     if double {
-                        let mut acc = f64::from_bits(acc_bits);
+                        let mut acc = fp_math::barrier(f64::from_bits(acc_bits));
                         for i in 0..vl {
                             if vm == 0 && !self.vmask_bit(i) {
                                 continue;
                             }
                             active = true;
-                            let lane = f64::from_bits(self.vreg_read_elem(vs2, i, sew));
-                            acc = fp_math::canonical_f64(acc + lane);
+                            let lane =
+                                fp_math::barrier(f64::from_bits(self.vreg_read_elem(vs2, i, sew)));
+                            acc = fp_math::canonical_f64(fp_math::barrier(acc + lane));
                         }
                         if active {
                             self.vreg_write_elem(vd, 0, sew, acc.to_bits());
                         }
                     } else {
-                        let mut acc = f32::from_bits(acc_bits as u32);
+                        let mut acc = fp_math::barrier(f32::from_bits(acc_bits as u32));
                         for i in 0..vl {
                             if vm == 0 && !self.vmask_bit(i) {
                                 continue;
                             }
                             active = true;
-                            let lane = f32::from_bits(self.vreg_read_elem(vs2, i, sew) as u32);
-                            acc = fp_math::canonical_f32(acc + lane);
+                            let lane = fp_math::barrier(f32::from_bits(
+                                self.vreg_read_elem(vs2, i, sew) as u32,
+                            ));
+                            acc = fp_math::canonical_f32(fp_math::barrier(acc + lane));
                         }
                         if active {
                             self.vreg_write_elem(vd, 0, sew, u64::from(acc.to_bits()));
@@ -899,10 +904,10 @@ impl ArchState {
         if funct6 == 0x31 || funct6 == 0x33 {
             if vl > 0 {
                 let acc_bits = self.vreg_read_elem(rs1, 0, wide);
-                let mut acc = f64::from_bits(acc_bits);
                 let mut active = false;
                 let mut flags = 0;
                 fp_math::begin(7, frm);
+                let mut acc = fp_math::barrier(f64::from_bits(acc_bits));
                 for i in 0..vl {
                     if vm == 0 && !self.vmask_bit(i) {
                         continue;
@@ -911,7 +916,9 @@ impl ArchState {
                     let (lane, raised) =
                         fp_math::f32_to_f64_bits(self.vreg_read_elem(vs2, i, sew) as u32);
                     flags |= raised;
-                    acc = fp_math::canonical_f64(acc + f64::from_bits(lane));
+                    acc = fp_math::canonical_f64(fp_math::barrier(
+                        acc + fp_math::barrier(f64::from_bits(lane)),
+                    ));
                 }
                 let host = fp_math::end();
                 self.add_fflags(flags | host);
@@ -955,14 +962,15 @@ impl ArchState {
                 (f64::from_bits(bits), raised)
             };
             flags |= raised_a;
+            let a = fp_math::barrier(a);
             let (b, raised_b) = if funct3 == 5 {
                 fp_math::f32_to_f64_bits(fp_math::single_bits(scalar))
             } else {
                 fp_math::f32_to_f64_bits(self.vreg_read_elem(rs1, i, sew) as u32)
             };
             flags |= raised_b;
-            let b = f64::from_bits(b);
-            let result = if fused {
+            let b = fp_math::barrier(f64::from_bits(b));
+            let result = fp_math::barrier(if fused {
                 let addend = f64::from_bits(self.vreg_read_elem(vd, i, wide));
                 if negate {
                     if subtract {
@@ -981,7 +989,7 @@ impl ArchState {
                 a - b
             } else {
                 a + b
-            };
+            });
             let result = fp_math::canonical_f64(result);
             self.vreg_write_elem(vd, i, wide, result.to_bits());
         }

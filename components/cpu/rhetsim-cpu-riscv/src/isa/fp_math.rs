@@ -63,6 +63,17 @@ mod host {
     }
 }
 
+/// Compiler ordering barrier for a host FP operation inside a
+/// [`begin`]/[`end`] window. LLVM does not model host FP exception flags as
+/// observable side effects, so it may hoist or sink a pure FP instruction
+/// (for example `sqrtsd`) across the libc fenv calls, losing its flags.
+/// Fencing the operands after [`begin`] and the result before [`end`] keeps
+/// the computation inside the window.
+#[inline(always)]
+pub fn barrier<T>(value: T) -> T {
+    std::hint::black_box(value)
+}
+
 /// Set the host rounding mode and clear pending exceptions.
 ///
 /// RMM (rm=4) has no host equivalent and is approximated by round-to-nearest;
@@ -286,14 +297,14 @@ pub fn fcvt_to_int(value: f64, kind: u8, rm: u8, frm: u8) -> (u64, u32) {
 /// inexact even though the intermediate f64 value is exact.
 pub fn fcvt_from_int(value: u64, kind: u8, is_double: bool, rm: u8, frm: u8) -> (u64, u32) {
     begin(rm, frm);
-    let integer: i128 = match kind {
+    let integer: i128 = barrier(match kind {
         0 => value as i32 as i128,
         1 => value as u32 as i128,
         2 => value as i64 as i128,
         _ => value as u128 as i128,
-    };
+    });
     let (bits, flags) = if is_double {
-        let converted = integer as f64;
+        let converted = barrier(integer as f64);
         let flags = if converted as i128 != integer {
             FFLAG_NX
         } else {
@@ -301,7 +312,7 @@ pub fn fcvt_from_int(value: u64, kind: u8, is_double: bool, rm: u8, frm: u8) -> 
         };
         (converted.to_bits(), flags)
     } else {
-        let converted = integer as f32;
+        let converted = barrier(integer as f32);
         let flags = if converted as i128 != integer {
             FFLAG_NX
         } else {
@@ -329,7 +340,8 @@ pub fn fcvt_fmt(bits: u64, from_double: bool, to_double: bool, rm: u8, frm: u8) 
             return (out, flags);
         }
         begin(rm, frm);
-        let single = value as f32;
+        let value = barrier(value);
+        let single = barrier(value as f32);
         let flags = end();
         let single = canonical_f32(single);
         if to_double {
@@ -354,7 +366,8 @@ pub fn fcvt_fmt(bits: u64, from_double: bool, to_double: bool, rm: u8, frm: u8) 
             return (out, flags);
         }
         begin(rm, frm);
-        let double = value as f64;
+        let value = barrier(value);
+        let double = barrier(value as f64);
         let flags = end();
         (double.to_bits(), flags)
     }
