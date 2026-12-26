@@ -669,7 +669,9 @@ impl JitEngine {
                 !text.is_empty() && text != "0" && !text.eq_ignore_ascii_case("false")
             })
         }
-        let v2 = env_flag("RHETSIM_JIT_V2").unwrap_or(false);
+        // JIT V2 is the default engine; RHETSIM_JIT_V2=0 selects the legacy V1
+        // path for A/B or fallback runs.
+        let v2 = env_flag("RHETSIM_JIT_V2").unwrap_or(true);
         Self::new_for_version(cpu_type, v2)
     }
 

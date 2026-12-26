@@ -281,8 +281,8 @@ harts = 1
     全为已编译条目占满或模块函数数达到上限时才清空 block/fast cache 并调用
     后端 `reset_module()` 重建/替换 `JITModule` 回收已 finalize 代码，该次
     dispatch 回退解释器，下次再编译；测试可通过 `set_cache_limits` 降低阈值；
-  - JIT V2.2 块链接（`RHETSIM_JIT_V2=1` 灰度，`RHETSIM_TB_CHAIN=0` 可关闭
-    链式退出做 A/B）：`RiscvFrontend` 持有稳定 `ChainSlot` 表和
+  - JIT V2.2 块链接（V2 默认开启，`RHETSIM_JIT_V2=0` 回退 V1；
+    `RHETSIM_TB_CHAIN=0` 可关闭链式退出做 A/B）：`RiscvFrontend` 持有稳定 `ChainSlot` 表和
     generation；host 块在 BlockEnd 退出时校验目标槽的 entry/generation/
     target_pc 与剩余预算/IRQ 窗口后写入 trampoline `chain_next_entry`，
     直接 JAL/branch/fallthrough 使用固定槽，JALR/return 使用每块 4 项相联
@@ -291,6 +291,18 @@ harts = 1
     预算/IRQ 窗口不足、非 BlockEnd 退出或槽失效；FP 块不链接并慢退出以
     flush host FP 状态；trace 打开或小预算时回落旧 V2 逐块路径。链计数器
     （chain_runs/chain_tbs/chain_misses）与 `fallbacks` 随 jit-stats 输出。
+  - JIT V2.3 冷路径与 tiering（V2 默认开启，`RHETSIM_JIT_V2=0` 回退 V1）：
+    - 解释器 fetch translation cache：`ArchState` 持 256 项直接映射缓存
+      （VA page → 宿主 addend），仅在单 hart direct-memory lease、页内取指
+      （含 2-byte/compressed 的 2 mod 4 对齐）时使用；填充前校验整页 PMP
+      Fetch 与 MemBus direct 映射，由 `flush_fast_tlb` 代次在特权/CSR/
+      PMP/SFENCE/映射 epoch/lease 变化时统一失效；
+    - V2 chain 冷解释批处理只在初始入口与控制流边界（分支/跳转/trap 后
+      PC 非顺序）调用 `resolve_block`，顺序 fallthrough 不再逐条解析；
+      `tier_skips` 统计口径相应为冷入口解析次数而非解释指令数；
+    - 默认 `DEFAULT_HOT_THRESHOLD` 提升到 256（V2.3 实测 boot user CPU 较
+      64 约 -18%，100k/1M intbench 与 512 持平且对中等热度代码更安全），
+      `RHETSIM_JIT_HOT`/`--jit-hot-threshold` 可覆盖。
   - 失效与 SFENCE：`invalidate_all`/模块重建递增 chain generation 并重置
     槽表；SFENCE.VMA 带具体地址时按 TLB/页表 leaf granule（4KiB/2MiB/1GiB
     或 64KiB NAPOT）只失效 PC 落在该范围内的已编译块与 fast cache 项，
