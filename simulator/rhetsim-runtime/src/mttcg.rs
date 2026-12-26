@@ -268,6 +268,14 @@ impl WakeHub {
         state.min_deadline
     }
 
+    /// Sleep until notified (for example by a worker finishing its budget) or
+    /// until `dur` elapses. Used by the supervisor so quantum completion wakes
+    /// it immediately instead of waiting out the safety-poll interval.
+    fn wait_timeout(&self, dur: Duration) {
+        let state = self.state.lock_or_recover();
+        let _ = self.cv.wait_timeout_or_recover(state, dur);
+    }
+
     /// (all non-halted harts parked, earliest parked deadline)
     fn snapshot(&self, statuses: &[Arc<HartStatus>]) -> (bool, u64) {
         let state = self.state.lock_or_recover();
@@ -589,6 +597,10 @@ fn worker_loop<P: MttcgPlatform + ?Sized>(
     }
     hub.set_hart_active(hart, false);
     status.publish(&*cpu, cpu.is_waiting_for_interrupt());
+    // Wake the supervisor immediately when this worker stops (budget
+    // exhausted, halt, stop/error) so the quantum boundary does not wait for
+    // the safety-poll timeout.
+    hub.notify();
     cpu
 }
 
@@ -950,7 +962,7 @@ pub fn run_mttcg_boot(
                     hub.notify();
                     last_kick = Instant::now();
                 }
-                std::thread::sleep(Duration::from_micros(200));
+                hub.wait_timeout(Duration::from_micros(200));
             }
         }
         Ok(())
