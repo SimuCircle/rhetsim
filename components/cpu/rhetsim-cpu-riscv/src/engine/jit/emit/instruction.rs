@@ -15,15 +15,12 @@ pub(crate) fn emit_instruction(
         raw,
         smp,
     } = emit;
-    let state_ptr = ctx.state_ptr;
     let exit_block = ctx.exit_block;
     match insn {
         Instruction::Lui { rd, imm } => {
             if *rd != 0 {
                 let val = builder.ins().iconst(I64, *imm);
-                builder
-                    .ins()
-                    .store(memflags(), val, state_ptr, (*rd as i32) * 8);
+                store_rd(builder, ctx, *rd, val);
             }
         }
 
@@ -31,9 +28,7 @@ pub(crate) fn emit_instruction(
             if *rd != 0 {
                 let result = insn_pc.wrapping_add(*imm as u64);
                 let val = builder.ins().iconst(I64, result as i64);
-                builder
-                    .ins()
-                    .store(memflags(), val, state_ptr, (*rd as i32) * 8);
+                store_rd(builder, ctx, *rd, val);
             }
         }
 
@@ -45,7 +40,7 @@ pub(crate) fn emit_instruction(
             funct7,
         } => {
             if *rd != 0 {
-                let src = load_reg(builder, state_ptr, *rs1);
+                let src = load_reg(builder, ctx, *rs1);
                 let shamt = (*imm as u64) & 0x3F;
                 let val = match funct3 {
                     0 => {
@@ -88,9 +83,7 @@ pub(crate) fn emit_instruction(
                     }
                     _ => src,
                 };
-                builder
-                    .ins()
-                    .store(memflags(), val, state_ptr, (*rd as i32) * 8);
+                store_rd(builder, ctx, *rd, val);
             }
         }
 
@@ -102,8 +95,8 @@ pub(crate) fn emit_instruction(
             rs2,
         } => {
             if *rd != 0 {
-                let a = load_reg(builder, state_ptr, *rs1);
-                let b = load_reg(builder, state_ptr, *rs2);
+                let a = load_reg(builder, ctx, *rs1);
+                let b = load_reg(builder, ctx, *rs2);
                 let val = if *funct7 == 0x01 {
                     emit_m_op(builder, *funct3, a, b)
                 } else {
@@ -139,9 +132,7 @@ pub(crate) fn emit_instruction(
                         _ => a,
                     }
                 };
-                builder
-                    .ins()
-                    .store(memflags(), val, state_ptr, (*rd as i32) * 8);
+                store_rd(builder, ctx, *rd, val);
             }
         }
 
@@ -153,7 +144,7 @@ pub(crate) fn emit_instruction(
             funct7,
         } => {
             if *rd != 0 {
-                let src64 = load_reg(builder, state_ptr, *rs1);
+                let src64 = load_reg(builder, ctx, *rs1);
                 let src = builder.ins().ireduce(I32, src64);
                 let shamt = (*imm as u32) & 0x1F;
                 let val32 = match funct3 {
@@ -179,9 +170,7 @@ pub(crate) fn emit_instruction(
                     _ => src,
                 };
                 let val = builder.ins().sextend(I64, val32);
-                builder
-                    .ins()
-                    .store(memflags(), val, state_ptr, (*rd as i32) * 8);
+                store_rd(builder, ctx, *rd, val);
             }
         }
 
@@ -193,8 +182,8 @@ pub(crate) fn emit_instruction(
             rs2,
         } => {
             if *rd != 0 {
-                let a64 = load_reg(builder, state_ptr, *rs1);
-                let b64 = load_reg(builder, state_ptr, *rs2);
+                let a64 = load_reg(builder, ctx, *rs1);
+                let b64 = load_reg(builder, ctx, *rs2);
                 let a = builder.ins().ireduce(I32, a64);
                 let b = builder.ins().ireduce(I32, b64);
                 let val32 = if *funct7 == 0x01 {
@@ -225,9 +214,7 @@ pub(crate) fn emit_instruction(
                     }
                 };
                 let val = builder.ins().sextend(I64, val32);
-                builder
-                    .ins()
-                    .store(memflags(), val, state_ptr, (*rd as i32) * 8);
+                store_rd(builder, ctx, *rd, val);
             }
         }
 
@@ -237,7 +224,7 @@ pub(crate) fn emit_instruction(
             rs1,
             offset,
         } => {
-            let base = load_reg(builder, state_ptr, *rs1);
+            let base = load_reg(builder, ctx, *rs1);
             let off_val = builder.ins().iconst(I64, *offset);
             let va = builder.ins().iadd(base, off_val);
             let size_val = match funct3 {
@@ -277,9 +264,7 @@ pub(crate) fn emit_instruction(
                     }
                     _ => raw_val,
                 };
-                builder
-                    .ins()
-                    .store(memflags(), val, state_ptr, (*rd as i32) * 8);
+                store_rd(builder, ctx, *rd, val);
             }
         }
 
@@ -289,10 +274,10 @@ pub(crate) fn emit_instruction(
             rs2,
             offset,
         } => {
-            let base = load_reg(builder, state_ptr, *rs1);
+            let base = load_reg(builder, ctx, *rs1);
             let off_val = builder.ins().iconst(I64, *offset);
             let va = builder.ins().iadd(base, off_val);
-            let val = load_reg(builder, state_ptr, *rs2);
+            let val = load_reg(builder, ctx, *rs2);
             let size_val = match funct3 {
                 0 => 1i64,
                 1 => 2,
@@ -306,12 +291,10 @@ pub(crate) fn emit_instruction(
         Instruction::Jal { rd, offset } => {
             if *rd != 0 {
                 let link = builder.ins().iconst(I64, (insn_pc + insn_size) as i64);
-                builder
-                    .ins()
-                    .store(memflags(), link, state_ptr, (*rd as i32) * 8);
+                store_rd(builder, ctx, *rd, link);
             }
             let target = insn_pc.wrapping_add(*offset as u64);
-            emit_exit_with_pc(builder, state_ptr, target, EXIT_BLOCK_END, idx + 1);
+            emit_exit_with_pc(builder, ctx, target, EXIT_BLOCK_END, idx + 1);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);
@@ -319,23 +302,16 @@ pub(crate) fn emit_instruction(
         }
 
         Instruction::Jalr { rd, rs1, offset } => {
-            let base = load_reg(builder, state_ptr, *rs1);
+            let base = load_reg(builder, ctx, *rs1);
             if *rd != 0 {
                 let link = builder.ins().iconst(I64, (insn_pc + insn_size) as i64);
-                builder
-                    .ins()
-                    .store(memflags(), link, state_ptr, (*rd as i32) * 8);
+                store_rd(builder, ctx, *rd, link);
             }
             let off_val = builder.ins().iconst(I64, *offset);
             let target = builder.ins().iadd(base, off_val);
             let mask = builder.ins().iconst(I64, !1i64);
             let target = builder.ins().band(target, mask);
-            // pc offset = 32*8 = 256
-            builder.ins().store(memflags(), target, state_ptr, 256);
-            let exit = builder.ins().iconst(I64, EXIT_BLOCK_END as i64);
-            builder.ins().store(memflags(), exit, state_ptr, 264);
-            let count = builder.ins().iconst(I64, (idx + 1) as i64);
-            builder.ins().store(memflags(), count, state_ptr, 288);
+            emit_exit_with_pc_value(builder, ctx, target, EXIT_BLOCK_END, idx + 1);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);
@@ -348,8 +324,8 @@ pub(crate) fn emit_instruction(
             rs2,
             offset,
         } => {
-            let a = load_reg(builder, state_ptr, *rs1);
-            let b = load_reg(builder, state_ptr, *rs2);
+            let a = load_reg(builder, ctx, *rs1);
+            let b = load_reg(builder, ctx, *rs2);
             let cc = match funct3 {
                 0 => IntCC::Equal,
                 1 => IntCC::NotEqual,
@@ -369,18 +345,12 @@ pub(crate) fn emit_instruction(
             builder.switch_to_block(taken_block);
             builder.seal_block(taken_block);
             let target = insn_pc.wrapping_add(*offset as u64);
-            emit_exit_with_pc(builder, state_ptr, target, EXIT_BLOCK_END, idx + 1);
+            emit_exit_with_pc(builder, ctx, target, EXIT_BLOCK_END, idx + 1);
             builder.ins().jump(exit_block, &[]);
 
             builder.switch_to_block(not_taken_block);
             builder.seal_block(not_taken_block);
-            emit_exit_with_pc(
-                builder,
-                state_ptr,
-                insn_pc + insn_size,
-                EXIT_BLOCK_END,
-                idx + 1,
-            );
+            emit_exit_with_pc(builder, ctx, insn_pc + insn_size, EXIT_BLOCK_END, idx + 1);
             builder.ins().jump(exit_block, &[]);
 
             let nb = builder.create_block();
@@ -389,63 +359,63 @@ pub(crate) fn emit_instruction(
         }
 
         Instruction::Ecall => {
-            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_ECALL, idx + 1, raw);
+            emit_exit_insn(builder, ctx, insn_pc, EXIT_ECALL, idx + 1, raw);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);
             builder.seal_block(nb);
         }
         Instruction::Ebreak => {
-            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_EBREAK, idx + 1, raw);
+            emit_exit_insn(builder, ctx, insn_pc, EXIT_EBREAK, idx + 1, raw);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);
             builder.seal_block(nb);
         }
         Instruction::Mret => {
-            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_MRET, idx, raw);
+            emit_exit_insn(builder, ctx, insn_pc, EXIT_MRET, idx, raw);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);
             builder.seal_block(nb);
         }
         Instruction::Sret => {
-            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_SRET, idx, raw);
+            emit_exit_insn(builder, ctx, insn_pc, EXIT_SRET, idx, raw);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);
             builder.seal_block(nb);
         }
         Instruction::Wfi => {
-            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_WFI, idx, raw);
+            emit_exit_insn(builder, ctx, insn_pc, EXIT_WFI, idx, raw);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);
             builder.seal_block(nb);
         }
         Instruction::SfenceVma { .. } => {
-            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_SFENCE, idx, raw);
+            emit_exit_insn(builder, ctx, insn_pc, EXIT_SFENCE, idx, raw);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);
             builder.seal_block(nb);
         }
         Instruction::Csr { .. } => {
-            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_CSR, idx, raw);
+            emit_exit_insn(builder, ctx, insn_pc, EXIT_CSR, idx, raw);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);
             builder.seal_block(nb);
         }
         Instruction::Amo { .. } => {
-            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_AMO, idx, raw);
+            emit_exit_insn(builder, ctx, insn_pc, EXIT_AMO, idx, raw);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);
             builder.seal_block(nb);
         }
         Instruction::FenceI => {
-            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_FENCEI, idx, raw);
+            emit_exit_insn(builder, ctx, insn_pc, EXIT_FENCEI, idx, raw);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);
@@ -569,7 +539,7 @@ pub(crate) fn emit_instruction(
         Instruction::Thead { .. } | Instruction::Vector { .. } => return None,
         Instruction::Fence => {
             if smp {
-                emit_exit_insn(builder, state_ptr, insn_pc, EXIT_FENCE, idx, raw);
+                emit_exit_insn(builder, ctx, insn_pc, EXIT_FENCE, idx, raw);
                 builder.ins().jump(exit_block, &[]);
                 let nb = builder.create_block();
                 builder.switch_to_block(nb);
@@ -577,7 +547,7 @@ pub(crate) fn emit_instruction(
             }
         }
         Instruction::Unknown(_) => {
-            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_TRAP, idx + 1, 0);
+            emit_exit_insn(builder, ctx, insn_pc, EXIT_TRAP, idx + 1, 0);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);

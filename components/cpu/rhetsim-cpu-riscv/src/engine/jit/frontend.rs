@@ -2,7 +2,7 @@
 
 use cranelift_codegen::ir::types::I64;
 use cranelift_codegen::ir::InstBuilder;
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
 use crate::isa::bitmanip::{bitmanip_imm_requirements, bitmanip_reg_requirements};
 use crate::isa::csr::MISA_EXT_MASK;
@@ -16,10 +16,99 @@ use rhetsim_tcg::ir::{CompiledBlock, TcgBlock};
 use rhetsim_tcg::runtime::{begin_block, block_function, execute_block, memflags};
 use std::ops::{Deref, DerefMut};
 
-use super::emit::{emit_exit_with_pc, emit_instruction, EmitCtx, EmitInsn};
+use super::emit::{emit_exit_with_pc, emit_instruction, EmitCtx, EmitInsn, RegVars};
 use super::helpers::helper_symbols;
+
+/// Maximum number of guest instructions in one translated block.
+pub(crate) const MAX_TB_INSNS: u64 = 128;
 use super::state::{tb_cache_index, JitCpuState, TbKey, EXIT_BLOCK_END, STATE_FREGS};
 use super::HelperContext;
+
+/// Conservative GPR read/write masks for one decoded instruction.
+/// FP register fields that share encoding positions with GPRs (mixed FP
+/// opcodes) are conservatively treated as touched; x0 is never tracked.
+fn insn_reg_masks(insn: &Instruction) -> (u32, u32) {
+    fn mark(mask: &mut u32, reg: u8) {
+        if reg != 0 {
+            *mask |= 1u32 << reg;
+        }
+    }
+    let mut reads = 0u32;
+    let mut writes = 0u32;
+    match insn {
+        Instruction::Lui { rd, .. }
+        | Instruction::Auipc { rd, .. }
+        | Instruction::Jal { rd, .. } => mark(&mut writes, *rd),
+        Instruction::Jalr { rd, rs1, .. } => {
+            mark(&mut writes, *rd);
+            mark(&mut reads, *rs1);
+        }
+        Instruction::Branch { rs1, rs2, .. } => {
+            mark(&mut reads, *rs1);
+            mark(&mut reads, *rs2);
+        }
+        Instruction::Load { rd, rs1, .. } => {
+            mark(&mut writes, *rd);
+            mark(&mut reads, *rs1);
+        }
+        Instruction::Store { rs1, rs2, .. } => {
+            mark(&mut reads, *rs1);
+            mark(&mut reads, *rs2);
+        }
+        Instruction::FpLoad { rs1, .. } => mark(&mut reads, *rs1),
+        Instruction::FpStore { rs1, .. } => mark(&mut reads, *rs1),
+        Instruction::FpOp { rd, rs1, rs2, .. } => {
+            mark(&mut writes, *rd);
+            mark(&mut reads, *rs1);
+            mark(&mut reads, *rs2);
+        }
+        Instruction::FpFma { .. } => {}
+        Instruction::Bitmanip { rd, rs1, rs2, .. } => {
+            mark(&mut writes, *rd);
+            mark(&mut reads, *rs1);
+            mark(&mut reads, *rs2);
+        }
+        Instruction::BitmanipImm { rd, rs1, .. } => {
+            mark(&mut writes, *rd);
+            mark(&mut reads, *rs1);
+        }
+        Instruction::OpImm { rd, rs1, .. } | Instruction::OpImm32 { rd, rs1, .. } => {
+            mark(&mut writes, *rd);
+            mark(&mut reads, *rs1);
+        }
+        Instruction::Op { rd, rs1, rs2, .. } | Instruction::Op32 { rd, rs1, rs2, .. } => {
+            mark(&mut writes, *rd);
+            mark(&mut reads, *rs1);
+            mark(&mut reads, *rs2);
+        }
+        Instruction::Csr { rd, rs1, .. } => {
+            mark(&mut writes, *rd);
+            mark(&mut reads, *rs1);
+        }
+        Instruction::Amo { rd, rs1, rs2, .. } => {
+            mark(&mut writes, *rd);
+            mark(&mut reads, *rs1);
+            mark(&mut reads, *rs2);
+        }
+        Instruction::SfenceVma { rs1, rs2 } => {
+            mark(&mut reads, *rs1);
+            mark(&mut reads, *rs2);
+        }
+        Instruction::Cbo { rs1, .. } => mark(&mut reads, *rs1),
+        Instruction::Ecall
+        | Instruction::Ebreak
+        | Instruction::Mret
+        | Instruction::Sret
+        | Instruction::Wfi
+        | Instruction::Fence
+        | Instruction::FenceI
+        | Instruction::TheadSync
+        | Instruction::Thead { .. }
+        | Instruction::Vector { .. }
+        | Instruction::Unknown(_) => {}
+    }
+    (reads, writes)
+}
 
 /// RISC-V frontend: decode, lower to Cranelift IR, and run compiled blocks.
 pub struct RiscvFrontend {
@@ -33,12 +122,19 @@ pub struct RiscvFrontend {
     /// MTTCG mode: guest FENCE becomes a block exit so the interpreter emits
     /// a host store/load barrier.
     smp: bool,
+    /// JIT V2: keep guest GPRs in Cranelift variables (host registers) inside
+    /// a translation block and flush only written registers on exit.
+    v2: bool,
     fb_ctx: FunctionBuilderContext,
     tb_counter: u64,
 }
 
 impl RiscvFrontend {
     pub fn new(cpu_type: RiscvCpuType) -> Self {
+        Self::new_for_version(cpu_type, false)
+    }
+
+    pub fn new_for_version(cpu_type: RiscvCpuType, v2: bool) -> Self {
         let profile = cpu_type.profile();
         Self {
             compressed: cpu_type.has_compressed(),
@@ -48,9 +144,33 @@ impl RiscvFrontend {
             bitmanip_implemented: profile.implemented,
             profile_has_b: profile.misa() & (1 << 1) != 0,
             smp: false,
+            v2,
             fb_ctx: FunctionBuilderContext::new(),
             tb_counter: 0,
         }
+    }
+
+    /// Whether the last instruction of a block unconditionally terminates it
+    /// (the emitter has already jumped to the exit block). Used by V2 to
+    /// terminate the unreachable continuation block without touching
+    /// Cranelift variables that are not defined there.
+    fn ends_in_unconditional_exit(insn: &Instruction, smp: bool) -> bool {
+        matches!(
+            insn,
+            Instruction::Jal { .. }
+                | Instruction::Jalr { .. }
+                | Instruction::Branch { .. }
+                | Instruction::Ecall
+                | Instruction::Ebreak
+                | Instruction::Mret
+                | Instruction::Sret
+                | Instruction::Wfi
+                | Instruction::SfenceVma { .. }
+                | Instruction::Csr { .. }
+                | Instruction::Amo { .. }
+                | Instruction::FenceI
+                | Instruction::Unknown(_)
+        ) || (smp && matches!(insn, Instruction::Fence))
     }
 
     /// Update the extension view after a guest MISA write.
@@ -175,7 +295,7 @@ impl RiscvFrontend {
     ) -> Option<TcgBlock> {
         let mut insns = Vec::new();
         let mut pc = start_pc;
-        let max_insns = 128;
+        let max_insns = MAX_TB_INSNS as usize;
 
         while let Ok(raw) = fetch_fn(pc) {
             let half = raw as u16;
@@ -267,6 +387,32 @@ impl RiscvFrontend {
 
             let exit_block = builder.create_block();
 
+            let reg_vars = if self.v2 {
+                let mut touched = 0u32;
+                let mut written = 0u32;
+                for (insn, ..) in &insns {
+                    let (reads, writes) = insn_reg_masks(insn);
+                    touched |= reads | writes;
+                    written |= writes;
+                }
+                let vars: [Variable; 32] = std::array::from_fn(|_| builder.declare_var(I64));
+                for reg in 1..32u8 {
+                    if touched & (1u32 << reg) != 0 {
+                        let val = builder
+                            .ins()
+                            .load(I64, memflags(), state_ptr, (reg as i32) * 8);
+                        builder.def_var(vars[reg as usize], val);
+                    }
+                }
+                Some(RegVars {
+                    vars,
+                    touched: touched & !1u32,
+                    written: written & !1u32,
+                })
+            } else {
+                None
+            };
+
             let emit = EmitCtx {
                 state_ptr,
                 mem_ctx,
@@ -283,6 +429,7 @@ impl RiscvFrontend {
                 fcvt_to_int_ref,
                 fcvt_from_int_ref,
                 fcvt_fmt_ref,
+                reg_vars,
             };
 
             for (idx, &(ref insn, insn_pc, insn_size, raw)) in insns.iter().enumerate() {
@@ -300,15 +447,26 @@ impl RiscvFrontend {
                 )?;
             }
 
-            // Fallthrough: set PC past end of block
-            emit_exit_with_pc(
-                &mut builder,
-                state_ptr,
-                end_pc,
-                EXIT_BLOCK_END,
-                insn_count as usize,
-            );
-            builder.ins().jump(exit_block, &[]);
+            // Fallthrough: set PC past end of block. In V2 a block whose last
+            // instruction already emitted an unconditional exit ends in an
+            // unreachable continuation block; terminate it without touching
+            // variables (they have no dominating definition there).
+            let last_is_exit = self.v2
+                && insns
+                    .last()
+                    .is_some_and(|(insn, ..)| Self::ends_in_unconditional_exit(insn, smp));
+            if last_is_exit {
+                builder.ins().return_(&[]);
+            } else {
+                emit_exit_with_pc(
+                    &mut builder,
+                    &emit,
+                    end_pc,
+                    EXIT_BLOCK_END,
+                    insn_count as usize,
+                );
+                builder.ins().jump(exit_block, &[]);
+            }
 
             builder.switch_to_block(exit_block);
             builder.seal_block(exit_block);
@@ -363,6 +521,7 @@ impl TcgFrontend for RiscvFrontend {
 /// Facade preserved for the CPU component.
 pub struct JitEngine {
     engine: TcgEngine<RiscvFrontend, NativeHostBackend>,
+    v2_batch: bool,
 }
 
 impl Deref for JitEngine {
@@ -391,11 +550,27 @@ impl JitEngine {
     }
 
     pub fn new_for(cpu_type: RiscvCpuType) -> Self {
+        fn env_flag(name: &str) -> Option<bool> {
+            std::env::var_os(name).map(|value| {
+                let text = value.to_string_lossy();
+                !text.is_empty() && text != "0" && !text.eq_ignore_ascii_case("false")
+            })
+        }
+        let v2 = env_flag("RHETSIM_JIT_V2").unwrap_or(false);
+        Self::new_for_version(cpu_type, v2)
+    }
+
+    pub fn new_for_version(cpu_type: RiscvCpuType, v2: bool) -> Self {
         let backend = native_backend(&helper_symbols());
-        let frontend = RiscvFrontend::new(cpu_type);
+        let frontend = RiscvFrontend::new_for_version(cpu_type, v2);
         Self {
             engine: TcgEngine::new(frontend, backend),
+            v2_batch: v2,
         }
+    }
+
+    pub fn is_v2(&self) -> bool {
+        self.v2_batch
     }
 
     /// Switch FENCE lowering to the MTTCG (host barrier) form. Invalidates
@@ -436,8 +611,22 @@ impl JitEngine {
         fetch_fn: &dyn Fn(u64) -> Result<u64, (u64, u64)>,
         max_insns: u64,
     ) -> bool {
+        self.execute_bounded_outcome(state, helper_ctx, priv_mode, satp, fetch_fn, max_insns)
+            == rhetsim_tcg::engine::BoundedOutcome::Executed
+    }
+
+    /// Bounded dispatch returning the reason when no block ran.
+    pub fn execute_bounded_outcome(
+        &mut self,
+        state: &mut JitCpuState,
+        helper_ctx: &mut HelperContext,
+        priv_mode: u8,
+        satp: u64,
+        fetch_fn: &dyn Fn(u64) -> Result<u64, (u64, u64)>,
+        max_insns: u64,
+    ) -> rhetsim_tcg::engine::BoundedOutcome {
         let key = TbKey::new(state.pc, priv_mode, satp);
         self.engine
-            .execute_bounded(state, helper_ctx, key, fetch_fn, max_insns)
+            .execute_bounded_outcome(state, helper_ctx, key, fetch_fn, max_insns)
     }
 }

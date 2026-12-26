@@ -78,7 +78,7 @@ pub(crate) fn emit_guest_load(
     builder.ins().brif(faulted, fault_block, &[], ok_block, &[]);
     builder.switch_to_block(fault_block);
     builder.seal_block(fault_block);
-    emit_exit_insn(builder, ctx.state_ptr, insn_pc, EXIT_FAULT, count, 0);
+    emit_exit_insn(builder, ctx, insn_pc, EXIT_FAULT, count, 0);
     builder.ins().jump(ctx.exit_block, &[]);
     builder.switch_to_block(ok_block);
     builder.seal_block(ok_block);
@@ -174,7 +174,7 @@ pub(crate) fn emit_guest_store(
         .brif(faulted, fault_block, &[], cont_block, &[]);
     builder.switch_to_block(fault_block);
     builder.seal_block(fault_block);
-    emit_exit_insn(builder, ctx.state_ptr, insn_pc, EXIT_FAULT, count, 0);
+    emit_exit_insn(builder, ctx, insn_pc, EXIT_FAULT, count, 0);
     builder.ins().jump(ctx.exit_block, &[]);
 
     builder.switch_to_block(cont_block);
@@ -192,7 +192,7 @@ pub(crate) fn emit_fp_load(
 ) {
     let EmitPoint { insn_pc, count } = site;
     emit_fp_guard(builder, ctx, insn_pc, count);
-    let base = load_reg(builder, ctx.state_ptr, rs1);
+    let base = load_reg(builder, ctx, rs1);
     let off = builder.ins().iconst(I64, offset);
     let va = builder.ins().iadd(base, off);
     let raw = emit_guest_load(builder, ctx, va, width as i64, insn_pc, count);
@@ -216,7 +216,7 @@ pub(crate) fn emit_fp_store(
 ) {
     let EmitPoint { insn_pc, count } = site;
     emit_fp_guard(builder, ctx, insn_pc, count);
-    let base = load_reg(builder, ctx.state_ptr, rs1);
+    let base = load_reg(builder, ctx, rs1);
     let off = builder.ins().iconst(I64, offset);
     let va = builder.ins().iadd(base, off);
     let val = load_fp_bits(builder, ctx, rs2);
@@ -235,7 +235,7 @@ pub(crate) fn emit_cbo(
     match op {
         0..=2 => {}
         4 => {
-            let base = load_reg(builder, ctx.state_ptr, rs1);
+            let base = load_reg(builder, ctx, rs1);
             let call = builder.ins().call(ctx.cbo_zero_ref, &[ctx.mem_ctx, base]);
             let status = builder.inst_results(call)[0];
             let zero = builder.ins().iconst(I64, 0);
@@ -247,7 +247,7 @@ pub(crate) fn emit_cbo(
                 .brif(faulted, fault_block, &[], cont_block, &[]);
             builder.switch_to_block(fault_block);
             builder.seal_block(fault_block);
-            emit_exit_insn(builder, ctx.state_ptr, insn_pc, EXIT_FAULT, count, 0);
+            emit_exit_insn(builder, ctx, insn_pc, EXIT_FAULT, count, 0);
             builder.ins().jump(ctx.exit_block, &[]);
             builder.switch_to_block(cont_block);
             builder.seal_block(cont_block);

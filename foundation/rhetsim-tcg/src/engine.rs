@@ -87,6 +87,18 @@ impl Hasher for FxHasher {
 
 type BlockMap<K, B> = HashMap<K, BlockEntry<B>, BuildHasherDefault<FxHasher>>;
 
+/// Result of a bounded single-block dispatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundedOutcome {
+    /// The block ran to its exit.
+    Executed,
+    /// The block is hot and compiled, but longer than the remaining budget.
+    TooLarge,
+    /// The caller should interpret a step (cold block, translation fallback,
+    /// or a cache module rebuild).
+    Deferred,
+}
+
 pub struct TcgEngine<F: TcgFrontend, B: TcgHostBackend> {
     frontend: F,
     backend: B,
@@ -277,10 +289,9 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
 
     /// Run one translation block only when it fits within `max_insns`.
     ///
-    /// Returns `false` (caller falls back to the interpreter for this step)
-    /// when the block is cold, failed translation, or contains more guest
-    /// instructions than the caller's remaining step budget. This keeps JIT
-    /// execution within exact `ExecutionBackend::exec` pseudo-time budgets.
+    /// Returns `false` when the block could not be executed; callers fall back
+    /// to the interpreter for this step. This keeps JIT execution within exact
+    /// `ExecutionBackend::exec` pseudo-time budgets.
     pub fn execute_bounded(
         &mut self,
         state: &mut F::State,
@@ -289,6 +300,23 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
         fetch: &dyn Fn(u64) -> Result<u64, (u64, u64)>,
         max_insns: u64,
     ) -> bool {
+        self.execute_bounded_outcome(state, context, key, fetch, max_insns)
+            == BoundedOutcome::Executed
+    }
+
+    /// Like [`Self::execute_bounded`] but reports why a block did not run.
+    ///
+    /// A batched runner uses [`BoundedOutcome::TooLarge`] to end its slice at
+    /// the current TB boundary instead of interpreting the tail of a hot block
+    /// one instruction at a time.
+    pub fn execute_bounded_outcome(
+        &mut self,
+        state: &mut F::State,
+        context: &mut F::Context,
+        key: F::Key,
+        fetch: &dyn Fn(u64) -> Result<u64, (u64, u64)>,
+        max_insns: u64,
+    ) -> BoundedOutcome {
         let index = F::cache_index(&key) & (FAST_TB_CACHE_SIZE - 1);
 
         enum Lookup<B> {
@@ -334,28 +362,28 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
                         *count = next;
                     }
                     self.tier_skips += 1;
-                    return false;
+                    return BoundedOutcome::Deferred;
                 }
                 Lookup::InsertCold => {
                     if self.blocks.len() >= self.max_tb_entries {
                         self.evict_cold_entries();
                         if self.blocks.len() >= self.max_tb_entries {
                             self.rebuild_module();
-                            return false;
+                            return BoundedOutcome::Deferred;
                         }
                     }
                     self.blocks.insert(key, BlockEntry::Cold(1));
                     self.tier_skips += 1;
-                    return false;
+                    return BoundedOutcome::Deferred;
                 }
                 Lookup::Compile { had_cold } => {
                     if !had_cold && self.blocks.len() >= self.max_tb_entries {
                         self.rebuild_module();
-                        return false;
+                        return BoundedOutcome::Deferred;
                     }
                     if self.module_functions >= self.max_jit_functions {
                         self.rebuild_module();
-                        return false;
+                        return BoundedOutcome::Deferred;
                     }
                     if had_cold {
                         self.blocks.remove(&key);
@@ -373,7 +401,7 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
                         }
                         None => {
                             self.fallbacks += 1;
-                            return false;
+                            return BoundedOutcome::Deferred;
                         }
                     }
                 }
@@ -381,10 +409,10 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
         };
 
         if block.insn_count > max_insns {
-            return false;
+            return BoundedOutcome::TooLarge;
         }
         self.executions += 1;
         self.frontend.execute(&block, state, context);
-        true
+        BoundedOutcome::Executed
     }
 }

@@ -113,8 +113,8 @@ pub(crate) fn emit_bitmanip(
         rs1,
         rs2,
     } = op;
-    let a = load_reg(builder, ctx.state_ptr, rs1);
-    let b = load_reg(builder, ctx.state_ptr, rs2);
+    let a = load_reg(builder, ctx, rs1);
+    let b = load_reg(builder, ctx, rs2);
     let shift_mask = builder.ins().iconst(I64, 0x3F);
     let one = builder.ins().iconst(I64, 1);
     let val = match (opcode, funct7, funct3) {
@@ -216,7 +216,7 @@ pub(crate) fn emit_bitmanip(
         _ => None,
     };
     match val {
-        Some(v) => store_rd(builder, ctx.state_ptr, rd, v),
+        Some(v) => store_rd(builder, ctx, rd, v),
         None => emit_trap(builder, ctx, insn_pc, count),
     }
 }
@@ -235,7 +235,7 @@ pub(crate) fn emit_bitmanip_imm(
         rs1,
         funct12,
     } = op;
-    let a = load_reg(builder, ctx.state_ptr, rs1);
+    let a = load_reg(builder, ctx, rs1);
     let f = funct12;
     let one = builder.ins().iconst(I64, 1);
     let val = match (opcode, funct3, f) {
@@ -307,7 +307,7 @@ pub(crate) fn emit_bitmanip_imm(
         _ => None,
     };
     match val {
-        Some(v) => store_rd(builder, ctx.state_ptr, rd, v),
+        Some(v) => store_rd(builder, ctx, rd, v),
         None => emit_trap(builder, ctx, insn_pc, count),
     }
 }

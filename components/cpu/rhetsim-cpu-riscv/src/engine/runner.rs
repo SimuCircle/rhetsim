@@ -3,7 +3,9 @@
 use crate::cpu::ops::{fence_i_impl, invalidate_code_impl};
 use crate::cpu::state::RiscvCpu;
 use crate::csr::{self, CsrFile};
-use crate::engine::jit::{FastTlbEntry, HelperContext, JitCpuState, FAST_TLB_SIZE};
+use crate::engine::jit::{
+    FastTlbEntry, HelperContext, JitCpuState, EXIT_BLOCK_END, FAST_TLB_SIZE, MAX_TB_INSNS,
+};
 use crate::isa::arch::priv_name;
 use crate::isa::arch::FastTlb;
 use crate::isa::fp_math;
@@ -284,6 +286,14 @@ impl RiscvCpu {
             return false;
         }
 
+        self.apply_jit_exit(&state, fregs);
+        true
+    }
+
+    /// Commit a finished JIT block's state to the CPU and perform the
+    /// architectural exit-reason handling. Shared by V1 `jit_step` and
+    /// the V2 batched executor.
+    fn apply_jit_exit(&mut self, state: &JitCpuState, fregs: [u64; 32]) {
         // FP registers were updated in place through `state.fregs`; the
         // control/status register travels by value.
         self.fregs = fregs;
@@ -444,8 +454,6 @@ impl RiscvCpu {
                 self.pc = state.pc;
             }
         }
-
-        true
     }
 }
 
@@ -546,8 +554,281 @@ impl RiscvCpu {
     }
 }
 
+impl RiscvCpu {
+    fn new_jit_state(&self, fregs: &mut [u64; 32]) -> JitCpuState {
+        *fregs = self.fregs;
+        JitCpuState {
+            regs: self.regs,
+            pc: self.pc,
+            exit_reason: 0,
+            exit_pc: 0,
+            _pad: 0,
+            insn_count: 0,
+            raw_insn: 0,
+            fregs: fregs.as_mut_ptr(),
+            fcsr: self.csr.fcsr as u64,
+            fp_dirty: 0,
+            fs: self.csr.mstatus & csr::MSTATUS_FS_MASK,
+            reservation_active: u64::from(self.arch.reservation.is_some()),
+        }
+    }
+
+    /// Commit register/FP state to the CPU for an interpreter fallback step.
+    fn commit_jit_registers(&mut self, state: &JitCpuState, fregs: [u64; 32]) {
+        self.fregs = fregs;
+        self.csr.fcsr = state.fcsr as u32;
+        if state.fp_dirty != 0 {
+            self.csr.mstatus |= csr::MSTATUS_FS_DIRTY;
+            fp_math::reset_host();
+        }
+        self.regs = state.regs;
+        self.regs[0] = 0;
+        self.pc = state.pc;
+    }
+
+    /// JIT V2 batched execution: keeps the JIT state and helper context alive
+    /// across consecutive `EXIT_BLOCK_END` translations instead of rebuilding
+    /// them for every block. Non-block-end exits and interpreter fallbacks
+    /// synchronize back to the CPU and reuse the existing exit handling.
+    fn exec_jit_v2(&mut self, budget_ns: u64) -> RhetResult<u64> {
+        let mut executed = 0u64;
+        let mut next_irq_check = 0u64;
+        let mut pending_steps = 0u64;
+        let mut pending_minstret = 0u64;
+        let mut jit = match self.jit.take() {
+            Some(jit) => jit,
+            None => return Ok(0),
+        };
+        let mut fregs = self.fregs;
+        let mut state = self.new_jit_state(&mut fregs);
+        self.jit_fault = None;
+        let read_tlb = self.read_fast_tlb.as_ptr() as *mut std::ffi::c_void;
+        let write_tlb = self.write_fast_tlb.as_ptr() as *mut std::ffi::c_void;
+        // SAFETY: `self` outlives this batch; the engine was moved out of the
+        // CPU and helpers/fetch dereference `self_ptr` one call at a time.
+        let self_ptr = self as *mut RiscvCpu as *mut u8;
+        let mut helper_ctx = HelperContext::new(self_ptr, Self::jit_load, Self::jit_store);
+        helper_ctx.read_tlb = read_tlb;
+        helper_ctx.write_tlb = write_tlb;
+        helper_ctx.cbo_zero_fn = Self::jit_cbo_zero;
+        let fetch_fn = |pc: u64| -> Result<u64, (u64, u64)> {
+            // SAFETY: called synchronously by translate while the engine is a
+            // local variable and no other CPU reference is live.
+            let cpu = unsafe { &mut *(self_ptr as *mut RiscvCpu) };
+            let pa = match cpu.translate(pc, mmu::AccessType::Fetch, 2) {
+                Ok(pa) => pa,
+                Err(fault) => return Err((fault.cause, fault.tval)),
+            };
+            let lo = match cpu.phys_read_checked(pa, 2) {
+                Ok(value) => value as u16,
+                Err(_) => return Err((1, pc)),
+            };
+            if lo & 0x3 != 0x3 {
+                Ok(lo as u64)
+            } else {
+                let hi_pa = if pc & 0xfff == 0xffe {
+                    match cpu.translate(pc.wrapping_add(2), mmu::AccessType::Fetch, 2) {
+                        Ok(hi_pa) => hi_pa,
+                        Err(fault) => return Err((fault.cause, fault.tval)),
+                    }
+                } else {
+                    pa.checked_add(2).ok_or((1, pc))?
+                };
+                let mode = cpu.effective_priv(mmu::AccessType::Fetch);
+                if !pmp::check(&cpu.csr, mode, pa, 2, mmu::AccessType::Fetch)
+                    || !pmp::check(&cpu.csr, mode, hi_pa, 2, mmu::AccessType::Fetch)
+                {
+                    return Err((1, pc));
+                }
+                let hi = match cpu.phys_read_checked(hi_pa, 2) {
+                    Ok(value) => value as u16,
+                    Err(_) => return Err((1, pc)),
+                };
+                Ok(((hi as u64) << 16) | lo as u64)
+            }
+        };
+
+        while executed < budget_ns && !self.halted {
+            if executed >= next_irq_check {
+                self.csr
+                    .advance_counters_split(pending_steps, pending_minstret);
+                pending_steps = 0;
+                pending_minstret = 0;
+                self.jit = Some(jit);
+                self.maybe_invalidate_remote_code();
+                self.check_interrupt();
+                jit = match self.jit.take() {
+                    Some(jit) => jit,
+                    None => return Ok(executed),
+                };
+                if self.halted {
+                    break;
+                }
+                next_irq_check = executed + 1024;
+                // check_interrupt may have delivered a trap (pc/priv/mstatus).
+                state.pc = self.pc;
+                state.fs = self.csr.mstatus & csr::MSTATUS_FS_MASK;
+                state.reservation_active = u64::from(self.arch.reservation.is_some());
+            }
+
+            let before = self.insn_count;
+            let enter_pc = state.pc;
+            let enter_priv = self.priv_mode;
+            self.wfi_pulse = false;
+            let remaining = budget_ns.saturating_sub(executed).max(1);
+            state.reservation_active = u64::from(self.arch.reservation.is_some());
+            self.jit_fault = None;
+            let outcome = jit.execute_bounded_outcome(
+                &mut state,
+                &mut helper_ctx,
+                self.priv_mode,
+                self.csr.satp,
+                &fetch_fn,
+                remaining,
+            );
+            if outcome == rhetsim_tcg::engine::BoundedOutcome::TooLarge
+                && executed > 0
+                && budget_ns >= MAX_TB_INSNS
+            {
+                // Slice budget: end at this TB boundary. The next slice starts
+                // with a full budget at the same PC instead of interpreting the
+                // tail of a hot block one instruction at a time. Tiny budgets
+                // (single-step/debug callers) keep exact consumption below.
+                break;
+            }
+            if outcome != rhetsim_tcg::engine::BoundedOutcome::Executed {
+                self.csr
+                    .advance_counters_split(pending_steps, pending_minstret);
+                pending_steps = 0;
+                pending_minstret = 0;
+                // Commit batched register state before the interpreter step.
+                self.commit_jit_registers(&state, fregs);
+                // Restore the engine so an interpreted FENCE.I / CSR can
+                // invalidate or reconfigure the cached blocks.
+                self.jit = Some(jit);
+                self.step_one_interp();
+                jit = match self.jit.take() {
+                    Some(jit) => jit,
+                    None => return Ok(executed),
+                };
+                let ran = self.insn_count - before;
+                let minstret_ran = if self.suppress_instret {
+                    self.suppress_instret = false;
+                    ran.saturating_sub(1)
+                } else {
+                    ran
+                };
+                self.csr.advance_counters_split(ran, minstret_ran);
+                executed += ran.max(1);
+                if self.irq_check_pending {
+                    self.irq_check_pending = false;
+                    next_irq_check = executed;
+                }
+                state = self.new_jit_state(&mut fregs);
+                self.jit_fault = None;
+                if self.wfi_pulse {
+                    break;
+                }
+                continue;
+            }
+
+            let ran_tb = state.insn_count;
+            if state.exit_reason == EXIT_BLOCK_END {
+                state.insn_count = 0;
+                self.pc = state.pc;
+                self.insn_count += ran_tb;
+                let minstret_ran = if self.suppress_instret {
+                    self.suppress_instret = false;
+                    ran_tb.saturating_sub(1)
+                } else {
+                    ran_tb
+                };
+                pending_steps += ran_tb;
+                pending_minstret += minstret_ran;
+                if state.fp_dirty != 0 {
+                    self.csr.mstatus |= csr::MSTATUS_FS_DIRTY;
+                    fp_math::reset_host();
+                    state.fp_dirty = 0;
+                }
+                tracing::trace!(
+                    target: trace_cat::JIT,
+                    hart = self.csr.mhartid,
+                    pc = format_args!("0x{:08X}", enter_pc),
+                    priv = %priv_name(enter_priv),
+                    insns = ran_tb,
+                    next_pc = format_args!("0x{:08X}", state.pc),
+                    "block"
+                );
+                executed += ran_tb.max(1);
+                if self.irq_check_pending {
+                    self.irq_check_pending = false;
+                    next_irq_check = executed;
+                }
+                continue;
+            }
+
+            self.csr
+                .advance_counters_split(pending_steps, pending_minstret);
+            pending_steps = 0;
+            pending_minstret = 0;
+            // Non-block-end exit: run the existing architectural exit handler
+            // with the engine restored so code invalidation/fence paths work.
+            self.jit = Some(jit);
+            self.apply_jit_exit(&state, fregs);
+            jit = match self.jit.take() {
+                Some(jit) => jit,
+                None => return Ok(executed),
+            };
+            let ran = self.insn_count - before;
+            let minstret_ran = if self.suppress_instret {
+                self.suppress_instret = false;
+                ran.saturating_sub(1)
+            } else {
+                ran
+            };
+            self.csr.advance_counters_split(ran, minstret_ran);
+            tracing::trace!(
+                target: trace_cat::JIT,
+                hart = self.csr.mhartid,
+                pc = format_args!("0x{:08X}", enter_pc),
+                priv = %priv_name(enter_priv),
+                insns = ran,
+                next_pc = format_args!("0x{:08X}", self.pc),
+                "block"
+            );
+            executed += ran.max(1);
+            if self.irq_check_pending {
+                self.irq_check_pending = false;
+                next_irq_check = executed;
+            }
+            state = self.new_jit_state(&mut fregs);
+            self.jit_fault = None;
+            if self.wfi_pulse || self.halted {
+                break;
+            }
+        }
+
+        self.csr
+            .advance_counters_split(pending_steps, pending_minstret);
+        // Persist batched register/FP state accumulated since the last sync.
+        if state.fp_dirty != 0 {
+            self.csr.mstatus |= csr::MSTATUS_FS_DIRTY;
+            fp_math::reset_host();
+        }
+        self.fregs = fregs;
+        self.csr.fcsr = state.fcsr as u32;
+        self.regs = state.regs;
+        self.regs[0] = 0;
+        self.jit = Some(jit);
+        Ok(executed)
+    }
+}
+
 impl ExecutionBackend for RiscvCpu {
     fn exec(&mut self, budget_ns: u64) -> RhetResult<u64> {
+        if self.jit.as_ref().is_some_and(|jit| jit.is_v2()) {
+            return self.exec_jit_v2(budget_ns);
+        }
         let mut executed = 0u64;
         // Irq-line syncing is not free; a block only runs a handful of
         // instructions, so poll every 1024 instructions instead of per block.

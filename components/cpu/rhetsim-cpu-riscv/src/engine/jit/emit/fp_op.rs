@@ -240,7 +240,7 @@ pub(crate) fn emit_fp_op(
             int_result = Some(emit_fcvt_to_int(builder, ctx, value_bits, rs2, funct3));
         }
         0x68 | 0x69 => {
-            let x = load_reg(builder, ctx.state_ptr, rs1);
+            let x = load_reg(builder, ctx, rs1);
             let bits = emit_fcvt_from_int(builder, ctx, x, rs2, is_double, funct3);
             fp_result = Some(bits);
         }
@@ -261,13 +261,13 @@ pub(crate) fn emit_fp_op(
             }
         }
         0x78 => {
-            let x = load_reg(builder, ctx.state_ptr, rs1);
+            let x = load_reg(builder, ctx, rs1);
             let v = builder.ins().ireduce(I32, x);
             let v = builder.ins().uextend(I64, v);
             fp_result = Some(box_f32(builder, v));
         }
         0x79 => {
-            let x = load_reg(builder, ctx.state_ptr, rs1);
+            let x = load_reg(builder, ctx, rs1);
             fp_result = Some(x);
         }
         _ => trap = true,
@@ -278,7 +278,7 @@ pub(crate) fn emit_fp_op(
         return;
     }
     if let Some(v) = int_result {
-        store_rd(builder, ctx.state_ptr, rd, v);
+        store_rd(builder, ctx, rd, v);
     }
     if let Some(v) = fp_result {
         store_fp_bits(builder, ctx, rd, v);

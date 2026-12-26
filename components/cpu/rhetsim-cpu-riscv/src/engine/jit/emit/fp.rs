@@ -32,7 +32,7 @@ pub(crate) fn emit_fp_guard(
         .brif(disabled, trap_block, &[], cont_block, &[]);
     builder.switch_to_block(trap_block);
     builder.seal_block(trap_block);
-    emit_exit_insn(builder, ctx.state_ptr, insn_pc, EXIT_TRAP, count, 0);
+    emit_exit_insn(builder, ctx, insn_pc, EXIT_TRAP, count, 0);
     builder.ins().jump(ctx.exit_block, &[]);
     builder.switch_to_block(cont_block);
     builder.seal_block(cont_block);

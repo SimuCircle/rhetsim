@@ -232,9 +232,15 @@ impl Drop for RiscvCpu {
             .map(|jit| jit.hot_threshold())
             .unwrap_or(0);
         let tier_skips = self.jit.as_ref().map(|jit| jit.tier_skips()).unwrap_or(0);
+        let engine = match self.jit.as_ref() {
+            Some(jit) if jit.is_v2() => "v2",
+            Some(_) => "v1",
+            None => "none",
+        };
         tracing::debug!(
             target: "rhetsim::jit",
             hart = self.csr.mhartid,
+            engine = %engine,
             execs = executions,
             compiles,
             invalidations,
