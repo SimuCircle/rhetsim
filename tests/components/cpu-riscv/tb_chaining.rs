@@ -32,7 +32,7 @@ fn bne(rs1: u32, rs2: u32, imm: i32) -> u32 {
 }
 
 fn jalr(rd: u32, rs1: u32, imm: i32) -> u32 {
-    ((imm as u32 & 0xFFF) << 20) | (rs1 << 15) | (0 << 12) | (rd << 7) | 0x67
+    ((imm as u32 & 0xFFF) << 20) | (rs1 << 15) | (rd << 7) | 0x67
 }
 
 fn code_bytes(words: &[u32]) -> Vec<u8> {
