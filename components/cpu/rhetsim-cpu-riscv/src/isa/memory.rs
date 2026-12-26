@@ -84,6 +84,17 @@ pub trait MemoryOps {
     /// Invalidate translated code after a PMP/CSR policy change.
     fn invalidate_code(&mut self) {}
 
+    /// Invalidate translated blocks whose guest PC lies in `[start, end)`.
+    fn invalidate_code_range(&mut self, _start: u64, _end: u64) {
+        self.invalidate_code();
+    }
+
+    /// Leaf-granule mask for an SFENCE.VMA specific address (`None` = unknown,
+    /// caller falls back to a full invalidation).
+    fn sfence_page_mask(&mut self, _state: &ArchState, _va: u64) -> Option<u64> {
+        None
+    }
+
     /// Record a write to `satp` for diagnostics.
     fn note_satp_write(&mut self) {}
 

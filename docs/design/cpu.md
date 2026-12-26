@@ -281,6 +281,22 @@ harts = 1
     全为已编译条目占满或模块函数数达到上限时才清空 block/fast cache 并调用
     后端 `reset_module()` 重建/替换 `JITModule` 回收已 finalize 代码，该次
     dispatch 回退解释器，下次再编译；测试可通过 `set_cache_limits` 降低阈值；
+  - JIT V2.2 块链接（`RHETSIM_JIT_V2=1` 灰度，`RHETSIM_TB_CHAIN=0` 可关闭
+    链式退出做 A/B）：`RiscvFrontend` 持有稳定 `ChainSlot` 表和
+    generation；host 块在 BlockEnd 退出时校验目标槽的 entry/generation/
+    target_pc 与剩余预算/IRQ 窗口后写入 trampoline `chain_next_entry`，
+    直接 JAL/branch/fallthrough 使用固定槽，JALR/return 使用每块 4 项相联
+    pc-keyed inline cache（miss 时优先填空槽或按 PC hash 选择 victim 供
+    runtime patch）。链式运行由 `run_jit_chain` trampoline 连续调用，直到
+    预算/IRQ 窗口不足、非 BlockEnd 退出或槽失效；FP 块不链接并慢退出以
+    flush host FP 状态；trace 打开或小预算时回落旧 V2 逐块路径。链计数器
+    （chain_runs/chain_tbs/chain_misses）与 `fallbacks` 随 jit-stats 输出。
+  - 失效与 SFENCE：`invalidate_all`/模块重建递增 chain generation 并重置
+    槽表；SFENCE.VMA 带具体地址时按 TLB/页表 leaf granule（4KiB/2MiB/1GiB
+    或 64KiB NAPOT）只失效 PC 落在该范围内的已编译块与 fast cache 项，
+    保留其他页的块和槽分配，仅递增 generation 使旧链槽失效；地址无法解析
+    或全地址 SFENCE 仍全量失效。translated block 默认在 4KiB 取指页边界
+    处切分（仅保留跨页单条指令的块），FENCE.I 仍全量失效以保证 SMC；
   - KVM：host-driven CPU（`Unit` + `ExecutionBackend`），HostDriven
     backend；当前实现只有 x86_64 host/guest 的 KVM adapter；
   - KVM 以 HostDriven scope 运行，不伪装成 TCG `MttcgHart`。

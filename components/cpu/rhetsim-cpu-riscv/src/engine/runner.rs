@@ -430,9 +430,36 @@ impl RiscvCpu {
                 } else {
                     self.pc = self.pc.wrapping_add(4);
                     self.sfence_count += 1;
+                    let raw = state.raw_insn as u32;
+                    let rs1 = ((raw >> 15) & 0x1F) as usize;
+                    let va_val = if rs1 == 0 { 0 } else { self.regs[rs1] };
+                    let leaf_mask = if va_val != 0 {
+                        self.tlb.page_mask_covering(va_val).or_else(|| {
+                            crate::cpu::memory::sfence_page_mask_mem(
+                                &self.arch,
+                                &self.bus,
+                                self.initiator,
+                                va_val,
+                            )
+                        })
+                    } else {
+                        None
+                    };
                     self.tlb.flush();
                     self.flush_fast_tlb();
-                    invalidate_code_impl(&mut self.jit);
+                    if va_val != 0 {
+                        if let Some(mask) = leaf_mask {
+                            let base = va_val & !mask;
+                            let end = base.saturating_add(mask).saturating_add(1);
+                            if let Some(jit) = self.jit.as_mut() {
+                                jit.invalidate_pc_range(base.saturating_sub(4), end);
+                            }
+                        } else {
+                            invalidate_code_impl(&mut self.jit);
+                        }
+                    } else {
+                        invalidate_code_impl(&mut self.jit);
+                    }
                 }
             }
             9 => {
@@ -634,6 +661,19 @@ impl RiscvCpu {
         helper_ctx.read_tlb = read_tlb;
         helper_ctx.write_tlb = write_tlb;
         helper_ctx.cbo_zero_fn = Self::jit_cbo_zero;
+        let trace_enabled = tracing::enabled!(target: trace_cat::JIT, tracing::Level::TRACE);
+        let chain_mode = jit.chain_enabled() && budget_ns >= MAX_TB_INSNS && !trace_enabled;
+        if jit.chain_enabled() {
+            helper_ctx.chain_slots = jit.chain_slot_ptr();
+            helper_ctx.chain_generation = if chain_mode {
+                jit.chain_generation()
+            } else {
+                0
+            };
+            helper_ctx.chain_steps = u64::MAX / 2;
+            helper_ctx.chain_irq_steps = u64::MAX / 2;
+        }
+        let mut pending_patch: Option<(u64, u64, usize)> = None;
         let fetch_fn = |pc: u64| -> Result<u64, (u64, u64)> {
             // SAFETY: called synchronously by translate while the engine is a
             // local variable and no other CPU reference is live.
@@ -692,6 +732,152 @@ impl RiscvCpu {
                 state.pc = self.pc;
                 state.fs = self.csr.mstatus & csr::MSTATUS_FS_MASK;
                 state.reservation_active = u64::from(self.arch.reservation.is_some());
+            }
+
+            if chain_mode {
+                self.wfi_pulse = false;
+                let remaining = budget_ns.saturating_sub(executed).max(1);
+                let resolve_pc = state.pc;
+                let resolved =
+                    jit.resolve_block(resolve_pc, self.priv_mode, self.csr.satp, &fetch_fn);
+                if let Some((gen, patch_pc, slot)) = pending_patch.take() {
+                    if gen == jit.chain_generation() && patch_pc == resolve_pc {
+                        if let Ok(block) = &resolved {
+                            jit.patch_chain_slot(
+                                slot,
+                                block.code as u64,
+                                block.insn_count,
+                                resolve_pc,
+                            );
+                        }
+                    }
+                }
+                let block = match resolved {
+                    Ok(block) => block,
+                    Err(_) => {
+                        let before = self.insn_count;
+                        self.csr
+                            .advance_counters_split(pending_steps, pending_minstret);
+                        pending_steps = 0;
+                        pending_minstret = 0;
+                        self.commit_jit_registers(&state, fregs);
+                        self.jit = Some(jit);
+                        self.step_one_interp();
+                        jit = match self.jit.take() {
+                            Some(jit) => jit,
+                            None => return Ok(executed),
+                        };
+                        let ran = self.insn_count - before;
+                        let minstret_ran = if self.suppress_instret {
+                            self.suppress_instret = false;
+                            ran.saturating_sub(1)
+                        } else {
+                            ran
+                        };
+                        self.csr.advance_counters_split(ran, minstret_ran);
+                        executed += ran.max(1);
+                        if self.irq_check_pending {
+                            self.irq_check_pending = false;
+                            next_irq_check = executed;
+                        }
+                        state = self.new_jit_state(&mut fregs);
+                        self.jit_fault = None;
+                        if self.wfi_pulse {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+                if block.insn_count > remaining {
+                    // Slice boundary: end at this TB boundary; the next slice
+                    // starts with a full budget at the same PC.
+                    break;
+                }
+                state.reservation_active = u64::from(self.arch.reservation.is_some());
+                self.jit_fault = None;
+                let run_gen = jit.chain_generation();
+                helper_ctx.chain_slots = jit.chain_slot_ptr();
+                helper_ctx.chain_generation = run_gen;
+                helper_ctx.chain_steps = remaining;
+                helper_ctx.chain_irq_steps = next_irq_check.saturating_sub(executed).max(1);
+                helper_ctx.chain_next_entry = 0;
+                helper_ctx.chain_miss_slot = 0;
+                helper_ctx.chain_miss_pc = 0;
+                let entry = block.code as u64;
+                // SAFETY: `block.code` was produced by this engine's host
+                // backend for the exact `JitCpuState`/`HelperContext` layout;
+                // both references stay live and exclusive during the run.
+                let tb_count = unsafe { run_jit_chain(entry, &mut state, &mut helper_ctx) };
+                jit.add_executions(tb_count);
+                jit.record_chain_run(tb_count);
+                let chain_retired = remaining.saturating_sub(helper_ctx.chain_steps);
+                if state.exit_reason == EXIT_BLOCK_END {
+                    let miss_slot = helper_ctx.chain_miss_slot;
+                    if miss_slot != 0 {
+                        jit.record_chain_miss();
+                        pending_patch =
+                            Some((run_gen, helper_ctx.chain_miss_pc, (miss_slot - 1) as usize));
+                    }
+                    state.insn_count = 0;
+                    self.pc = state.pc;
+                    self.insn_count += chain_retired;
+                    let minstret_ran = if self.suppress_instret {
+                        self.suppress_instret = false;
+                        chain_retired.saturating_sub(1)
+                    } else {
+                        chain_retired
+                    };
+                    pending_steps += chain_retired;
+                    pending_minstret += minstret_ran;
+                    if state.fp_dirty != 0 {
+                        self.csr.mstatus |= csr::MSTATUS_FS_DIRTY;
+                        fp_math::reset_host();
+                        state.fp_dirty = 0;
+                    }
+                    executed += chain_retired.max(1);
+                    if self.irq_check_pending {
+                        self.irq_check_pending = false;
+                        next_irq_check = executed;
+                    }
+                    continue;
+                }
+                pending_patch = None;
+                if chain_retired > 0 {
+                    self.insn_count += chain_retired;
+                    pending_steps += chain_retired;
+                    pending_minstret += chain_retired;
+                    executed += chain_retired;
+                }
+                self.csr
+                    .advance_counters_split(pending_steps, pending_minstret);
+                pending_steps = 0;
+                pending_minstret = 0;
+                let before = self.insn_count;
+                self.jit = Some(jit);
+                self.apply_jit_exit(&state, fregs);
+                jit = match self.jit.take() {
+                    Some(jit) => jit,
+                    None => return Ok(executed),
+                };
+                let ran = self.insn_count - before;
+                let minstret_ran = if self.suppress_instret {
+                    self.suppress_instret = false;
+                    ran.saturating_sub(1)
+                } else {
+                    ran
+                };
+                self.csr.advance_counters_split(ran, minstret_ran);
+                executed += ran.max(1);
+                if self.irq_check_pending {
+                    self.irq_check_pending = false;
+                    next_irq_check = executed;
+                }
+                state = self.new_jit_state(&mut fregs);
+                self.jit_fault = None;
+                if self.wfi_pulse || self.halted {
+                    break;
+                }
+                continue;
             }
 
             let before = self.insn_count;
@@ -844,6 +1030,37 @@ impl RiscvCpu {
         self.regs[0] = 0;
         self.jit = Some(jit);
         Ok(executed)
+    }
+}
+
+/// Tight trampoline for chained translation blocks: call the current entry,
+/// follow `chain_next_entry` until a block returns to the runtime.
+///
+/// # Safety
+///
+/// Every entry pointer must have been produced by the host backend for the
+/// exact `JitCpuState`/`HelperContext` layouts and stay live and exclusive.
+#[inline(never)]
+unsafe fn run_jit_chain(entry: u64, state: &mut JitCpuState, ctx: &mut HelperContext) -> u64 {
+    let state_ptr: *mut JitCpuState = state;
+    let ctx_ptr: *mut HelperContext = ctx;
+    let mut code = entry;
+    let mut tb_count = 0u64;
+    loop {
+        // SAFETY: caller guarantees the entry is executable compiled code
+        // with the `(state, ctx)` ABI.
+        let func: unsafe extern "C" fn(*mut JitCpuState, *mut HelperContext) =
+            unsafe { std::mem::transmute::<usize, _>(code as usize) };
+        tb_count += 1;
+        // SAFETY: both pointers are live and exclusively borrowed.
+        unsafe {
+            func(state_ptr, ctx_ptr);
+        }
+        let next = unsafe { (*ctx_ptr).chain_next_entry };
+        if next == 0 {
+            return tb_count;
+        }
+        code = next;
     }
 }
 

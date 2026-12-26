@@ -184,6 +184,11 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
         (self.compiles, self.executions, self.invalidations)
     }
 
+    /// Account block executions performed through a chained dispatch path.
+    pub fn add_executions(&mut self, count: u64) {
+        self.executions = self.executions.saturating_add(count);
+    }
+
     /// (fast-cache hits, fast-cache misses)
     pub fn cache_stats(&self) -> (u64, u64) {
         (self.fast_hits, self.fast_misses)
@@ -237,6 +242,34 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
         self.max_jit_functions = max_jit_functions.max(1);
     }
 
+    /// Drop cached blocks whose guest PC lies in `[start, end)`. Surviving
+    /// blocks, their host code and the fast cache entries for other PCs stay
+    /// intact; matching fast-cache slots are cleared and the frontend is
+    /// notified so chain slots pointing at dropped blocks are invalidated.
+    pub fn invalidate_pc_range(&mut self, start: u64, end: u64) {
+        if start >= end {
+            return;
+        }
+        let before = self.blocks.len();
+        self.blocks.retain(|key, _| {
+            let pc = F::key_pc(key);
+            !(pc >= start && pc < end)
+        });
+        if self.blocks.len() == before {
+            return;
+        }
+        for slot in self.fast_tb_cache.iter_mut() {
+            if let Some(entry) = slot {
+                let pc = F::key_pc(&entry.key);
+                if pc >= start && pc < end {
+                    *slot = None;
+                }
+            }
+        }
+        self.invalidations += 1;
+        self.frontend.on_code_range_invalidated();
+    }
+
     /// Drop every cached block without replacing the host JIT module.
     ///
     /// This bumps the `invalidations` counter (also reported by `stats`) but
@@ -249,6 +282,7 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
         self.invalidations += 1;
         self.blocks.clear();
         self.fast_tb_cache.fill(None);
+        self.frontend.on_code_invalidated();
     }
 
     /// Drop every cached block and replace the host JIT module so finalized
@@ -261,6 +295,7 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
         self.fast_tb_cache.fill(None);
         self.module_functions = 0;
         self.backend.reset_module();
+        self.frontend.on_code_invalidated();
     }
 
     /// Evict cold (not yet compiled) block entries so cold-code churn does
@@ -317,6 +352,27 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
         fetch: &dyn Fn(u64) -> Result<u64, (u64, u64)>,
         max_insns: u64,
     ) -> BoundedOutcome {
+        match self.resolve_block(key, fetch) {
+            Ok(block) => {
+                if block.insn_count > max_insns {
+                    return BoundedOutcome::TooLarge;
+                }
+                self.executions += 1;
+                self.frontend.execute(&block, state, context);
+                BoundedOutcome::Executed
+            }
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// Resolve a key to a compiled block (cache hit, compile, or tiering
+    /// decision) without executing it. Used by chained dispatch and shared
+    /// with [`Self::execute_bounded_outcome`].
+    pub fn resolve_block(
+        &mut self,
+        key: F::Key,
+        fetch: &dyn Fn(u64) -> Result<u64, (u64, u64)>,
+    ) -> Result<CompiledBlock, BoundedOutcome> {
         let index = F::cache_index(&key) & (FAST_TB_CACHE_SIZE - 1);
 
         enum Lookup<B> {
@@ -362,28 +418,28 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
                         *count = next;
                     }
                     self.tier_skips += 1;
-                    return BoundedOutcome::Deferred;
+                    return Err(BoundedOutcome::Deferred);
                 }
                 Lookup::InsertCold => {
                     if self.blocks.len() >= self.max_tb_entries {
                         self.evict_cold_entries();
                         if self.blocks.len() >= self.max_tb_entries {
                             self.rebuild_module();
-                            return BoundedOutcome::Deferred;
+                            return Err(BoundedOutcome::Deferred);
                         }
                     }
                     self.blocks.insert(key, BlockEntry::Cold(1));
                     self.tier_skips += 1;
-                    return BoundedOutcome::Deferred;
+                    return Err(BoundedOutcome::Deferred);
                 }
                 Lookup::Compile { had_cold } => {
                     if !had_cold && self.blocks.len() >= self.max_tb_entries {
                         self.rebuild_module();
-                        return BoundedOutcome::Deferred;
+                        return Err(BoundedOutcome::Deferred);
                     }
                     if self.module_functions >= self.max_jit_functions {
                         self.rebuild_module();
-                        return BoundedOutcome::Deferred;
+                        return Err(BoundedOutcome::Deferred);
                     }
                     if had_cold {
                         self.blocks.remove(&key);
@@ -401,18 +457,12 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
                         }
                         None => {
                             self.fallbacks += 1;
-                            return BoundedOutcome::Deferred;
+                            return Err(BoundedOutcome::Deferred);
                         }
                     }
                 }
             }
         };
-
-        if block.insn_count > max_insns {
-            return BoundedOutcome::TooLarge;
-        }
-        self.executions += 1;
-        self.frontend.execute(&block, state, context);
-        BoundedOutcome::Executed
+        Ok(block)
     }
 }

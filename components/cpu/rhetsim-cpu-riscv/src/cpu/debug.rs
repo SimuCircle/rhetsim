@@ -65,6 +65,11 @@ impl RiscvCpu {
         (self.slow_loads, self.slow_stores)
     }
 
+    /// JIT V2.2 chaining diagnostics: `(runs, block calls, slot misses)`.
+    pub fn jit_chain_stats(&self) -> Option<(u64, u64, u64)> {
+        self.jit.as_ref().map(|jit| jit.chain_stats())
+    }
+
     fn debug_write_csr(&mut self, addr: u16, val: u64) {
         let old_mstatus = self.arch.csr.mstatus;
         self.arch.csr.write(addr, val);
@@ -237,11 +242,21 @@ impl Drop for RiscvCpu {
             .map(|jit| jit.hot_threshold())
             .unwrap_or(0);
         let tier_skips = self.jit.as_ref().map(|jit| jit.tier_skips()).unwrap_or(0);
+        let fallbacks = self
+            .jit
+            .as_ref()
+            .map(|jit| jit.fallback_count())
+            .unwrap_or(0);
         let engine = match self.jit.as_ref() {
             Some(jit) if jit.is_v2() => "v2",
             Some(_) => "v1",
             None => "none",
         };
+        let (chain_runs, chain_tbs, chain_misses) = self
+            .jit
+            .as_ref()
+            .map(|jit| jit.chain_stats())
+            .unwrap_or((0, 0, 0));
         tracing::debug!(
             target: "rhetsim::jit",
             hart = self.csr.mhartid,
@@ -255,8 +270,12 @@ impl Drop for RiscvCpu {
             fast_misses,
             hot = hot_threshold,
             tier_skips,
+            fallbacks,
             slow_loads = self.slow_loads,
             slow_stores = self.slow_stores,
+            chain_runs,
+            chain_tbs,
+            chain_misses,
             sfence = self.sfence_count,
             satp = self.satp_writes,
             "jit-stats"

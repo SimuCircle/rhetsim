@@ -18,6 +18,12 @@ pub trait TcgFrontend {
     /// Slot in the engine's direct-mapped fast TB cache.
     fn cache_index(key: &Self::Key) -> usize;
 
+    /// Guest PC for a block key; used for ranged invalidation when the
+    /// frontend supports it.
+    fn key_pc(_key: &Self::Key) -> u64 {
+        0
+    }
+
     /// Translate the block selected by `key` into host-neutral IR.
     fn translate<B: TcgHostBackend>(
         &mut self,
@@ -28,4 +34,16 @@ pub trait TcgFrontend {
 
     /// Execute a compiled block. The frontend owns the native ABI.
     fn execute(&self, block: &CompiledBlock, state: &mut Self::State, context: &mut Self::Context);
+
+    /// Hook called when the engine drops every cached block (invalidation or
+    /// host-module rebuild). Frontends with chaining tables bump their
+    /// generation and release per-block chain slots here.
+    fn on_code_invalidated(&mut self) {}
+
+    /// Hook called when only a guest PC range of cached blocks was dropped.
+    /// Frontends with chaining tables must ensure stale slots no longer chain
+    /// while preserving slots owned by surviving blocks.
+    fn on_code_range_invalidated(&mut self) {
+        self.on_code_invalidated();
+    }
 }

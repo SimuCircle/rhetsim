@@ -156,7 +156,7 @@ fn translate_walk_mem(
     va: u64,
     access: AccessType,
     priv_mode: u8,
-) -> Result<(u64, u8), PageFault> {
+) -> Result<(u64, u8, u64), PageFault> {
     mmu::translate_sv39_perms_checked(
         va,
         state.csr.satp,
@@ -174,6 +174,28 @@ fn translate_walk_mem(
                 .map_err(|_| PageFault::access_fault(access, va))
         },
     )
+}
+
+/// Leaf page-size mask for `va` in the current address space, ignoring
+/// permissions. Returns `None` when translation is bare/M-mode or the walk
+/// cannot resolve a leaf PTE.
+pub(crate) fn sfence_page_mask_mem(
+    state: &ArchState,
+    bus: &MemBus,
+    initiator: u32,
+    va: u64,
+) -> Option<u64> {
+    let mode = (state.csr.satp >> 60) & 0xF;
+    if mode != 8 || state.effective_priv(AccessType::Load) == csr::PRV_M {
+        return None;
+    }
+    mmu::sv39_leaf_mask(va, state.csr.satp, pte_attr_mask(state), &|addr| {
+        if !pmp::check(&state.csr, csr::PRV_S, addr, 8, AccessType::Load) {
+            return Err(PageFault::access_fault(AccessType::Load, va));
+        }
+        phys_read_mem_checked(bus, initiator, state, addr, 8)
+            .map_err(|_| PageFault::access_fault(AccessType::Load, va))
+    })
 }
 
 pub(crate) fn translate_mem(
@@ -200,8 +222,9 @@ pub(crate) fn translate_mem(
     } else if let Some(pa) = state.tlb.lookup(va, access, priv_mode, state.csr.mstatus) {
         pa
     } else {
-        let (pa, page_perm) = translate_walk_mem(state, bus, initiator, va, access, priv_mode)?;
-        state.tlb.fill(va, pa, access, page_perm);
+        let (pa, page_perm, page_mask) =
+            translate_walk_mem(state, bus, initiator, va, access, priv_mode)?;
+        state.tlb.fill(va, pa, access, page_perm, page_mask);
         pa
     };
     if !pmp::check(&state.csr, priv_mode, pa, size, access) {

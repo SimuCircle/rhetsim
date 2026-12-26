@@ -213,6 +213,10 @@ name = "components-cpu-riscv-fast_tlb"
 path = "components/cpu-riscv/fast_tlb.rs"
 
 [[test]]
+name = "components-cpu-riscv-tb_chaining"
+path = "components/cpu-riscv/tb_chaining.rs"
+
+[[test]]
 name = "components-cpu-riscv-conformance"
 path = "components/cpu-riscv/conformance.rs"
 

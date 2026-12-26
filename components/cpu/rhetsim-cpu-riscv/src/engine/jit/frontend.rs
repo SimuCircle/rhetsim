@@ -13,10 +13,14 @@ use rhetsim_tcg::frontend::TcgFrontend;
 use rhetsim_tcg::host_backend::TcgHostBackend;
 use rhetsim_tcg::host_backends::{native_backend, NativeHostBackend};
 use rhetsim_tcg::ir::{CompiledBlock, TcgBlock};
-use rhetsim_tcg::runtime::{begin_block, block_function, execute_block, memflags};
+use rhetsim_tcg::runtime::{
+    begin_block, block_function, execute_block, memflags, ChainSlot, CHAIN_INDIRECT_SLOTS,
+};
 use std::ops::{Deref, DerefMut};
 
-use super::emit::{emit_exit_with_pc, emit_instruction, EmitCtx, EmitInsn, RegVars};
+use super::emit::{
+    emit_chain_exit_with_pc, emit_exit_with_pc, emit_instruction, EmitCtx, EmitInsn, RegVars,
+};
 use super::helpers::helper_symbols;
 
 /// Maximum number of guest instructions in one translated block.
@@ -125,6 +129,12 @@ pub struct RiscvFrontend {
     /// JIT V2: keep guest GPRs in Cranelift variables (host registers) inside
     /// a translation block and flush only written registers on exit.
     v2: bool,
+    /// JIT V2.2 chaining: emit validated chain exits and expose a stable
+    /// chain-slot table for runtime patching.
+    chain_enabled: bool,
+    chain_generation: u64,
+    chain_slots: Vec<ChainSlot>,
+    next_chain_slot: usize,
     fb_ctx: FunctionBuilderContext,
     tb_counter: u64,
 }
@@ -136,6 +146,10 @@ impl RiscvFrontend {
 
     pub fn new_for_version(cpu_type: RiscvCpuType, v2: bool) -> Self {
         let profile = cpu_type.profile();
+        let chain_requested = std::env::var_os("RHETSIM_TB_CHAIN").is_none_or(|value| {
+            let text = value.to_string_lossy();
+            !text.is_empty() && text != "0" && !text.eq_ignore_ascii_case("false")
+        });
         Self {
             compressed: cpu_type.has_compressed(),
             extensions: profile.misa() & MISA_EXT_MASK,
@@ -145,9 +159,62 @@ impl RiscvFrontend {
             profile_has_b: profile.misa() & (1 << 1) != 0,
             smp: false,
             v2,
+            chain_enabled: v2 && chain_requested,
+            chain_generation: 1,
+            chain_slots: Vec::new(),
+            next_chain_slot: 0,
             fb_ctx: FunctionBuilderContext::new(),
             tb_counter: 0,
         }
+    }
+
+    pub(crate) fn chain_enabled(&self) -> bool {
+        self.chain_enabled
+    }
+
+    pub(crate) fn chain_generation(&self) -> u64 {
+        self.chain_generation
+    }
+
+    pub(crate) fn alloc_chain_slots(&mut self, count: usize) -> usize {
+        let base = self.next_chain_slot;
+        self.next_chain_slot += count;
+        if self.chain_slots.len() < self.next_chain_slot {
+            self.chain_slots
+                .resize(self.next_chain_slot, ChainSlot::default());
+        }
+        base
+    }
+
+    pub(crate) fn chain_slot_ptr(&mut self) -> *mut u8 {
+        self.chain_slots.as_mut_ptr() as *mut u8
+    }
+
+    pub(crate) fn patch_chain_slot(
+        &mut self,
+        slot: usize,
+        entry: u64,
+        insn_count: u64,
+        target_pc: u64,
+    ) {
+        if let Some(entry_ref) = self.chain_slots.get_mut(slot) {
+            entry_ref.entry = entry;
+            entry_ref.generation = self.chain_generation;
+            entry_ref.insn_count = insn_count;
+            entry_ref.target_pc = target_pc;
+        }
+    }
+
+    fn reset_chain_table(&mut self) {
+        self.chain_generation = self.chain_generation.wrapping_add(1).max(1);
+        self.chain_slots.clear();
+        self.next_chain_slot = 0;
+    }
+
+    /// Invalidate every chain slot while keeping slot allocations for
+    /// surviving blocks (ranged invalidation).
+    fn bump_chain_generation(&mut self) {
+        self.chain_generation = self.chain_generation.wrapping_add(1).max(1);
     }
 
     /// Whether the last instruction of a block unconditionally terminates it
@@ -298,6 +365,12 @@ impl RiscvFrontend {
         let max_insns = MAX_TB_INSNS as usize;
 
         while let Ok(raw) = fetch_fn(pc) {
+            // Keep each translated block within one 4 KiB guest page unless
+            // the first instruction itself straddles the boundary. This lets
+            // SFENCE.VMA invalidate translated code per translation granule.
+            if !insns.is_empty() && (pc & 0xfff) == 0 {
+                break;
+            }
             let half = raw as u16;
             if half == 0 {
                 break;
@@ -341,10 +414,11 @@ impl RiscvFrontend {
                 break;
             }
 
+            let crosses_page = (pc & !0xfff) != (pc.wrapping_add(size).wrapping_sub(1) & !0xfff);
             insns.push((insn, pc, size, raw as u32));
             pc = pc.wrapping_add(size);
 
-            if is_block_end || insns.len() >= max_insns {
+            if crosses_page || is_block_end || insns.len() >= max_insns {
                 break;
             }
         }
@@ -355,6 +429,26 @@ impl RiscvFrontend {
 
         let end_pc = pc;
         let insn_count = insns.len() as u64;
+
+        let has_fp = insns.iter().any(|(insn, ..)| {
+            matches!(
+                insn,
+                Instruction::FpLoad { .. }
+                    | Instruction::FpStore { .. }
+                    | Instruction::FpOp { .. }
+                    | Instruction::FpFma { .. }
+            )
+        });
+        let chain_slot_base = if self.chain_enabled && !has_fp {
+            let slot_count = match insns.last().map(|(insn, ..)| insn) {
+                Some(Instruction::Jalr { .. }) => CHAIN_INDIRECT_SLOTS as usize,
+                Some(Instruction::Branch { .. }) => 2,
+                _ => 1,
+            };
+            Some(self.alloc_chain_slots(slot_count) as u32)
+        } else {
+            None
+        };
 
         self.tb_counter += 1;
         let func_name = format!("tb_{}", self.tb_counter);
@@ -430,6 +524,8 @@ impl RiscvFrontend {
                 fcvt_from_int_ref,
                 fcvt_fmt_ref,
                 reg_vars,
+                chain: self.chain_enabled,
+                chain_slot_base,
             };
 
             for (idx, &(ref insn, insn_pc, insn_size, raw)) in insns.iter().enumerate() {
@@ -457,6 +553,8 @@ impl RiscvFrontend {
                     .is_some_and(|(insn, ..)| Self::ends_in_unconditional_exit(insn, smp));
             if last_is_exit {
                 builder.ins().return_(&[]);
+            } else if let Some(base) = emit.chain_slot_base {
+                emit_chain_exit_with_pc(&mut builder, &emit, end_pc, insn_count as usize, base);
             } else {
                 emit_exit_with_pc(
                     &mut builder,
@@ -516,12 +614,27 @@ impl TcgFrontend for RiscvFrontend {
         }
         state.regs[0] = 0;
     }
+
+    fn on_code_invalidated(&mut self) {
+        self.reset_chain_table();
+    }
+
+    fn key_pc(key: &TbKey) -> u64 {
+        key.pc()
+    }
+
+    fn on_code_range_invalidated(&mut self) {
+        self.bump_chain_generation();
+    }
 }
 
 /// Facade preserved for the CPU component.
 pub struct JitEngine {
     engine: TcgEngine<RiscvFrontend, NativeHostBackend>,
     v2_batch: bool,
+    chain_runs: u64,
+    chain_tbs: u64,
+    chain_misses: u64,
 }
 
 impl Deref for JitEngine {
@@ -566,6 +679,9 @@ impl JitEngine {
         Self {
             engine: TcgEngine::new(frontend, backend),
             v2_batch: v2,
+            chain_runs: 0,
+            chain_tbs: 0,
+            chain_misses: 0,
         }
     }
 
@@ -587,6 +703,11 @@ impl JitEngine {
     pub fn set_misa_extensions(&mut self, misa: u64) {
         self.engine.frontend_mut().set_misa_extensions(misa);
         self.engine.invalidate_all();
+    }
+
+    /// Drop cached blocks whose guest PC lies in `[start, end)`.
+    pub fn invalidate_pc_range(&mut self, start: u64, end: u64) {
+        self.engine.invalidate_pc_range(start, end);
     }
 
     pub fn execute(
@@ -626,7 +747,65 @@ impl JitEngine {
         max_insns: u64,
     ) -> rhetsim_tcg::engine::BoundedOutcome {
         let key = TbKey::new(state.pc, priv_mode, satp);
+        match self.engine.resolve_block(key, fetch_fn) {
+            Ok(block) => {
+                if self.v2_batch && self.engine.frontend().chain_enabled() {
+                    // Compilation may have grown the chain-slot table; refresh
+                    // the context pointer before generated code runs.
+                    helper_ctx.chain_slots = self.engine.frontend_mut().chain_slot_ptr();
+                }
+                if block.insn_count > max_insns {
+                    return rhetsim_tcg::engine::BoundedOutcome::TooLarge;
+                }
+                self.engine.add_executions(1);
+                self.engine.frontend().execute(&block, state, helper_ctx);
+                rhetsim_tcg::engine::BoundedOutcome::Executed
+            }
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// Resolve a guest PC/context to a compiled block without executing it.
+    pub fn resolve_block(
+        &mut self,
+        pc: u64,
+        priv_mode: u8,
+        satp: u64,
+        fetch_fn: &dyn Fn(u64) -> Result<u64, (u64, u64)>,
+    ) -> Result<CompiledBlock, rhetsim_tcg::engine::BoundedOutcome> {
+        let key = TbKey::new(pc, priv_mode, satp);
+        self.engine.resolve_block(key, fetch_fn)
+    }
+
+    pub fn chain_enabled(&self) -> bool {
+        self.v2_batch && self.engine.frontend().chain_enabled()
+    }
+
+    pub fn chain_generation(&self) -> u64 {
+        self.engine.frontend().chain_generation()
+    }
+
+    pub fn chain_slot_ptr(&mut self) -> *mut u8 {
+        self.engine.frontend_mut().chain_slot_ptr()
+    }
+
+    pub fn patch_chain_slot(&mut self, slot: usize, entry: u64, insn_count: u64, target_pc: u64) {
         self.engine
-            .execute_bounded_outcome(state, helper_ctx, key, fetch_fn, max_insns)
+            .frontend_mut()
+            .patch_chain_slot(slot, entry, insn_count, target_pc);
+    }
+
+    pub fn record_chain_run(&mut self, tbs: u64) {
+        self.chain_runs = self.chain_runs.saturating_add(1);
+        self.chain_tbs = self.chain_tbs.saturating_add(tbs);
+    }
+
+    pub fn record_chain_miss(&mut self) {
+        self.chain_misses = self.chain_misses.saturating_add(1);
+    }
+
+    /// (chain runs, chained block calls, chain slot misses)
+    pub fn chain_stats(&self) -> (u64, u64, u64) {
+        (self.chain_runs, self.chain_tbs, self.chain_misses)
     }
 }

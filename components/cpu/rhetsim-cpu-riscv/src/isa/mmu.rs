@@ -103,6 +103,7 @@ pub(crate) fn translate_sv39_perms(
         pte_attr_mask,
         &|addr| Ok(phys_read_u64(addr)),
     )
+    .map(|(pa, perm, _)| (pa, perm))
 }
 
 /// True when `va` is a canonical Sv39 virtual address (bits 63:39 equal
@@ -127,7 +128,7 @@ pub(crate) fn translate_sv39_perms_checked(
     mstatus: u64,
     pte_attr_mask: u64,
     phys_read_u64: &dyn Fn(u64) -> Result<u64, PageFault>,
-) -> Result<(u64, u8), PageFault> {
+) -> Result<(u64, u8, u64), PageFault> {
     if !matches!(priv_mode, 0 | 1 | 3) {
         return Err(PageFault::new(access, va));
     }
@@ -136,7 +137,7 @@ pub(crate) fn translate_sv39_perms_checked(
         return Err(PageFault::new(access, va));
     }
     if mode == 0 || priv_mode == 3 {
-        return Ok((va, PERM_R | PERM_W | PERM_X));
+        return Ok((va, PERM_R | PERM_W | PERM_X, u64::MAX));
     }
     if !canonical_sv39(va) {
         return Err(PageFault::new(access, va));
@@ -185,14 +186,14 @@ pub(crate) fn translate_sv39_perms_checked(
                     return Err(PageFault::new(access, va));
                 }
                 let ppn = (ppn & !0xF) | ((va >> 12) & 0xF);
-                return Ok(((ppn << 12) | page_offset, page_perm));
+                return Ok(((ppn << 12) | page_offset, page_perm, 0xFFFF));
             }
 
             // Preserve the full 44-bit PPN (not just PPN[26:0]) and merge
             // the lower VPN bits for superpages.
             let page_mask = (1u64 << (12 + level * 9)) - 1;
             let pa = (ppn << 12) | (va & page_mask);
-            return Ok((pa, page_perm));
+            return Ok((pa, page_perm, page_mask));
         }
 
         // Non-leaf: descend
@@ -201,6 +202,49 @@ pub(crate) fn translate_sv39_perms_checked(
     }
 
     Err(PageFault::new(access, va))
+}
+
+/// Page-size mask covering the leaf PTE for `va`, ignoring access
+/// permissions. Used by SFENCE.VMA to invalidate only translated blocks whose
+/// code page lies in the flushed translation granule.
+pub(crate) fn sv39_leaf_mask(
+    va: u64,
+    satp: u64,
+    pte_attr_mask: u64,
+    phys_read_u64: &dyn Fn(u64) -> Result<u64, PageFault>,
+) -> Option<u64> {
+    let mode = (satp >> 60) & 0xF;
+    if mode != 8 || !canonical_sv39(va) {
+        return None;
+    }
+    let root_ppn = satp & 0x0FFF_FFFF_FFFF;
+    let vpn = [(va >> 12) & 0x1FF, (va >> 21) & 0x1FF, (va >> 30) & 0x1FF];
+    let mut a = root_ppn * PAGESIZE;
+    for level in (0..LEVELS).rev() {
+        let pte_addr = a + vpn[level] * PTESIZE;
+        let pte = phys_read_u64(pte_addr).ok()? & !pte_attr_mask;
+        if pte & PTE_V == 0 || (pte & PTE_R == 0 && pte & PTE_W != 0) {
+            return None;
+        }
+        if pte & PTE_R != 0 || pte & PTE_X != 0 {
+            let ppn = (pte >> 10) & 0x0FFF_FFFF_FFFF;
+            for l in 0..level {
+                if (ppn >> (l * 9)) & 0x1FF != 0 {
+                    return None;
+                }
+            }
+            if pte & PTE_N != 0 {
+                if level != 0 || ppn.trailing_zeros() + 1 != 4 {
+                    return None;
+                }
+                return Some(0xFFFF);
+            }
+            return Some((1u64 << (12 + level * 9)) - 1);
+        }
+        let ppn = (pte >> 10) & 0x0FFF_FFFF_FFFF;
+        a = ppn * PAGESIZE;
+    }
+    None
 }
 
 fn perm_bits(pte: u64) -> u8 {
@@ -282,6 +326,7 @@ struct TlbEntry {
     pa_page: u64,
     perm: u8,
     page_perm: u8,
+    page_mask: u64,
     valid: bool,
 }
 
@@ -292,6 +337,7 @@ impl TlbEntry {
             pa_page: 0,
             perm: 0,
             page_perm: 0,
+            page_mask: 0xFFF,
             valid: false,
         }
     }
@@ -336,7 +382,7 @@ impl Tlb {
         Some((e.pa_page << 12) | (va & 0xFFF))
     }
 
-    pub fn fill(&mut self, va: u64, pa: u64, access: AccessType, page_perm: u8) {
+    pub fn fill(&mut self, va: u64, pa: u64, access: AccessType, page_perm: u8, page_mask: u64) {
         let va_page = va >> 12;
         let pa_page = pa >> 12;
         let idx = (va_page as usize) & (TLB_SIZE - 1);
@@ -345,15 +391,32 @@ impl Tlb {
         if e.valid && e.va_page == va_page {
             e.perm |= mask;
             e.page_perm |= page_perm;
+            e.page_mask |= page_mask;
         } else {
             *e = TlbEntry {
                 va_page,
                 pa_page,
                 perm: mask,
                 page_perm,
+                page_mask,
                 valid: true,
             };
         }
+    }
+
+    /// Granule mask of any live TLB entry whose leaf translation covers `va`.
+    pub fn page_mask_covering(&self, va: u64) -> Option<u64> {
+        for e in &self.entries {
+            if !e.valid {
+                continue;
+            }
+            let mask = e.page_mask.max(0xFFF);
+            let base = (e.va_page << 12) & !mask;
+            if (va & !mask) == base {
+                return Some(mask);
+            }
+        }
+        None
     }
 }
 

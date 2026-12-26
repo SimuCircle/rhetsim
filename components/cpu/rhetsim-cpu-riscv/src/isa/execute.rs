@@ -547,7 +547,15 @@ impl ArchState {
                 self.wfi_pulse = true;
                 self.pc = self.pc.wrapping_add(self.insn_size);
             }
-            Instruction::SfenceVma { .. } => {
+            Instruction::SfenceVma { rs1, .. } => {
+                let va_val = if rs1 == 0 { 0 } else { self.regs[rs1 as usize] };
+                let leaf_mask = if va_val != 0 {
+                    self.tlb
+                        .page_mask_covering(va_val)
+                        .or_else(|| mem.sfence_page_mask(self, va_val))
+                } else {
+                    None
+                };
                 if self.priv_mode < csr::PRV_S
                     || (self.priv_mode == csr::PRV_S && self.csr.mstatus & csr::MSTATUS_TVM != 0)
                 {
@@ -556,7 +564,17 @@ impl ArchState {
                 }
                 self.tlb.flush();
                 self.flush_fast_tlb();
-                mem.invalidate_code();
+                if va_val != 0 {
+                    if let Some(mask) = leaf_mask {
+                        let base = va_val & !mask;
+                        let end = base.saturating_add(mask).saturating_add(1);
+                        mem.invalidate_code_range(base.saturating_sub(4), end);
+                    } else {
+                        mem.invalidate_code();
+                    }
+                } else {
+                    mem.invalidate_code();
+                }
                 self.pc = self.pc.wrapping_add(self.insn_size);
             }
             Instruction::Amo {

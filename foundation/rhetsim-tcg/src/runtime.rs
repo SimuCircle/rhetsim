@@ -78,6 +78,44 @@ fn no_cbo_zero(_cpu: *mut u8, _base: u64, _fault: *mut u64) -> u64 {
     0
 }
 
+/// One chained-transition slot read by generated code and patched by the
+/// runtime when the target block is resolved.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ChainSlot {
+    /// Host entry address of the target translation block (0 = unresolved).
+    pub entry: u64,
+    /// Engine code generation that patched this slot.
+    pub generation: u64,
+    /// Target block instruction count, used for exact budget checks.
+    pub insn_count: u64,
+    /// Target guest PC (checked by indirect/return inline caches).
+    pub target_pc: u64,
+}
+
+/// Byte size of one [`ChainSlot`] table entry.
+pub const CHAIN_SLOT_SIZE: i64 = std::mem::size_of::<ChainSlot>() as i64;
+/// Offset of [`ChainSlot::entry`].
+pub const CHAIN_SLOT_ENTRY_OFFSET: i32 = 0;
+/// Offset of [`ChainSlot::generation`].
+pub const CHAIN_SLOT_GENERATION_OFFSET: i32 = 8;
+/// Offset of [`ChainSlot::insn_count`].
+pub const CHAIN_SLOT_INSNS_OFFSET: i32 = 16;
+/// Offset of [`ChainSlot::target_pc`].
+pub const CHAIN_SLOT_TARGET_PC_OFFSET: i32 = 24;
+/// Number of associative target slots owned by one indirect-exit block
+/// (JALR/return inline cache).
+pub const CHAIN_INDIRECT_SLOTS: u32 = 4;
+
+/// HelperContext offsets for the V2 chaining dispatch state.
+pub const HELPER_CHAIN_SLOTS_OFFSET: i32 = 56;
+pub const HELPER_CHAIN_GENERATION_OFFSET: i32 = 64;
+pub const HELPER_CHAIN_NEXT_ENTRY_OFFSET: i32 = 72;
+pub const HELPER_CHAIN_STEPS_OFFSET: i32 = 80;
+pub const HELPER_CHAIN_IRQ_STEPS_OFFSET: i32 = 88;
+pub const HELPER_CHAIN_MISS_SLOT_OFFSET: i32 = 96;
+pub const HELPER_CHAIN_MISS_PC_OFFSET: i32 = 104;
+
 /// Context passed to generated code as its second argument.
 ///
 /// The generated code loads `read_tlb`/`write_tlb` and `fault` at fixed
@@ -99,6 +137,24 @@ pub struct HelperContext {
     pub fault: u64,
     /// Cache-block zero callback; a no-op for frontends without CMO.
     pub cbo_zero_fn: GuestCboZeroFn,
+    /// Base of the chaining slot table, or null when the frontend has no
+    /// chaining support.
+    pub chain_slots: *mut u8,
+    /// Current code generation for chain slot validation (0 disables chaining
+    /// for this dispatch).
+    pub chain_generation: u64,
+    /// Next block entry returned by a chained exit (0 = return to runtime).
+    pub chain_next_entry: u64,
+    /// Remaining instruction budget for the current chained run (decremented
+    /// by each block-end exit with its retired instruction count).
+    pub chain_steps: u64,
+    /// Remaining instructions before the next interrupt-check boundary.
+    pub chain_irq_steps: u64,
+    /// Slot index + 1 when the last block-end exit missed its chain slot,
+    /// else 0.
+    pub chain_miss_slot: u64,
+    /// Expected target pc for [`Self::chain_miss_slot`] (0 when none).
+    pub chain_miss_pc: u64,
 }
 
 impl HelperContext {
@@ -112,6 +168,13 @@ impl HelperContext {
             write_tlb: std::ptr::null_mut(),
             fault: 0,
             cbo_zero_fn: no_cbo_zero,
+            chain_slots: std::ptr::null_mut(),
+            chain_generation: 0,
+            chain_next_entry: 0,
+            chain_steps: 0,
+            chain_irq_steps: 0,
+            chain_miss_slot: 0,
+            chain_miss_pc: 0,
         }
     }
 }
@@ -120,6 +183,19 @@ const _: () = {
     assert!(std::mem::offset_of!(HelperContext, read_tlb) == 24);
     assert!(std::mem::offset_of!(HelperContext, write_tlb) == 32);
     assert!(std::mem::offset_of!(HelperContext, fault) == 40);
+    assert!(std::mem::offset_of!(HelperContext, cbo_zero_fn) == 48);
+    assert!(std::mem::offset_of!(HelperContext, chain_slots) == 56);
+    assert!(std::mem::offset_of!(HelperContext, chain_generation) == 64);
+    assert!(std::mem::offset_of!(HelperContext, chain_next_entry) == 72);
+    assert!(std::mem::offset_of!(HelperContext, chain_steps) == 80);
+    assert!(std::mem::offset_of!(HelperContext, chain_irq_steps) == 88);
+    assert!(std::mem::offset_of!(HelperContext, chain_miss_slot) == 96);
+    assert!(std::mem::offset_of!(HelperContext, chain_miss_pc) == 104);
+    assert!(std::mem::offset_of!(ChainSlot, entry) == 0);
+    assert!(std::mem::offset_of!(ChainSlot, generation) == 8);
+    assert!(std::mem::offset_of!(ChainSlot, insn_count) == 16);
+    assert!(std::mem::offset_of!(ChainSlot, target_pc) == 24);
+    assert!(std::mem::size_of::<ChainSlot>() == 32);
 };
 
 /// Shared `extern "C"` guest-load trampoline (`helper_load`).

@@ -405,6 +405,16 @@ impl MemoryOps for CpuOps<'_> {
         invalidate_code_impl(self.jit);
     }
 
+    fn invalidate_code_range(&mut self, start: u64, end: u64) {
+        if let Some(jit) = self.jit.as_mut() {
+            jit.invalidate_pc_range(start, end);
+        }
+    }
+
+    fn sfence_page_mask(&mut self, state: &ArchState, va: u64) -> Option<u64> {
+        crate::cpu::memory::sfence_page_mask_mem(state, self.bus, self.initiator, va)
+    }
+
     fn note_satp_write(&mut self) {
         *self.satp_writes += 1;
     }

@@ -294,8 +294,12 @@ pub(crate) fn emit_instruction(
                 store_rd(builder, ctx, *rd, link);
             }
             let target = insn_pc.wrapping_add(*offset as u64);
-            emit_exit_with_pc(builder, ctx, target, EXIT_BLOCK_END, idx + 1);
-            builder.ins().jump(exit_block, &[]);
+            if let Some(base) = ctx.chain_slot_base {
+                emit_chain_exit_with_pc(builder, ctx, target, idx + 1, base);
+            } else {
+                emit_exit_with_pc(builder, ctx, target, EXIT_BLOCK_END, idx + 1);
+                builder.ins().jump(exit_block, &[]);
+            }
             let nb = builder.create_block();
             builder.switch_to_block(nb);
             builder.seal_block(nb);
@@ -311,8 +315,12 @@ pub(crate) fn emit_instruction(
             let target = builder.ins().iadd(base, off_val);
             let mask = builder.ins().iconst(I64, !1i64);
             let target = builder.ins().band(target, mask);
-            emit_exit_with_pc_value(builder, ctx, target, EXIT_BLOCK_END, idx + 1);
-            builder.ins().jump(exit_block, &[]);
+            if let Some(base) = ctx.chain_slot_base {
+                emit_indirect_chain_exit(builder, ctx, target, idx + 1, base);
+            } else {
+                emit_exit_with_pc_value(builder, ctx, target, EXIT_BLOCK_END, idx + 1);
+                builder.ins().jump(exit_block, &[]);
+            }
             let nb = builder.create_block();
             builder.switch_to_block(nb);
             builder.seal_block(nb);
@@ -345,13 +353,21 @@ pub(crate) fn emit_instruction(
             builder.switch_to_block(taken_block);
             builder.seal_block(taken_block);
             let target = insn_pc.wrapping_add(*offset as u64);
-            emit_exit_with_pc(builder, ctx, target, EXIT_BLOCK_END, idx + 1);
-            builder.ins().jump(exit_block, &[]);
+            if let Some(base) = ctx.chain_slot_base {
+                emit_chain_exit_with_pc(builder, ctx, target, idx + 1, base);
+            } else {
+                emit_exit_with_pc(builder, ctx, target, EXIT_BLOCK_END, idx + 1);
+                builder.ins().jump(exit_block, &[]);
+            }
 
             builder.switch_to_block(not_taken_block);
             builder.seal_block(not_taken_block);
-            emit_exit_with_pc(builder, ctx, insn_pc + insn_size, EXIT_BLOCK_END, idx + 1);
-            builder.ins().jump(exit_block, &[]);
+            if let Some(base) = ctx.chain_slot_base {
+                emit_chain_exit_with_pc(builder, ctx, insn_pc + insn_size, idx + 1, base + 1);
+            } else {
+                emit_exit_with_pc(builder, ctx, insn_pc + insn_size, EXIT_BLOCK_END, idx + 1);
+                builder.ins().jump(exit_block, &[]);
+            }
 
             let nb = builder.create_block();
             builder.switch_to_block(nb);
